@@ -4,13 +4,16 @@ Thanks for helping build Peekaboo (秒看) — the tiny, clean, agent-native ima
 
 ## Hard rules
 
-1. **No full-image decode for display.** Use tiled or streaming decoding.
-2. **Every large allocation goes through the quota manager.** See `docs/ARCHITECTURE.md`.
-3. **No runtime, no GC, no WebView, no bundled model weights in the core binary.**
-4. **New dependencies must be justified** in the PR with binary-size and memory impact.
-5. **Any GUI capability must have a CLI/JSON equivalent.**
-6. **AI features are opt-in sidecars**, never linked into the main binary.
-7. **Agent-facing write operations are opt-in.** Default to read-only.
+These are the rules that keep the product promise. The full list with context lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+1. **No full-image decode for display.** Use tiled or streaming decoding. (`thumb` is a known temporary exception, scheduled for M1.)
+2. **Every large allocation goes through the quota manager.** Exceeding a cap triggers LRU eviction, never swapping.
+3. **No runtime, no GC, no WebView, no JS engine, no bundled model weights in the core binary.**
+4. **`core` must not depend on any UI, windowing or networking crate.**
+5. **New dependencies must be justified** in the PR with their binary-size and memory impact. MIT or Apache-2.0 only.
+6. **Any GUI capability must have a CLI/JSON equivalent.**
+7. **AI features are opt-in sidecars**, never linked into the main binary.
+8. **Agent-facing write operations are opt-in.** Default to read-only.
 
 AI-generated code is welcome. Memory regressions are not — benchmarks will catch them.
 
@@ -23,4 +26,20 @@ cargo test
 cargo build --release
 ```
 
-Open an issue before large changes so we can agree on the approach.
+These are exactly what CI runs on ubuntu, windows and macos.
+
+## Before opening a PR
+
+- Open an issue first for anything larger than a bug fix, so we can agree on the approach.
+- If you changed anything on a hot path, add or update a measurement in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Numbers in the docs must be reproducible.
+- If you added a dependency, state its licence and its size/memory impact.
+- If you touched the CLI or MCP surface, update [docs/CLI.md](docs/CLI.md) or [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md).
+- Add a line to [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
+
+## Commit messages
+
+Short, imperative, one line: `fix: use image 0.25 decoder API for header-only info`. Prefix with `feat:`, `fix:`, `docs:`, `perf:`, `chore:` or `ci:`.
+
+## Development setup
+
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).

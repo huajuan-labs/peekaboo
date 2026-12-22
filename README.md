@@ -46,6 +46,10 @@ cargo run --release -- budget
 }
 ```
 
+Supported formats today: PNG and JPEG. Full field reference and planned commands: [docs/CLI.md](docs/CLI.md).
+
+Measured on macOS (release build, commit `1cd9872`): binary **848 KB**, `info` peak RSS **2.4 MB**. CLI only — no GUI number exists yet. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+
 ## Design principles
 
 1. **Never decode the whole image for display.** Tile-based streaming, viewport + neighbor tiles only.
@@ -57,6 +61,24 @@ cargo run --release -- budget
 中文版：Peekaboo（秒看）——打开一张图，Peekaboo！
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
+
+## Documentation
+
+| Doc | What it covers |
+| --- | --- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | stack, crate layout, frame pipeline, memory budget, hard rules |
+| [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md) | why CPUI, what was rejected, the gate criteria |
+| [docs/CLI.md](docs/CLI.md) | every subcommand, JSON fields, exit codes, planned commands |
+| [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md) | CLI/MCP contract, read-only default, planned MCP tools |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | toolchain, commands, layout, dependency rules, fixtures |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | how to measure on each OS, measured numbers vs targets |
+| [docs/SPIKE-M0.5.md](docs/SPIKE-M0.5.md) | the CPUI spike plan and its pass criteria |
+| [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | artifacts, signing, package managers, release checklist |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | hard rules and PR workflow |
+| [SECURITY.md](SECURITY.md) | reporting, threat model |
+| [CHANGELOG.md](CHANGELOG.md) | what changed |
+
+中文索引：架构 → `docs/ARCHITECTURE.md`；选型决策 → `docs/adr/0001-…`；命令行 → `docs/CLI.md`；agent 契约 → `docs/AGENT-NATIVE.md`；开发 → `docs/DEVELOPMENT.md`；基准 → `docs/BENCHMARKS.md`；M0.5 验证 → `docs/SPIKE-M0.5.md`；分发 → `docs/DISTRIBUTION.md`。
 
 ## Roadmap
 

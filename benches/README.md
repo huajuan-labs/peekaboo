@@ -1,32 +1,10 @@
 # Benchmarks
 
-Reproducible scripts for measuring what matters: RSS, peak memory, cold start.
+The measurement commands, the measured numbers and the targets live in [../docs/BENCHMARKS.md](../docs/BENCHMARKS.md).
 
-Run after each milestone. Publish results as a table in the README — honest numbers beat marketing copy.
+This directory will hold the reproducible scripts once M0 lands them:
 
-## macOS
+- `mem.sh` / `mem.ps1` — peak RSS or footprint for a given command and image
+- `frame.rs` — frame-time instrumentation for the GUI (M1+)
 
-```bash
-/usr/bin/time -l cargo run --release -- info tests/sample.jpg
-```
-
-## Linux
-
-```bash
-/usr/bin/time -v cargo run --release -- info tests/sample.jpg
-```
-
-## Windows (PowerShell)
-
-```powershell
-# Use Get-Process peekaboo | Select WorkingSet64 after launch
-```
-
-## Targets
-
-| Metric | Target |
-| --- | --- |
-| Idle RSS | 15–30 MB |
-| Cold start to first frame | < 200 ms |
-| Peak RSS, 50 MP JPEG | < 150 MB |
-| 100k thumbnail scroll | < 80 MB |
+Until then, measure with the platform commands documented in `docs/BENCHMARKS.md` and record the result there. Honest numbers beat marketing copy.

@@ -1,0 +1,88 @@
+# CLI reference
+
+`peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
+
+Status: M0 scaffold. Three subcommands exist today; the rest of this page states the contract they already follow and the commands planned for M1–M2.
+
+## Conventions
+
+- **stdout carries data only.** JSON by default; plain text only where noted below.
+- **stderr carries diagnostics.** On failure the process prints `Error: <message>` to stderr and exits with code 1. Structured error JSON is planned (M2).
+- **No pixel data is decoded unless the command says so.**
+- Exit codes: `0` success, `1` error (missing file, unsupported format, I/O failure).
+
+## Commands
+
+### `peekaboo info <PATH> [--pretty]`
+
+Reads only the image header — width, height, colour type, format, file size — and prints JSON. No pixel data is decoded.
+
+```json
+{
+  "path": "photo.jpg",
+  "format": "Jpeg",
+  "width": 4032,
+  "height": 3024,
+  "color_type": "Rgb8",
+  "bytes": 2841932
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `path` | string | path as given on the command line |
+| `format` | string | `Png`, `Jpeg`, … as reported by the decoder |
+| `width`, `height` | number | pixels |
+| `color_type` | string | `L8`, `La8`, `Rgb8`, `Rgba8`, `L16`, `La16`, `Rgb16`, `Rgba16`, `Rgb32F`, `Rgba32F` |
+| `bytes` | number | file size on disk |
+
+`--pretty` pretty-prints the JSON.
+
+Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Any other format fails with an unsupported-format error until codecs land in M3.
+
+### `peekaboo thumb <PATH> [--size N] [--out PATH]`
+
+Writes a downscaled PNG thumbnail and prints the output path.
+
+- `--size` — longest edge in pixels, default `128`
+- `--out` — output path, default `<input stem>_thumb.png` next to the input
+
+Two known deviations from the contract, both scheduled:
+
+1. **Temporary implementation.** It decodes the full image and then downscales, which violates hard rule 1 in [ARCHITECTURE.md](ARCHITECTURE.md). M1 replaces it with scaled decoding.
+2. **Plain-text stdout.** It prints a bare path, not JSON. M2 makes every subcommand emit JSON.
+
+### `peekaboo budget`
+
+Prints the memory policy as JSON. The values are design targets from [ARCHITECTURE.md](ARCHITECTURE.md); nothing enforces them yet.
+
+```json
+{
+  "profile": "default",
+  "ui_shell_mb": 32,
+  "framebuffer_mb": 12,
+  "tile_cache_mb": 48,
+  "decode_buffers_mb": 24,
+  "thumbnail_cache_mb": 12,
+  "misc_mb": 12,
+  "total_mb": 140,
+  "note": "Design target, not yet enforced in this scaffold. …"
+}
+```
+
+## Planned commands (M1–M2)
+
+| Command | Purpose |
+| --- | --- |
+| `peekaboo view <PATH>` | open the GUI |
+| `peekaboo list <DIR>` | enumerate images with header-only metadata |
+| `peekaboo compare <A> <B>` | metadata and structural diff of two images |
+| `peekaboo pick-color <PATH> --at X,Y` | sample a pixel |
+| `peekaboo watch <DIR>` | watch-folder pipeline for screenshot-to-agent workflows |
+| `--json` on every subcommand | uniform machine-readable output |
+
+## Compatibility promises we intend to keep
+
+- Field names are stable; changes are additive within a minor version.
+- A `schema` version field will be added before 1.0 (not present yet).
+- Commands never write to the input file unless the command is explicitly a write command.

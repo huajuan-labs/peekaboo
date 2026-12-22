@@ -90,7 +90,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Info { path, pretty } => {
             let bytes = std::fs::metadata(&path)?.len();
             let reader = image::ImageReader::open(&path)?.with_guessed_format()?;
-            let format = format!("{:?}", reader.format().unwrap_or(image::ImageFormat::Png));
+            let format = reader
+                .format()
+                .map(|f| format!("{f:?}"))
+                .unwrap_or_else(|| "Unknown".to_string());
             let decoder = reader.into_decoder()?;
             let (width, height) = decoder.dimensions();
             let color_type = decoder.color_type();

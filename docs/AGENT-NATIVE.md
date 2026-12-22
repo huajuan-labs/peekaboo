@@ -1,0 +1,49 @@
+# Agent-native contract
+
+Peekaboo is built so that an AI agent can do everything a human can, without screen scraping or simulated input: a JSON CLI today, an MCP server in M2.
+
+## Principles
+
+1. **Machine-readable first.** Data goes to stdout as JSON; diagnostics go to stderr.
+2. **Read-only by default.** Any write operation requires an explicit opt-in from the host or the user.
+3. **No pixel decode unless asked.** Metadata commands read headers only, so an agent can inspect thousands of files cheaply.
+4. **GUI parity.** Every capability added to the GUI must have a CLI/JSON equivalent.
+5. **No network in the core.** No telemetry, no update checks, no background service.
+6. **AI features are sidecars.** OCR, upscaling and similar packs are separate processes, downloaded on demand, killed after idle, never linked into the core binary.
+
+## Surfaces
+
+| Surface | Status |
+| --- | --- |
+| CLI (`peekaboo`) | M0 — `info`, `thumb`, `budget`; see [CLI.md](CLI.md) |
+| MCP server (`peekaboo-mcp`, stdio) | planned, M2 |
+| GUI (`peekaboo-gui`) | planned, M1 |
+
+## Planned MCP tools (M2)
+
+| Tool | Read-only | Notes |
+| --- | --- | --- |
+| `image_info` | yes | header only |
+| `list_images` | yes | directory enumeration with metadata |
+| `thumbnail` | yes | scaled decode |
+| `compare_images` | yes | metadata and structural diff |
+| `pick_color` | yes | pixel sample |
+| `ocr` | yes | requires the optional OCR sidecar pack |
+| `convert`, `rename` | **no** | write operations, disabled unless the host enables them |
+
+## Protocol rules
+
+- MCP is a thin adapter over `core`. Protocol code must not leak into `core`.
+- Write tools stay disabled unless the host explicitly grants them.
+- Every tool returns JSON with stable field names; changes are additive within a minor version.
+- Long operations either report progress or fail fast. No hidden background processes.
+
+## What agents must not rely on yet
+
+- Human-formatted stdout: `thumb` currently prints a bare path.
+- Error text on stderr: structured error JSON arrives in M2.
+- A schema version field: not present yet.
+
+## Why this matters for the product
+
+The same contract keeps the viewer honest for humans: if an agent can do it through JSON, a script can too, and nothing depends on a UI automation stack. It also keeps the core small — protocol and AI code live outside the binary that opens your images.
