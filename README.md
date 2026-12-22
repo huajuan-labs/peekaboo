@@ -1,0 +1,68 @@
+# Peekaboo
+
+**A tiny, clean, agent-native image viewer written in Rust.**
+
+中文：一个极省资源、零广告零弹窗的开源看图工具，目标是成为 AI agent 时代的图像入口。
+
+> Status: **early scaffold**. The numbers below are design targets, not yet achieved. We publish reproducible benchmarks as soon as each milestone lands.
+
+## Why
+
+Most image viewers trade your RAM and patience for features you never asked for: background services, pop-ups, bundled installers. Peekaboo takes the opposite approach:
+
+- **Tiny resident set** — target 15–30 MB idle, hard memory budget with LRU eviction
+- **Fast cold start** — target < 200 ms to first frame
+- **No ads, no bundling, no telemetry, no background process**
+- **Agent-native** — a machine-readable CLI today, an MCP server next
+- **MIT licensed**, forever free for the core viewer
+
+## What works today
+
+```bash
+cargo run --release -- info photo.jpg --pretty
+cargo run --release -- thumb photo.jpg --size 128
+cargo run --release -- budget
+```
+
+`info` reads **only the image header** — no pixel data is decoded. Output is JSON, ready for Claude, Codex, or your own tooling:
+
+```json
+{
+  "path": "photo.jpg",
+  "format": "Jpeg",
+  "width": 4032,
+  "height": 3024,
+  "color_type": "Rgb8",
+  "bytes": 2841932
+}
+```
+
+## Design principles
+
+1. **Never decode the whole image for display.** Tile-based streaming, viewport + neighbor tiles only.
+2. **Every allocation that matters goes through one quota manager.** Exceeding a budget triggers LRU eviction, not swapping.
+3. **No GC, no runtime, no WebView.** A single Rust binary.
+4. **AI is an optional sidecar, never part of the core.** Model packs are downloaded on demand, idle for 30s then exit.
+5. **Machine-readable first.** Any capability the GUI has, the CLI exposes as JSON.
+
+中文版：Peekaboo（秒看）——打开一张图，Peekaboo！
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
+
+## Roadmap
+
+| Stage | Scope | Status |
+| --- | --- | --- |
+| M0 | Repo, CLI skeleton, benchmarks, CI | in progress |
+| M1 | GPU viewport, tile renderer, quota manager, file association | planned |
+| M2 | CLI + MCP server (`open_image`, `ocr`, `compare`, `pick_color`) | planned |
+| M3 | Batch convert/rename, EXIF, color management | planned |
+| M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | planned |
+
+## Contributing
+
+Contributions are welcome. Before sending code, read [CONTRIBUTING.md](CONTRIBUTING.md) — especially the hard rules about memory usage. AI-generated code is fine; memory regressions are not.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,23 @@
+[package]
+name = "peekaboo"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "An extremely memory-efficient, open-source image viewer for the AI-agent era"
+repository = "https://github.com/wuding129/peekaboo"
+readme = "README.md"
+keywords = ["image-viewer", "rust", "mcp", "agent", "low-memory"]
+categories = ["multimedia::images", "command-line-utilities"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = "z"
