@@ -73,12 +73,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | toolchain, commands, layout, dependency rules, fixtures |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | how to measure on each OS, measured numbers vs targets |
 | [docs/SPIKE-M0.5.md](docs/SPIKE-M0.5.md) | the CPUI spike plan and its pass criteria |
+| [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | UI design tokens for the CPUI shell: color, type, spacing, sizes, a11y notes |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | artifacts, signing, package managers, release checklist |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | hard rules and PR workflow |
 | [SECURITY.md](SECURITY.md) | reporting, threat model |
 | [CHANGELOG.md](CHANGELOG.md) | what changed |
 
-中文索引：架构 → `docs/ARCHITECTURE.md`；选型决策 → `docs/adr/0001-…`；命令行 → `docs/CLI.md`；agent 契约 → `docs/AGENT-NATIVE.md`；开发 → `docs/DEVELOPMENT.md`；基准 → `docs/BENCHMARKS.md`；M0.5 验证 → `docs/SPIKE-M0.5.md`；分发 → `docs/DISTRIBUTION.md`。
+中文索引：架构 → `docs/ARCHITECTURE.md`；选型决策 → `docs/adr/0001-…`；命令行 → `docs/CLI.md`；agent 契约 → `docs/AGENT-NATIVE.md`；开发 → `docs/DEVELOPMENT.md`；基准 → `docs/BENCHMARKS.md`；M0.5 验证 → `docs/SPIKE-M0.5.md`；设计 token → `docs/DESIGN-TOKENS.md`；分发 → `docs/DISTRIBUTION.md`。
 
 ## Roadmap
 
