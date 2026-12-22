@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use image::ImageDecoder;
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -46,11 +47,13 @@ struct ImageInfo {
 
 #[derive(Serialize)]
 struct Budget {
-    process_baseline_mb: u32,
-    thumbnail_cache_mb: u32,
-    decode_buffers_mb: u32,
+    profile: &'static str,
+    ui_shell_mb: u32,
+    framebuffer_mb: u32,
     tile_cache_mb: u32,
-    gpu_textures_mb: u32,
+    decode_buffers_mb: u32,
+    thumbnail_cache_mb: u32,
+    misc_mb: u32,
     total_mb: u32,
     note: &'static str,
 }
@@ -88,7 +91,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bytes = std::fs::metadata(&path)?.len();
             let reader = image::ImageReader::open(&path)?.with_guessed_format()?;
             let format = format!("{:?}", reader.format().unwrap_or(image::ImageFormat::Png));
-            let (width, height, color_type) = reader.into_dimensions_with_color();
+            let decoder = reader.into_decoder()?;
+            let (width, height) = decoder.dimensions();
+            let color_type = decoder.color_type();
             let info = ImageInfo {
                 path: path.display().to_string(),
                 format,
@@ -113,13 +118,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Budget => {
             let budget = Budget {
-                process_baseline_mb: 12,
-                thumbnail_cache_mb: 16,
-                decode_buffers_mb: 24,
+                profile: "default",
+                ui_shell_mb: 32,
+                framebuffer_mb: 12,
                 tile_cache_mb: 48,
-                gpu_textures_mb: 24,
-                total_mb: 124,
-                note: "Hard cap. Exceeding a quota triggers LRU eviction. Targets, not yet enforced in this scaffold.",
+                decode_buffers_mb: 24,
+                thumbnail_cache_mb: 12,
+                misc_mb: 12,
+                total_mb: 140,
+                note: "Design target, not yet enforced in this scaffold. Profiles: lean 96 MB, default 140 MB, roomy 256 MB. Exceeding a quota triggers LRU eviction.",
             };
             emit(&budget, true);
         }
