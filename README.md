@@ -10,11 +10,20 @@
 
 Most image viewers trade your RAM and patience for features you never asked for: background services, pop-ups, bundled installers. Peekaboo takes the opposite approach:
 
-- **Tiny resident set** — target 15–30 MB idle, hard memory budget with LRU eviction
+- **Tiny resident set** — target ≤ 40 MB idle window, hard memory budget with LRU eviction
 - **Fast cold start** — target < 200 ms to first frame
 - **No ads, no bundling, no telemetry, no background process**
 - **Agent-native** — a machine-readable CLI today, an MCP server next
 - **MIT licensed**, forever free for the core viewer
+
+## Stack (decided, pending the M0.5 spike)
+
+- **UI shell:** [CPUI](https://github.com/DEEIX-AI/cpui) 0.4.x — CPU-rendered, immediate mode, no GPU dependency
+- **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable
+- **Fallback shell:** GPUI, only if the spike gate fails
+- **CLI / MCP:** pure Rust, JSON, no UI dependency
+
+Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md).
 
 ## What works today
 
@@ -54,7 +63,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | Stage | Scope | Status |
 | --- | --- | --- |
 | M0 | Repo, CLI skeleton, benchmarks, CI | in progress |
-| M1 | GPU viewport, tile renderer, quota manager, file association | planned |
+| M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | planned |
+| M1 | CPUI shell + software tile renderer, quota manager, file association | planned |
 | M2 | CLI + MCP server (`open_image`, `ocr`, `compare`, `pick_color`) | planned |
 | M3 | Batch convert/rename, EXIF, color management | planned |
 | M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | planned |
