@@ -20,6 +20,8 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Validate packaging manifests
         run: python3 packaging/validate.py
+      - name: Audit hard rules (core deps, licences, backlog)
+        run: python3 dev-loop/audit.py
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Test

@@ -6,6 +6,7 @@ The dev loop is how Peekaboo turns the roadmap into done work. It has two parts:
 | --- | --- |
 | [`backlog.toml`](backlog.toml) | Every requirement with an id, milestone, priority, status, dependencies, acceptance criteria and verification commands. Machine-readable source of truth. |
 | [`dev_loop.py`](dev_loop.py) | Standard-library CLI that validates the backlog, picks the next requirement, tracks status and runs verification commands. |
+| [`audit.py`](audit.py) | Reproducible hard-rule audit: core has no UI/windowing/network deps (INF-01), direct deps are MIT / Apache-2.0 and no runtime/GC/WebView/JS/model weights in core (INF-02), backlog passes `lint` (INF-03). Runs in CI. |
 
 `ROADMAP.md` stays the human summary; this directory is what the loop actually reads. If the two disagree, the backlog wins and the roadmap is the bug.
 
