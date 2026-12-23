@@ -11,7 +11,7 @@
 - [x] Architecture and UI stack decision ([ADR 0001](docs/adr/0001-ui-stack-and-architecture.md))
 - [x] Workspace split: `core` / `cli` / `mcp` / `app` crates
 - [x] Reproducible memory benchmark scripts and first published numbers
-- [ ] Package-manager distribution (winget, Scoop, brew cask, AUR)
+- [ ] Package-manager distribution (winget, Scoop, brew cask, AUR) — manifests for v0.1.0 authored and checksum-validated in `packaging/`; upstream submission pending
 
 ## M0.5 — UI stack spike (gate for M1) — FAILED, shell switches to GPUI
 

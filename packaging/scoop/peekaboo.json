@@ -1,0 +1,28 @@
+{
+  "version": "0.1.0",
+  "description": "Streaming large-image viewer (秒看)",
+  "homepage": "https://github.com/wuding129/peekaboo",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/wuding129/peekaboo/releases/download/v0.1.0/Peekaboo-windows-x86_64.zip",
+      "hash": "4ac3fd5607dd9745300d706739a446092e95fde338b7e0853613e22c3f150281"
+    }
+  },
+  "extract_dir": "Peekaboo",
+  "bin": [
+    "peekaboo.exe",
+    "peekaboo-mcp.exe",
+    "peekaboo-gui.exe"
+  ],
+  "checkver": {
+    "github": "https://github.com/wuding129/peekaboo"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/wuding129/peekaboo/releases/download/v$version/Peekaboo-windows-x86_64.zip"
+      }
+    }
+  }
+}

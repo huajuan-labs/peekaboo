@@ -1,0 +1,15 @@
+cask "peekaboo" do
+  version "0.1.0"
+  sha256 "3445e003995db8acd64063499bee233820e91e440ad29069fccb3ae7cb9e63f6"
+
+  url "https://github.com/wuding129/peekaboo/releases/download/v#{version}/Peekaboo-macos-universal.zip",
+      verified: "github.com/wuding129/peekaboo/"
+  name "Peekaboo"
+  desc "Streaming large-image viewer (秒看)"
+  homepage "https://github.com/wuding129/peekaboo"
+
+  app "Peekaboo.app"
+
+  binary "#{appdir}/Peekaboo.app/Contents/MacOS/peekaboo", target: "peekaboo"
+  binary "#{appdir}/Peekaboo.app/Contents/MacOS/peekaboo-mcp", target: "peekaboo-mcp"
+end

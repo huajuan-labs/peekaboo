@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- Package-manager manifests for `v0.1.0` — Homebrew cask (`packaging/homebrew/Casks/peekaboo.rb`), Scoop (`packaging/scoop/peekaboo.json`), winget (`packaging/winget/manifests/w/wuding129/Peekaboo/0.1.0/`) and AUR (`packaging/aur/PKGBUILD`, `peekaboo-bin`), all pointing at the CI-built release artifacts with their published SHA-256 checksums mirrored in `packaging/releases.json`. `python3 packaging/validate.py` verifies every manifest offline and runs in CI.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added

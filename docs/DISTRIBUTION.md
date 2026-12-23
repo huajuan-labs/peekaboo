@@ -28,9 +28,20 @@ All three upload their artifacts with `actions/upload-artifact@v4`. On `v*` tags
 - **Windows.** A code signing certificate removes the SmartScreen prompt. Without it, users click "More info → Run anyway".
 - **Decision.** Ship unsigned or ad-hoc signed first. Revisit when non-technical users are the audience.
 
-## Package managers (after the first release)
+## Package managers
 
-Homebrew cask, winget, Scoop, AUR.
+Manifests for the tagged `v0.1.0` release live in `packaging/`; each one installs the CI-built release artifact and verifies its SHA-256 (mirrored in `packaging/releases.json`):
+
+| Manager | Manifest | Installs | Checksum enforcement |
+| --- | --- | --- | --- |
+| Homebrew cask | `packaging/homebrew/Casks/peekaboo.rb` | `Peekaboo-macos-universal.zip` (`Peekaboo.app` + `peekaboo` / `peekaboo-mcp` binaries) | cask `sha256` |
+| Scoop | `packaging/scoop/peekaboo.json` | `Peekaboo-windows-x86_64.zip` (64-bit, shims all three exes) | manifest `hash` |
+| winget | `packaging/winget/manifests/w/wuding129/Peekaboo/0.1.0/*.yaml` | `Peekaboo-windows-x86_64.zip` as portable nested installers | `InstallerSha256` |
+| AUR | `packaging/aur/PKGBUILD` (`peekaboo-bin`) | `Peekaboo-linux-x86_64.tar.gz` | `sha256sums` |
+
+`python3 packaging/validate.py` (run in CI) checks every manifest's version, artifact name, URL and SHA-256 against `packaging/releases.json`, which mirrors the published `SHA256SUMS-*.txt` files. Updating a release means updating `releases.json` and the four manifests together.
+
+Submission status: manifests are authored and validated; opening the upstream PRs (winget-pkgs, Scoop bucket, homebrew-cask) and pushing the AUR package still requires maintainer credentials/approval. Note that the tokens `peekaboo` (cask) and `peekaboo-bin` (AUR) may need renaming if already taken upstream.
 
 ## Release checklist
 
