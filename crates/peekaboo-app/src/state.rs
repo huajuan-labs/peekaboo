@@ -6,7 +6,7 @@
 use std::error::Error;
 use std::path::Path;
 
-use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM};
+use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
 use peekaboo_core::{Budget, Framebuffer, ImageInfo, PreparedImage, Profile, Viewport, inspect};
 
 /// A shell command, mapped 1:1 from a shortcut or a toolbar button.
@@ -176,6 +176,7 @@ impl ShellState {
             self.framebuffer.width().max(1),
             self.framebuffer.height().max(1),
         );
+        let before = self.viewport;
         match command {
             Command::Fit => self
                 .viewport
@@ -191,22 +192,30 @@ impl ShellState {
             Command::Quit => unreachable!("quit is handled by the shell"),
         }
         self.viewport.clamp_center(image_w, image_h);
-        self.dirty = true;
-        true
+        let changed = self.viewport != before;
+        if changed {
+            self.dirty = true;
+        }
+        changed
     }
 
-    /// Paints the core framebuffer through the dirty-rect renderer. Returns `true` when
-    /// pixels changed and the shell needs to upload; unchanged frames upload nothing.
-    pub fn render_frame(&mut self) -> bool {
+    /// Paints the core framebuffer through the dirty-rect renderer and returns the region
+    /// that must be uploaded. An idle frame returns `None`: nothing is drawn and nothing is
+    /// uploaded. With no image open the canvas stays cleared and the shell keeps showing
+    /// its empty-state placeholder, so nothing is uploaded either.
+    pub fn render_frame(&mut self) -> Option<PixelRect> {
         if let Some(image) = &mut self.image {
             let _ = image.render_dirty(&mut self.framebuffer, &self.viewport, self.scale_factor);
         } else {
             self.framebuffer.clear(peekaboo_core::BACKGROUND_RGB);
         }
-        let changed = self.framebuffer.dirty_rect().is_some();
-        self.framebuffer.clear_dirty();
         self.dirty = false;
-        changed
+        if self.image.is_some() {
+            self.framebuffer.take_dirty_rect()
+        } else {
+            self.framebuffer.clear_dirty();
+            None
+        }
     }
 
     pub fn zoom_percent(&self) -> i32 {
@@ -342,10 +351,49 @@ mod tests {
         let mut state = ShellState::new(Profile::Lean);
         assert_eq!(state.budget.total_mb, 96);
         state.set_canvas(120, 80, 1.0);
-        state.render_frame();
+        assert_eq!(
+            state.render_frame(),
+            None,
+            "the empty canvas is never uploaded over the placeholder"
+        );
         assert_eq!(state.framebuffer.pixel(10, 10), Some([5, 5, 6, 255]));
         assert!(!state.apply(Command::Fit));
         assert!(!state.apply(Command::ActualSize));
+    }
+
+    #[test]
+    fn idle_frames_and_unchanged_commands_do_no_work() {
+        let dir = prepared_fixture("idle");
+        let mut state = ShellState::new(Profile::Default);
+        state.open_prepared(&dir).unwrap();
+        state.set_canvas(1400, 1000, 1.0);
+
+        let first = state
+            .render_frame()
+            .expect("first frame repaints the whole canvas");
+        assert_eq!(first, PixelRect::full(1400, 1000).unwrap());
+        assert_eq!(state.render_frame(), None, "idle frame uploads nothing");
+
+        // Fit when already fitted changes nothing: no repaint, no upload.
+        assert!(!state.apply(Command::Fit));
+        assert!(!state.needs_render());
+        assert_eq!(state.render_frame(), None);
+
+        // 1:1 changes the viewport and yields a dirty region; repeating it is idle.
+        assert!(state.apply(Command::ActualSize));
+        let dirty = state.render_frame().expect("1:1 repaints the canvas");
+        assert!(dirty.width() <= 1400 && dirty.height() <= 1000);
+        assert!(!state.apply(Command::ActualSize));
+        assert_eq!(state.render_frame(), None);
+
+        // Zoom clamps at the maximum: the command stops reporting changes.
+        while state.apply(Command::ZoomIn) {
+            assert!(state.render_frame().is_some());
+        }
+        assert!(!state.apply(Command::ZoomIn));
+        assert_eq!(state.render_frame(), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Acceptance: the shell contains no decoding, caching or viewport math.

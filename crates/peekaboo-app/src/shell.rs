@@ -14,7 +14,7 @@ use gpui::{
     WindowOptions, div, img, prelude::*, px, rgb, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
-use peekaboo_core::Profile;
+use peekaboo_core::{PixelRect, Profile};
 
 use crate::state::{Command, SHORTCUTS, ShellState};
 use crate::theme;
@@ -65,6 +65,8 @@ pub fn run(profile: Profile, cache_dir: Option<PathBuf>) -> Result<(), Box<dyn E
 struct ShellView {
     state: ShellState,
     image: Option<Arc<RenderImage>>,
+    /// BGRA staging frame handed to GPUI; only the dirty rows are rewritten per upload.
+    staging: Vec<u8>,
     focus_handle: FocusHandle,
 }
 
@@ -73,6 +75,7 @@ impl ShellView {
         Self {
             state,
             image: None,
+            staging: Vec::new(),
             focus_handle: cx.focus_handle(),
         }
     }
@@ -83,16 +86,20 @@ impl ShellView {
             return;
         }
         if self.state.apply(command) {
-            if self.state.render_frame() {
-                self.upload(window);
+            if let Some(dirty) = self.state.render_frame() {
+                self.upload(dirty, window);
             }
             cx.notify();
         }
     }
 
-    /// Hands the core framebuffer to GPUI as a `RenderImage` (RGBA → BGRA byte swap,
-    /// the channel order GPUI's image cache expects).
-    fn upload(&mut self, window: &mut Window) {
+    /// Hands the dirty region of the core framebuffer to GPUI as a `RenderImage`
+    /// (RGBA → BGRA byte swap, the channel order GPUI's image cache expects).
+    ///
+    /// Only rows inside `dirty` are converted; idle frames never reach this function.
+    /// GPUI 0.2.2 `RenderImage` is immutable (no partial texture update), so the staged
+    /// frame is cloned into a fresh image and the previous texture is dropped.
+    fn upload(&mut self, dirty: PixelRect, window: &mut Window) {
         let (width, height) = (
             self.state.framebuffer.width(),
             self.state.framebuffer.height(),
@@ -100,10 +107,22 @@ impl ShellView {
         if width == 0 || height == 0 {
             return;
         }
-        let mut pixels = self.state.framebuffer.rgba().to_vec();
-        for px in pixels.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
+        let stride = width as usize * 4;
+        let total = stride * height as usize;
+        if self.staging.len() != total {
+            self.staging.resize(total, 0);
         }
+        let fb = self.state.framebuffer.rgba();
+        for y in dirty.y0..dirty.y1 {
+            let start = y as usize * stride + dirty.x0 as usize * 4;
+            let end = y as usize * stride + dirty.x1 as usize * 4;
+            let dst = &mut self.staging[start..end];
+            dst.copy_from_slice(&fb[start..end]);
+            for px in dst.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+            }
+        }
+        let pixels = self.staging.clone();
         let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels)
             .expect("framebuffer size matches dimensions");
         let new_image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
@@ -458,8 +477,10 @@ impl Render for ShellView {
         let fb_w = (canvas_w * scale).round().max(1.0) as u32;
         let fb_h = (canvas_h * scale).round().max(1.0) as u32;
         self.state.set_canvas(fb_w, fb_h, scale);
-        if self.state.needs_render() && self.state.render_frame() {
-            self.upload(window);
+        if self.state.needs_render()
+            && let Some(dirty) = self.state.render_frame()
+        {
+            self.upload(dirty, window);
         }
 
         div()

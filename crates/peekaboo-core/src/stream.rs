@@ -58,6 +58,15 @@ pub fn expand_tile_range(
     (tx0, ty0, tx1, ty1)
 }
 
+/// Smallest rectangle containing both optional rectangles.
+fn union_rects(a: Option<PixelRect>, b: Option<PixelRect>) -> Option<PixelRect> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(b)),
+        (Some(a), None) => Some(a),
+        (None, b) => b,
+    }
+}
+
 /// Identifies the last rendered frame for dirty-rect decisions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct FrameKey {
@@ -121,11 +130,15 @@ impl<D: TileDecoder> StreamRenderer<D> {
 
     /// Renders only what changed since the previous [`StreamRenderer::render_dirty`] call.
     ///
-    /// - An unchanged frame (same framebuffer size, viewport, scale and overview mode) does
-    ///   nothing: `drawn_tiles == 0` and `fb.dirty_rect()` stays `None` (nothing to upload).
+    /// - An unchanged frame (same framebuffer size, viewport, scale and overview mode) with
+    ///   no externally damaged pixels does nothing: `drawn_tiles == 0` and
+    ///   `fb.dirty_rect()` stays `None` (nothing to upload).
     /// - A changed viewport repaints only the union of the old and new image rectangles:
     ///   that region is cleared, only tiles intersecting it are blitted (clipped to it), and
     ///   `Framebuffer` marks exactly the repainted region dirty.
+    /// - Pending damage on the framebuffer itself (for example a `clear_region` or
+    ///   `mark_dirty` from the shell) is repaired on the next call without repainting the
+    ///   rest of the canvas.
     pub fn render_dirty(
         &mut self,
         fb: &mut Framebuffer,
@@ -142,7 +155,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
             scale_factor,
             overview_used,
         };
-        if self.last_frame == Some(key) {
+        let pending = fb.dirty_rect();
+        if self.last_frame == Some(key) && pending.is_none() {
             self.stats = StreamStats {
                 visible_tiles: self.stats.visible_tiles,
                 drawn_tiles: 0,
@@ -152,23 +166,28 @@ impl<D: TileDecoder> StreamRenderer<D> {
             return Ok(self.stats);
         }
 
-        let dirty = match self.last_frame {
-            Some(prev)
-                if prev.fb_w == fb_w
-                    && prev.fb_h == fb_h
-                    && prev.scale_factor == scale_factor
-                    && prev.overview_used == overview_used =>
-            {
-                let old = self.image_dest_rect(&prev.viewport, (fb_w, fb_h), scale_factor);
-                let new = self.image_dest_rect(viewport, (fb_w, fb_h), scale_factor);
-                match (old, new) {
-                    (Some(a), Some(b)) => Some(a.union(b)),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
+        let dirty = if self.last_frame == Some(key) {
+            // Same view, but the framebuffer was damaged externally: repair only that region.
+            pending
+        } else {
+            match self.last_frame {
+                Some(prev)
+                    if prev.fb_w == fb_w
+                        && prev.fb_h == fb_h
+                        && prev.scale_factor == scale_factor
+                        && prev.overview_used == overview_used =>
+                {
+                    let moved = if prev.viewport == *viewport {
+                        None
+                    } else {
+                        let old = self.image_dest_rect(&prev.viewport, (fb_w, fb_h), scale_factor);
+                        let new = self.image_dest_rect(viewport, (fb_w, fb_h), scale_factor);
+                        union_rects(old, new)
+                    };
+                    union_rects(moved, pending)
                 }
+                _ => union_rects(PixelRect::full(fb_w, fb_h), pending),
             }
-            _ => PixelRect::full(fb_w, fb_h),
         };
 
         let Some(dirty) = dirty else {
@@ -492,6 +511,151 @@ mod tests {
             .render(&mut full_fb, &moved, scale, None)
             .unwrap();
         assert_eq!(fb.rgba(), full_fb.rgba());
+    }
+
+    #[test]
+    fn dirty_repair_redraws_only_the_damaged_tile_and_restores_pixels() {
+        let (grid, decoder) = solid_2x2_image();
+        let mut renderer =
+            StreamRenderer::new(grid, decoder, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+        let (fb_w, fb_h) = (2000_u32, 1200_u32);
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        let mut vp = Viewport::new(1024, 1024);
+        vp.zoom = 1.0;
+        let scale = 1.0_f32;
+
+        renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        assert_eq!(fb.take_dirty_rect(), PixelRect::full(fb_w, fb_h));
+
+        // Damage a 20x20 patch that lies inside tile (0, 0) only: image rect is
+        // x 488..1512, y 88..1112, tile (0, 0) is x 488..1000, y 88..600.
+        let damage = PixelRect {
+            x0: 500,
+            y0: 100,
+            x1: 520,
+            y1: 120,
+        };
+        for y in damage.y0..damage.y1 {
+            for x in damage.x0..damage.x1 {
+                let i = ((y * fb_w + x) * 4) as usize;
+                fb.rgba_mut()[i..i + 4].copy_from_slice(&[9, 9, 9, 255]);
+            }
+        }
+        fb.mark_dirty(damage);
+
+        let stats = renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        assert_eq!(stats.drawn_tiles, 1, "only the damaged tile is re-blitted");
+        assert_eq!(fb.take_dirty_rect(), Some(damage));
+        assert_eq!(fb.pixel(510, 110), Some([20, 30, 200, 255]));
+        assert_eq!(fb.pixel(600, 200), Some([20, 30, 200, 255]));
+
+        // The repaired frame matches a fresh full render and then goes idle again.
+        let (grid2, decoder2) = solid_2x2_image();
+        let mut fresh =
+            StreamRenderer::new(grid2, decoder2, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+        let mut full_fb = Framebuffer::new(fb_w, fb_h);
+        fresh.render(&mut full_fb, &vp, scale, None).unwrap();
+        assert_eq!(fb.rgba(), full_fb.rgba());
+        let idle = renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        assert_eq!(idle.drawn_tiles, 0);
+        assert_eq!(fb.dirty_rect(), None);
+    }
+
+    #[test]
+    fn idle_frames_decode_and_draw_nothing() {
+        let grid = TileGrid::new(8688, 5792, 512);
+        let decoder = CountingDecoder::new();
+        let decoded_log = decoder.log();
+        let mut renderer =
+            StreamRenderer::new(grid, decoder, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+        let mut fb = Framebuffer::new(3024, 1964);
+        let mut vp = Viewport::new(8688, 5792);
+        vp.zoom = 3.0;
+
+        let first = renderer.render_dirty(&mut fb, &vp, 2.0, None).unwrap();
+        assert_eq!(
+            first.drawn_tiles, 2,
+            "lazy startup draws only visible tiles"
+        );
+        assert!(fb.take_dirty_rect().is_some());
+        let decoded_at_start = decoded_log.borrow().len();
+
+        for _ in 0..10 {
+            let stats = renderer.render_dirty(&mut fb, &vp, 2.0, None).unwrap();
+            assert_eq!(stats.drawn_tiles, 0);
+            assert_eq!(stats.resident_tiles, 2);
+            assert_eq!(fb.dirty_rect(), None, "idle frames mark nothing for upload");
+        }
+        assert_eq!(
+            decoded_log.borrow().len(),
+            decoded_at_start,
+            "idle frames decode no tiles"
+        );
+    }
+
+    #[test]
+    fn dirty_repaint_matches_full_render_across_zoom_rotate_and_overview() {
+        let (img_w, img_h) = (1024_u32, 1024_u32);
+        let (fb_w, fb_h) = (800_u32, 600_u32);
+        let scale = 1.0_f32;
+        let (ow, oh) = (64_u32, 48_u32);
+        let overview: Vec<u8> = (0..ow * oh)
+            .flat_map(|i| [(i % 251) as u8, ((i * 7) % 251) as u8, 180, 255])
+            .collect();
+
+        let mut fit = Viewport::new(img_w, img_h);
+        fit.fit(img_w, img_h, fb_w, fb_h, scale);
+        assert!(fit.zoom < OVERVIEW_ZOOM_THRESHOLD);
+        let mut actual = Viewport::new(img_w, img_h);
+        actual.zoom = 1.0;
+        let mut zoomed = actual;
+        zoomed.zoom = 3.0;
+        let mut rotated = zoomed;
+        rotated.rotation = crate::viewport::Rotation::Cw90;
+        let mut rotated_fit = Viewport::new(img_w, img_h);
+        rotated_fit.rotation = crate::viewport::Rotation::Cw90;
+        rotated_fit.fit(img_w, img_h, fb_w, fb_h, scale);
+
+        let (grid, decoder) = solid_2x2_image();
+        let mut renderer =
+            StreamRenderer::new(grid, decoder, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+
+        for (i, view) in [fit, actual, zoomed, rotated, rotated_fit]
+            .iter()
+            .enumerate()
+        {
+            let stats = renderer
+                .render_dirty(&mut fb, view, scale, Some((&overview, (ow, oh))))
+                .unwrap();
+            assert!(
+                stats.drawn_tiles > 0 || stats.overview_used,
+                "view {i} drew nothing"
+            );
+            assert!(
+                fb.take_dirty_rect().is_some(),
+                "view {i} marks a dirty rect"
+            );
+
+            let idle = renderer
+                .render_dirty(&mut fb, view, scale, Some((&overview, (ow, oh))))
+                .unwrap();
+            assert_eq!(idle.drawn_tiles, 0);
+            assert_eq!(fb.dirty_rect(), None, "view {i} idle repeat is clean");
+
+            let (grid2, decoder2) = solid_2x2_image();
+            let mut fresh =
+                StreamRenderer::new(grid2, decoder2, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+            let mut full_fb = Framebuffer::new(fb_w, fb_h);
+            fresh
+                .render(&mut full_fb, view, scale, Some((&overview, (ow, oh))))
+                .unwrap();
+            assert_eq!(
+                fb.rgba(),
+                full_fb.rgba(),
+                "view {i} partial repaint diverged from a full render"
+            );
+        }
     }
 
     #[test]

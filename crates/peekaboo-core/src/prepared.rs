@@ -218,6 +218,47 @@ mod tests {
     }
 
     #[test]
+    fn prepared_image_render_dirty_skips_idle_frames_and_repaints_only_dirty() {
+        let dir = prepared_fixture("dirty");
+        let mut image = PreparedImage::open(&dir, 4 * 1024 * 1024).unwrap();
+        let (fb_w, fb_h) = (1400_u32, 1000_u32);
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        let mut viewport = Viewport::new(1024, 1024);
+        viewport.zoom = 1.0;
+        viewport.center_x = 512.0;
+        viewport.center_y = 512.0;
+
+        image.render_dirty(&mut fb, &viewport, 1.0).unwrap();
+        assert_eq!(
+            fb.take_dirty_rect(),
+            crate::viewport::PixelRect::full(fb_w, fb_h)
+        );
+
+        // Idle frame: no tile is drawn and nothing is marked for upload.
+        let stats = image.render_dirty(&mut fb, &viewport, 1.0).unwrap();
+        assert_eq!(stats.drawn_tiles, 0);
+        assert_eq!(fb.dirty_rect(), None);
+
+        // Pan: only the union of the old and new image rects is repainted; the letterbox
+        // columns stay untouched.
+        let mut moved = viewport;
+        moved.center_x += 10.0;
+        let stats = image.render_dirty(&mut fb, &moved, 1.0).unwrap();
+        assert!(stats.drawn_tiles > 0);
+        let dirty = fb.take_dirty_rect().expect("pan dirties a region");
+        assert!(dirty.width() < fb_w, "letterbox columns stay clean");
+        assert_eq!((dirty.y0, dirty.y1), (0, fb_h));
+
+        // Partial repaint matches a fresh full render pixel for pixel.
+        let mut fresh = PreparedImage::open(&dir, 4 * 1024 * 1024).unwrap();
+        let mut full_fb = Framebuffer::new(fb_w, fb_h);
+        fresh.render(&mut full_fb, &moved, 1.0).unwrap();
+        assert_eq!(fb.rgba(), full_fb.rgba());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn prepared_image_rejects_missing_manifest_and_mismatched_overview() {
         let dir = temp_dir("bad");
         assert!(PreparedImage::open(&dir, 1024 * 1024).is_err());
