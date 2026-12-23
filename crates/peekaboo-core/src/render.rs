@@ -233,7 +233,7 @@ mod tests {
         for ty in 0..2u32 {
             for tx in 0..2u32 {
                 let mut data = vec![0_u8; 512 * 512 * 4];
-                for px in data.chunks_exact_mut(4) {
+                for px in data.as_chunks_mut::<4>().0 {
                     px[0] = (tx * 100 + 20) as u8;
                     px[1] = (ty * 100 + 30) as u8;
                     px[2] = 200;

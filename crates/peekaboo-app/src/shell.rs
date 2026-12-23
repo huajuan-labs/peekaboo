@@ -100,7 +100,7 @@ impl ShellView {
             return;
         }
         let mut pixels = self.state.framebuffer.rgba().to_vec();
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
         let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels)

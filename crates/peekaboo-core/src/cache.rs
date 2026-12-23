@@ -539,7 +539,7 @@ mod tests {
         // No background pixel remains inside the image area.
         let bg = [BACKGROUND_RGB[0], BACKGROUND_RGB[1], BACKGROUND_RGB[2], 255];
         assert!(
-            fb.rgba().chunks_exact(4).all(|px| px != bg),
+            fb.rgba().as_chunks::<4>().0.iter().all(|px| *px != bg),
             "eviction left a hole in the framebuffer"
         );
         // One probe per tile quadrant: TL, TR, BL, BR.

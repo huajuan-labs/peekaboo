@@ -209,7 +209,7 @@ mod tests {
             let (x, y) = grid.tile_origin(tx, ty);
             let (width, height) = grid.tile_dims(tx, ty);
             let mut rgba = vec![0_u8; width as usize * height as usize * 4];
-            for px in rgba.chunks_exact_mut(4) {
+            for px in rgba.as_chunks_mut::<4>().0 {
                 px[0] = (tx as u8).wrapping_mul(13).wrapping_add(20);
                 px[1] = (ty as u8).wrapping_mul(7).wrapping_add(30);
                 px[2] = 180;
@@ -410,7 +410,7 @@ mod tests {
         assert!(renderer.cache.used_bytes() <= tile_bytes);
 
         let bg = [BACKGROUND_RGB[0], BACKGROUND_RGB[1], BACKGROUND_RGB[2], 255];
-        assert!(fb.rgba().chunks_exact(4).all(|px| px != bg));
+        assert!(fb.rgba().as_chunks::<4>().0.iter().all(|px| *px != bg));
         assert_eq!(fb.pixel(225, 225), Some([20, 30, 200, 255]));
         assert_eq!(fb.pixel(675, 225), Some([120, 30, 200, 255]));
         assert_eq!(fb.pixel(225, 675), Some([20, 130, 200, 255]));
