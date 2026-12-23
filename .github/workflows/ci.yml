@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   check:
@@ -49,3 +50,14 @@ jobs:
         run: cargo build --release --bin peekaboo
       - name: Assert CLI peak-RSS ceilings
         run: python3 benches/check_ceilings.py --binary target/release/peekaboo --runs 5
+      - name: Print Linux CLI mem.sh sample for BENCHMARKS.md
+        if: runner.os == 'Linux'
+        run: |
+          . /etc/os-release
+          echo "OS=$PRETTY_NAME ARCH=$(uname -m)"
+          grep -m1 'model name' /proc/cpuinfo || true
+          python3 benches/gen_fixture.py --width 1024 --height 1024 --out target/fixtures/1024.png
+          echo "=== mem.sh info ==="
+          bash benches/mem.sh --runs 5 target/release/peekaboo info target/fixtures/1024.png
+          echo "=== mem.sh budget ==="
+          bash benches/mem.sh --runs 5 target/release/peekaboo budget
