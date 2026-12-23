@@ -1,0 +1,462 @@
+//! Software framebuffer and tile blitting.
+//!
+//! The renderer owns a plain RGBA8 framebuffer sized to the physical canvas and paints
+//! image data into it with nearest-neighbour sampling. Tiles are passed in as borrowed
+//! [`TileRef`]s so the same code works with in-memory test tiles and with the LRU tile
+//! cache. Nothing here touches the filesystem, threads or any UI crate.
+
+use crate::viewport::{ImageRect, PixelRect, Viewport};
+
+/// Background colour of the letterbox around the image.
+pub const BACKGROUND_RGB: [u8; 3] = [24, 28, 34];
+
+/// RGBA8 framebuffer sized to the physical canvas.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Framebuffer {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Framebuffer {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            rgba: vec![0; width as usize * height as usize * 4],
+        }
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
+    pub fn rgba_mut(&mut self) -> &mut [u8] {
+        &mut self.rgba
+    }
+
+    /// Resizes the framebuffer; the contents become undefined (zeroed) when the size changes.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if self.width != width || self.height != height {
+            self.width = width;
+            self.height = height;
+            self.rgba.resize(width as usize * height as usize * 4, 0);
+        }
+    }
+
+    /// Fills the framebuffer with an opaque colour.
+    pub fn clear(&mut self, rgb: [u8; 3]) {
+        for px in self.rgba.chunks_exact_mut(4) {
+            px[0] = rgb[0];
+            px[1] = rgb[1];
+            px[2] = rgb[2];
+            px[3] = 255;
+        }
+    }
+
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let i = ((y * self.width + x) * 4) as usize;
+        Some([
+            self.rgba[i],
+            self.rgba[i + 1],
+            self.rgba[i + 2],
+            self.rgba[i + 3],
+        ])
+    }
+
+    fn put(&mut self, x: u32, y: u32, px: [u8; 4]) {
+        let i = ((y * self.width + x) * 4) as usize;
+        self.rgba[i..i + 4].copy_from_slice(&px);
+    }
+}
+
+/// Borrowed RGBA8 tile positioned in image space (`x`, `y` = image-pixel origin).
+#[derive(Debug, Clone, Copy)]
+pub struct TileRef<'a> {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: &'a [u8],
+}
+
+impl<'a> TileRef<'a> {
+    /// # Panics
+    /// Panics if `rgba.len()` is not `width * height * 4`.
+    pub fn new(x: u32, y: u32, width: u32, height: u32, rgba: &'a [u8]) -> Self {
+        assert_eq!(
+            rgba.len(),
+            width as usize * height as usize * 4,
+            "tile buffer must be width * height * 4 bytes"
+        );
+        Self {
+            x,
+            y,
+            width,
+            height,
+            rgba,
+        }
+    }
+
+    fn pixel(&self, sx: u32, sy: u32) -> [u8; 4] {
+        let i = ((sy * self.width + sx) * 4) as usize;
+        [
+            self.rgba[i],
+            self.rgba[i + 1],
+            self.rgba[i + 2],
+            self.rgba[i + 3],
+        ]
+    }
+}
+
+/// Blits one tile into the framebuffer with nearest-neighbour sampling.
+///
+/// The destination rectangle comes from [`Viewport::tile_dest_rect`] (`ceil` on both
+/// edges), so adjacent tiles abut exactly: no 1 px seam, no hole, no overlap, at any
+/// fractional pan offset and under quarter-turn rotation. Pixels are clipped to the
+/// framebuffer. Returns the framebuffer rectangle touched, or `None` when the tile is
+/// off-screen or empty.
+pub fn blit_tile(
+    fb: &mut Framebuffer,
+    viewport: &Viewport,
+    tile: TileRef<'_>,
+    scale_factor: f32,
+) -> Option<PixelRect> {
+    if tile.width == 0 || tile.height == 0 {
+        return None;
+    }
+    let rect = viewport.tile_dest_rect(
+        ImageRect::new(tile.x, tile.y, tile.width, tile.height),
+        (fb.width, fb.height),
+        scale_factor,
+    )?;
+    let (fb_w, fb_h) = (fb.width, fb.height);
+    let tile_w = tile.width as i64;
+    let tile_h = tile.height as i64;
+    for dy in rect.y0..rect.y1 {
+        for dx in rect.x0..rect.x1 {
+            let (ix, iy) =
+                viewport.fb_to_image(dx as f32 + 0.5, dy as f32 + 0.5, fb_w, fb_h, scale_factor);
+            // Pixel centre -> source pixel, clamped to the tile so the fractional edges
+            // of the destination rectangle stay filled.
+            let sx = (ix.floor() as i64 - tile.x as i64).clamp(0, tile_w - 1) as u32;
+            let sy = (iy.floor() as i64 - tile.y as i64).clamp(0, tile_h - 1) as u32;
+            fb.put(dx, dy, tile.pixel(sx, sy));
+        }
+    }
+    Some(rect)
+}
+
+/// Draws the downscaled overview image (used below ~60 % zoom) with nearest-neighbour
+/// sampling; pixels outside the image keep whatever is already in the framebuffer
+/// (clear with [`BACKGROUND_RGB`] first for letterbox bars). Returns the number of
+/// framebuffer pixels written.
+pub fn blit_overview(
+    fb: &mut Framebuffer,
+    viewport: &Viewport,
+    overview: &[u8],
+    overview_size: (u32, u32),
+    image_size: (u32, u32),
+    scale_factor: f32,
+) -> usize {
+    let (ow, oh) = overview_size;
+    let (iw, ih) = image_size;
+    if ow == 0 || oh == 0 || iw == 0 || ih == 0 {
+        return 0;
+    }
+    assert_eq!(
+        overview.len(),
+        ow as usize * oh as usize * 4,
+        "overview buffer must be width * height * 4 bytes"
+    );
+    let (fb_w, fb_h) = (fb.width, fb.height);
+    let sx = ow as f32 / iw as f32;
+    let sy = oh as f32 / ih as f32;
+    let mut written = 0;
+    for dy in 0..fb_h {
+        for dx in 0..fb_w {
+            let (ix, iy) =
+                viewport.fb_to_image(dx as f32 + 0.5, dy as f32 + 0.5, fb_w, fb_h, scale_factor);
+            if ix < 0.0 || ix >= iw as f32 || iy < 0.0 || iy >= ih as f32 {
+                continue;
+            }
+            let ox = ((ix * sx).floor() as i64).clamp(0, ow as i64 - 1) as u32;
+            let oy = ((iy * sy).floor() as i64).clamp(0, oh as i64 - 1) as u32;
+            let i = ((oy * ow + ox) * 4) as usize;
+            fb.put(
+                dx,
+                dy,
+                [
+                    overview[i],
+                    overview[i + 1],
+                    overview[i + 2],
+                    overview[i + 3],
+                ],
+            );
+            written += 1;
+        }
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::viewport::Rotation;
+
+    const SCALE: f32 = 2.0;
+    const BG: [u8; 4] = [24, 28, 34, 255];
+
+    fn all_rotations() -> [Rotation; 4] {
+        [
+            Rotation::None,
+            Rotation::Cw90,
+            Rotation::Cw180,
+            Rotation::Cw270,
+        ]
+    }
+
+    /// 2x2 tiles of 512 px, each a unique solid colour: R = tx*100+20, G = ty*100+30.
+    fn tiles_2x2() -> Vec<Vec<u8>> {
+        let mut tiles = Vec::new();
+        for ty in 0..2u32 {
+            for tx in 0..2u32 {
+                let mut data = vec![0_u8; 512 * 512 * 4];
+                for px in data.chunks_exact_mut(4) {
+                    px[0] = (tx * 100 + 20) as u8;
+                    px[1] = (ty * 100 + 30) as u8;
+                    px[2] = 200;
+                    px[3] = 255;
+                }
+                tiles.push(data);
+            }
+        }
+        tiles
+    }
+
+    fn draw_tiles(
+        fb: &mut Framebuffer,
+        vp: &Viewport,
+        tiles: &[Vec<u8>],
+        img_w: u32,
+        img_h: u32,
+        tile: u32,
+    ) {
+        fb.clear(BACKGROUND_RGB);
+        let range = vp
+            .visible_tile_range(tile, img_w, img_h, fb.width(), fb.height(), SCALE)
+            .expect("image intersects framebuffer");
+        for ty in range.1..=range.3 {
+            for tx in range.0..=range.2 {
+                let idx = (ty * 2 + tx) as usize;
+                let x0 = tx * tile;
+                let y0 = ty * tile;
+                let tw = (img_w - x0).min(tile);
+                let th = (img_h - y0).min(tile);
+                let tref = TileRef::new(x0, y0, tw, th, &tiles[idx]);
+                blit_tile(fb, vp, tref, SCALE).expect("visible tile has a destination rect");
+            }
+        }
+    }
+
+    #[test]
+    fn framebuffer_resize_and_clear() {
+        let mut fb = Framebuffer::new(4, 3);
+        assert_eq!(fb.rgba().len(), 4 * 3 * 4);
+        fb.clear([1, 2, 3]);
+        assert_eq!(fb.pixel(3, 2), Some([1, 2, 3, 255]));
+        assert_eq!(fb.pixel(4, 0), None);
+        fb.resize(2, 2);
+        assert_eq!((fb.width(), fb.height(), fb.rgba().len()), (2, 2, 16));
+        fb.resize(2, 2);
+        assert_eq!(fb.rgba().len(), 16);
+    }
+
+    /// Regression for the 1 px seam bug plus fit / 1:1 / rotate / fractional pan, now
+    /// through the real blitter: every pixel whose centre maps inside the image gets tile
+    /// data (never the background), letterbox pixels stay background.
+    #[test]
+    fn tiled_blit_has_no_seams_or_holes_across_fit_1to1_rotation_and_fractional_pan() {
+        let (img_w, img_h, tile) = (1024_u32, 1024_u32, 512_u32);
+        let (fb_w, fb_h) = (640_u32, 480_u32);
+        let tiles = tiles_2x2();
+
+        for rot in all_rotations() {
+            let mut vps = [
+                // 300 % fractional pan
+                {
+                    let mut vp = Viewport::new(img_w, img_h);
+                    vp.zoom = 3.0;
+                    vp.center_x = 512.13;
+                    vp.center_y = 512.07;
+                    vp.rotation = rot;
+                    vp
+                },
+                // 1:1 fractional pan
+                {
+                    let mut vp = Viewport::new(img_w, img_h);
+                    vp.zoom = 1.0;
+                    vp.center_x = 511.37;
+                    vp.center_y = 300.61;
+                    vp.rotation = rot;
+                    vp
+                },
+                // fit
+                {
+                    let mut vp = Viewport::new(img_w, img_h);
+                    vp.rotation = rot;
+                    vp.fit(img_w, img_h, fb_w, fb_h, SCALE);
+                    vp
+                },
+            ];
+            vps.iter_mut().for_each(|vp| vp.clamp_center(img_w, img_h));
+
+            for (i, vp) in vps.iter().enumerate() {
+                let mut fb = Framebuffer::new(fb_w, fb_h);
+                draw_tiles(&mut fb, vp, &tiles, img_w, img_h, tile);
+                for y in 0..fb_h {
+                    for x in 0..fb_w {
+                        let (ix, iy) =
+                            vp.fb_to_image(x as f32 + 0.5, y as f32 + 0.5, fb_w, fb_h, SCALE);
+                        let inside =
+                            ix >= 0.0 && ix < img_w as f32 && iy >= 0.0 && iy < img_h as f32;
+                        let got = fb.pixel(x, y).unwrap();
+                        if inside {
+                            assert_ne!(
+                                got, BG,
+                                "scenario {i} rot {rot:?}: background seam/hole at ({x}, {y})"
+                            );
+                            assert_eq!(got[3], 255);
+                        } else {
+                            assert_eq!(
+                                got, BG,
+                                "scenario {i} rot {rot:?}: letterbox pixel ({x}, {y}) painted"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Colour check for rotation: with the whole 2x2 image fitted, a clockwise quarter
+    /// turn moves top-left -> top-right, top-right -> bottom-right, etc.
+    #[test]
+    fn rotation_moves_tile_quadrants_clockwise() {
+        let (img_w, img_h, tile) = (1024_u32, 1024_u32, 512_u32);
+        let tiles = tiles_2x2();
+        let (fb_w, fb_h) = (400_u32, 400_u32);
+        let mut vp = Viewport::new(img_w, img_h);
+        vp.fit(img_w, img_h, fb_w, fb_h, SCALE);
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+
+        let probe = |fb: &Framebuffer| {
+            [
+                fb.pixel(100, 100).unwrap(),
+                fb.pixel(300, 100).unwrap(),
+                fb.pixel(300, 300).unwrap(),
+                fb.pixel(100, 300).unwrap(),
+            ]
+        };
+        let tl = [20, 30, 200, 255]; // tile (0, 0)
+        let tr = [120, 30, 200, 255]; // tile (1, 0)
+        let br = [120, 130, 200, 255]; // tile (1, 1)
+        let bl = [20, 130, 200, 255]; // tile (0, 1)
+
+        // No rotation: TL, TR, BR, BL.
+        draw_tiles(&mut fb, &vp, &tiles, img_w, img_h, tile);
+        assert_eq!(probe(&fb), [tl, tr, br, bl]);
+
+        // 90° clockwise: BL, TL, TR, BR.
+        vp.rotation = Rotation::Cw90;
+        draw_tiles(&mut fb, &vp, &tiles, img_w, img_h, tile);
+        assert_eq!(probe(&fb), [bl, tl, tr, br]);
+
+        // 180°: BR, BL, TL, TR.
+        vp.rotation = Rotation::Cw180;
+        draw_tiles(&mut fb, &vp, &tiles, img_w, img_h, tile);
+        assert_eq!(probe(&fb), [br, bl, tl, tr]);
+
+        // 270° clockwise: TR, BR, BL, TL.
+        vp.rotation = Rotation::Cw270;
+        draw_tiles(&mut fb, &vp, &tiles, img_w, img_h, tile);
+        assert_eq!(probe(&fb), [tr, br, bl, tl]);
+    }
+
+    #[test]
+    fn blit_tile_clips_to_framebuffer_edges() {
+        let tile = vec![255_u8; 512 * 512 * 4];
+        let mut vp = Viewport::new(1024, 1024);
+        vp.zoom = 4.0;
+        vp.center_x = 10.0;
+        vp.center_y = 10.0;
+        let mut fb = Framebuffer::new(200, 150);
+        fb.clear(BACKGROUND_RGB);
+        let rect = blit_tile(&mut fb, &vp, TileRef::new(0, 0, 512, 512, &tile), SCALE)
+            .expect("tile overlaps the framebuffer");
+        assert!(rect.x1 <= 200 && rect.y1 <= 150);
+        assert_eq!(fb.rgba().len(), 200 * 150 * 4);
+        // Image (0, 0) lands at framebuffer (20, -5): clipped at the top, painted from x=20.
+        assert_eq!(rect.x0, 20);
+        assert_eq!(fb.pixel(0, 0), Some(BG), "clipped region stays untouched");
+        assert_eq!(fb.pixel(20, 0), Some([255, 255, 255, 255]));
+        assert_eq!(fb.pixel(199, 149), Some([255, 255, 255, 255]));
+
+        // A tile far outside the framebuffer is skipped.
+        assert!(
+            blit_tile(
+                &mut fb,
+                &vp,
+                TileRef::new(1000, 1000, 24, 24, &vec![0; 24 * 24 * 4]),
+                SCALE
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn overview_blit_draws_the_image_with_letterbox_bars() {
+        let (img_w, img_h) = (1024_u32, 1024_u32);
+        let (ow, oh) = (128_u32, 128_u32);
+        let overview: Vec<u8> = [255_u8, 0, 0, 255]
+            .iter()
+            .copied()
+            .cycle()
+            .take((ow * oh * 4) as usize)
+            .collect();
+        let (fb_w, fb_h) = (400_u32, 200_u32);
+        let mut vp = Viewport::new(img_w, img_h);
+        vp.fit(img_w, img_h, fb_w, fb_h, SCALE);
+        assert!(
+            vp.zoom < 0.6,
+            "fit of 1024 into 200 logical px is an overview zoom"
+        );
+
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        fb.clear(BACKGROUND_RGB);
+        let written = blit_overview(&mut fb, &vp, &overview, (ow, oh), (img_w, img_h), SCALE);
+        assert_eq!(fb.pixel(200, 100), Some([255, 0, 0, 255]));
+        assert_eq!(
+            fb.pixel(2, 100),
+            Some(BG),
+            "left letterbox bar stays background"
+        );
+        assert_eq!(
+            fb.pixel(397, 100),
+            Some(BG),
+            "right letterbox bar stays background"
+        );
+        assert!(written > 0 && written < (fb_w * fb_h) as usize);
+    }
+}
