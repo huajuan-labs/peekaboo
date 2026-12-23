@@ -89,6 +89,7 @@ pub struct ShellState {
     image: Option<PreparedImage>,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl ShellState {
     pub fn new(profile: Profile) -> Self {
         Self {
@@ -209,7 +210,6 @@ impl ShellState {
         (self.viewport.zoom * 100.0).round() as i32
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn framebuffer_mb(&self) -> f64 {
         self.framebuffer.rgba().len() as f64 / (1024.0 * 1024.0)
     }
