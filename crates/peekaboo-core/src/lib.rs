@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod cache;
 pub mod decode;
+pub mod exif;
 pub mod ops;
 pub mod prepared;
 pub mod quota;
@@ -18,6 +19,7 @@ pub use cache::{
     TileGrid,
 };
 pub use decode::{DecodeError, DecodeLimits, decode_limited, inspect_limited};
+pub use exif::{ExifData, ExifEntry, read_exif};
 pub use ops::{convert_image, rename_image};
 pub use prepared::PreparedImage;
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};

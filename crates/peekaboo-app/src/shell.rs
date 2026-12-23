@@ -694,6 +694,38 @@ impl ShellView {
                 .child(keycap(shortcut.key))
         });
 
+        let mut sections: Vec<AnyElement> = vec![section("图像信息", info_body).into_any_element()];
+        if let Some(exif) = self.state.exif() {
+            let rows = exif
+                .entries
+                .iter()
+                .take(12)
+                .map(|entry| info_row(entry.name.clone(), entry.value.clone()));
+            sections.push(
+                section(
+                    "EXIF",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme::SPACE_2))
+                        .children(rows),
+                )
+                .into_any_element(),
+            );
+        }
+        sections.push(section("内存预算", budget_body).into_any_element());
+        sections.push(
+            section(
+                "快捷键",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_2))
+                    .children(shortcut_rows),
+            )
+            .into_any_element(),
+        );
+
         div()
             .flex()
             .flex_col()
@@ -705,16 +737,7 @@ impl ShellView {
             .border_color(rgb(theme::BORDER_SUBTLE))
             .p(px(theme::SPACE_4))
             .gap(px(theme::SPACE_5))
-            .child(section("图像信息", info_body))
-            .child(section("内存预算", budget_body))
-            .child(section(
-                "快捷键",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(theme::SPACE_2))
-                    .children(shortcut_rows),
-            ))
+            .children(sections)
             .child(div().flex_1())
             .child(
                 div()
@@ -937,7 +960,7 @@ fn section(title: &'static str, body: impl IntoElement) -> impl IntoElement {
         .child(body)
 }
 
-fn info_row(label: &'static str, value: String) -> impl IntoElement {
+fn info_row(label: impl Into<String>, value: String) -> impl IntoElement {
     div()
         .flex()
         .flex_row()
@@ -947,7 +970,7 @@ fn info_row(label: &'static str, value: String) -> impl IntoElement {
             div()
                 .text_size(px(theme::TYPE_BODY))
                 .text_color(rgb(theme::TEXT_SECONDARY))
-                .child(label),
+                .child(label.into()),
         )
         .child(
             div()

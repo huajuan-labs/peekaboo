@@ -12,7 +12,8 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
 ## When to use
 
 - **Metadata only** — dimensions, format, colour type, file size: `peekaboo info` / MCP `image_info`.
-  Header-only; safe on thousands of files, including 50 MP images.
+  Header-only; safe on thousands of files, including 50 MP images. `peekaboo exif <PATH>` adds
+  JPEG EXIF tags (camera, exposure, ISO, GPS) as JSON, also header-only.
 - **Directory inventory** — `peekaboo list <DIR>` / MCP `list_images`, header-only metadata.
 - **Compare / sample a pixel** — `peekaboo compare <A> <B>` and `peekaboo pick-color <PATH> --at X,Y`
   (or MCP `compare_images` / `pick_color`).

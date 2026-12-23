@@ -11,8 +11,8 @@ use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
 /// Logical-pixel step for one arrow-key pan.
 pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
-    Budget, Framebuffer, ImageInfo, PreparedImage, Profile, ThumbnailCacheStats, ThumbnailStrip,
-    Viewport, inspect,
+    Budget, ExifData, Framebuffer, ImageInfo, PreparedImage, Profile, ThumbnailCacheStats,
+    ThumbnailStrip, Viewport, inspect, read_exif,
 };
 
 use crate::theme;
@@ -146,6 +146,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
 /// Shell state: document metadata, the core viewport and the core framebuffer.
 pub struct ShellState {
     pub info: Option<ImageInfo>,
+    pub exif: Option<ExifData>,
     pub viewport: Viewport,
     pub framebuffer: Framebuffer,
     pub budget: Budget,
@@ -165,6 +166,7 @@ impl ShellState {
     pub fn new(profile: Profile) -> Self {
         Self {
             info: None,
+            exif: None,
             viewport: Viewport::new(1, 1),
             framebuffer: Framebuffer::new(0, 0),
             budget: Budget::for_profile(profile),
@@ -203,6 +205,10 @@ impl ShellState {
                     .map_or(0, |meta| meta.len()),
             });
         self.info = Some(info);
+        self.exif = source_file
+            .as_deref()
+            .and_then(|path| read_exif(path).ok().flatten())
+            .filter(|data| !data.entries.is_empty());
         self.viewport = Viewport::new(grid.image_w, grid.image_h);
         self.image = Some(prepared);
         self.zoom_initialized = false;
@@ -231,6 +237,11 @@ impl ShellState {
 
     pub fn folder(&self) -> Option<&Path> {
         self.folder.as_deref()
+    }
+
+    /// EXIF metadata read from the opened image's header via core (if any).
+    pub fn exif(&self) -> Option<&ExifData> {
+        self.exif.as_ref()
     }
 
     /// Remembers the image path launched from the OS so the thumbnail strip selects it.
@@ -757,6 +768,43 @@ mod tests {
         assert!(state.select_thumbnail(0));
         assert!(!state.needs_render());
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn opening_prepared_image_loads_exif_from_its_source_file() {
+        let dir = prepared_fixture("exif");
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        let mut tiff: Vec<u8> = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x010Fu16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes());
+        tiff.extend_from_slice(&4u32.to_le_bytes());
+        tiff.extend_from_slice(b"Cam\0"); // inline value (<= 4 bytes)
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        let mut payload = b"Exif\0\0".to_vec();
+        payload.extend_from_slice(&tiff);
+        jpeg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+        jpeg.extend_from_slice(&payload);
+        jpeg.extend_from_slice(&[0xFF, 0xD9]);
+        let source = dir.join("source.jpg");
+        std::fs::write(&source, jpeg).unwrap();
+        let manifest = serde_json::json!({
+            "image_w": 1024, "image_h": 1024, "tile_size": 512,
+            "overview_w": 64, "overview_h": 48, "overview_file": "overview.png",
+            "source_file": source.to_string_lossy()
+        });
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+
+        let mut state = ShellState::new(Profile::Default);
+        state.open_prepared(&dir).unwrap();
+        let exif = state.exif().unwrap();
+        assert_eq!(exif.entries.len(), 1);
+        assert_eq!(exif.entries[0].name, "Make");
+        assert_eq!(exif.entries[0].value, "Cam");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

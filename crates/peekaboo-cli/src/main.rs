@@ -171,6 +171,8 @@ enum Command {
         #[arg(long)]
         allow_writes: bool,
     },
+    /// Read EXIF metadata from a JPEG header (no pixel decoding) as JSON.
+    Exif { path: PathBuf },
     /// Print the memory budget policy as JSON.
     Budget {
         /// Memory profile: lean (96 MB), default (140 MB) or roomy (256 MB)
@@ -254,6 +256,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 },
                 false,
             );
+        }
+        Command::Exif { path } => {
+            let exif = peekaboo_core::read_exif(&path)?.unwrap_or_default();
+            emit(&exif, !compact);
         }
         Command::Budget { profile } => {
             let profile = peekaboo_core::Profile::parse(&profile).ok_or_else(|| {

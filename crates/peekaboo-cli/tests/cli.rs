@@ -507,3 +507,67 @@ fn view_launches_gui_with_path_and_profile() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn exif_emits_metadata_json_and_handles_missing_or_absent_exif() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-exif-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    // Minimal JPEG with a little-endian EXIF APP1 (Make + ISO 400).
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    let mut tiff: Vec<u8> = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes()); // 1 IFD0 entry
+    tiff.extend_from_slice(&0x010Fu16.to_le_bytes()); // Make
+    tiff.extend_from_slice(&2u16.to_le_bytes()); // ASCII
+    tiff.extend_from_slice(&4u32.to_le_bytes()); // "Cam\0"
+    tiff.extend_from_slice(b"Cam\0"); // inline value (<= 4 bytes)
+    tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend_from_slice(&tiff);
+    jpeg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    jpeg.extend_from_slice(&payload);
+    jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    let jpg = dir.join("exif.jpg");
+    std::fs::write(&jpg, jpeg).unwrap();
+
+    let out = Command::new(bin)
+        .args(["exif", jpg.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    let entries = v["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["tag"], 0x010F);
+    assert_eq!(entries[0]["name"], "Make");
+    assert_eq!(entries[0]["value"], "Cam");
+
+    let png = dir.join("plain.png");
+    image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]))
+        .save(&png)
+        .unwrap();
+    let plain = Command::new(bin)
+        .args(["exif", png.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(plain.status.success(), "stderr: {:?}", plain.stderr);
+    let plain_v: Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert_eq!(plain_v["schema_version"], 1);
+    assert_eq!(plain_v["entries"], json!([]));
+
+    assert_error_json(
+        &Command::new(bin)
+            .args(["exif", dir.join("missing.jpg").to_str().unwrap()])
+            .output()
+            .unwrap(),
+        "io_error",
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
