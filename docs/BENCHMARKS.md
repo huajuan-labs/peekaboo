@@ -66,6 +66,9 @@ pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 15 -ProgramArgs i
 | 2026-12-23 | 0c19ae1 | macOS 27.0.1, Apple M4, Retina, GPUI baseline spike (800×600, `gpui 0.2.2`, `runtime_shaders`) | process start → window visible | **170.5 ms** median (154.1–179.1), 5 runs; first launch after build 1330.4 ms (runtime shader compile) |
 | 2026-12-23 | 0c19ae1 | macOS 27.0.1, Apple M4, Retina, GPUI baseline spike | idle `phys_footprint` (`footprint -p`, 1.5 s after launch) | **102 MB** median (102–107), 5 runs; 22 MB IOSurface + 49 MB graphics-owned unmapped + 6.6 MB IOAccelerator + 12 MB Malloc Small |
 | 2026-12-23 | 0c19ae1 | macOS, release build | GPUI baseline binary size | 3,814,848 B (3.64 MiB) |
+| 2026-12-23 | 62c8357 | macOS 27.0.1, Apple M4, Retina, GPUI full-display window (1512×982 pt) + 3024×1842 framebuffer | process start → window visible | **140.7 ms** median (129.9–213.5), 5 runs (borderless full-display window, no full-screen transition) |
+| 2026-12-23 | 62c8357 | macOS 27.0.1, Apple M4, Retina, GPUI full-display window + framebuffer | `phys_footprint` (`footprint -p`, 3 s after launch) | **139 MB** steady median (139–149), **189 MB** peak median (189–201), 5 runs; 68.9 MB IOSurface + 25.3 MB IOAccelerator + 21.2 MB Malloc Large framebuffer |
+| 2026-12-23 | 62c8357 | macOS, release build | `gpui_fullscreen` binary size | 6,206,592 B (5.92 MiB) |
 
 **Windows measurement caveat:** Huorong (`HipsDaemon`) on the JPJ machine intermittently holds process execution for ~4.0 s on random launches — reproduced on a 3-line `println!` hello-world binary too. Peak working set is unaffected (8.41–8.54 MB across runs), but wall-time medians and maxima on this machine include security-software scheduling stalls and must not be read as pure startup cost. Linux `mem.sh` has not yet produced published numbers here; Windows numbers above do not satisfy the macOS Retina GUI gate.
 

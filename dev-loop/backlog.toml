@@ -399,11 +399,17 @@ title = "GPUI full-screen Retina window with our 3024x1842 framebuffer: footprin
 milestone = "M0.5b"
 area = "app"
 priority = "P0"
-status = "open"
+status = "done"
+session = "mac-main"
+verified_at = "2026-12-23"
+verified_head = "62c8357"
+done_at = "2026-12-23"
+commit = "62c8357"
+notes = "GPUI full-display window + 3024x1842 framebuffer: visible 140.7 ms median, steady 139 MB / peak 189 MB; breakdown 68.9 MB IOSurface, 21.2 MB framebuffer Vec, 25.3 MB GPU texture; report docs/spikes/m0.5b-report.md"
 depends_on = ["M05B-01"]
 source = "docs/spikes/m0.5-report.md §M0.5b"
 acceptance = ["Peak phys_footprint measured for a full-screen Retina window showing our software framebuffer", "vmmap breakdown separates shell surfaces from our framebuffer and tiles", "Result compared with the CPUI baseline (66 MB IOSurface + 160-222 ms hello window)"]
-verify = ["python3 dev-loop/dev_loop.py show M05B-01"]
+verify = ["cargo build --locked --release --manifest-path spikes/m05b-gpui/Cargo.toml --bin gpui_fullscreen", "test -f docs/spikes/m0.5b-report.md", "grep -q 'IOSurface' docs/spikes/m0.5b-report.md", "grep -q 'vmmap' docs/spikes/m0.5b-report.md"]
 
 [[requirement]]
 id = "M05B-03"
