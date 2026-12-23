@@ -1,6 +1,7 @@
 //! Headless core for Peekaboo. Must stay free of UI, windowing and networking crates.
 
 pub mod cache;
+pub mod prepared;
 pub mod quota;
 pub mod render;
 pub mod stream;
@@ -11,6 +12,7 @@ pub use cache::{
     DEFAULT_CACHE_QUOTA_BYTES, RawTileDecoder, RegionDecoder, TileCache, TileData, TileDecoder,
     TileGrid,
 };
+pub use prepared::PreparedImage;
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};
 pub use render::{BACKGROUND_RGB, Framebuffer, TileRef, blit_overview, blit_tile};
 pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};

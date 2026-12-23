@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; `core` now has viewport math, an RGBA framebuffer with tile/overview blitting, a bounded LRU tile cache and a streaming renderer that keeps only visible tiles plus a neighbour ring resident (`peekaboo-core::{viewport, render, cache, stream}`). The decode pipeline, quota manager and the GPUI app shell are not implemented yet. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)); the M0.5b GPUI spike completed ([report](spikes/m0.5b-report.md)) and **GPUI is the confirmed shell** per [ADR 0001](adr/0001-ui-stack-and-architecture.md). Open gap from the gate re-run: window visible 183 ms vs ≤ 150 ms. Every number below is a design target until measured.
+> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; `core` has viewport math, an RGBA framebuffer with tile/overview blitting, a bounded LRU tile cache, a streaming renderer that keeps only visible tiles plus a neighbour ring resident (`peekaboo-core::{viewport, render, cache, stream}`), a prepared tile source (`prepared`), JPEG scaled-decode thumbnails (`thumb`) and the quota manager (`quota`). `peekaboo-app` now ships the macOS GPUI shell (window, toolbar, info sidebar, shortcuts) that paints the core framebuffer and forwards input. A decoder pipeline that turns arbitrary image files into tiles is not implemented yet; the shell opens prepared tile directories. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)); the M0.5b GPUI spike completed ([report](spikes/m0.5b-report.md)) and **GPUI is the confirmed shell** per [ADR 0001](adr/0001-ui-stack-and-architecture.md). Open gap from the gate re-run: window visible 183 ms vs ≤ 150 ms. Every number below is a design target until measured.
 
 ## Stack
 
@@ -24,7 +24,7 @@ crates/
   peekaboo-core/   lib   decoding, tile cache, quota manager, viewport math, software framebuffer
   peekaboo-cli/    bin   `peekaboo` — JSON CLI (info, thumb, budget, ...)
   peekaboo-mcp/    bin   `peekaboo-mcp` — thin MCP stdio adapter over core
-  peekaboo-app/    bin   `peekaboo-gui` — GPUI shell: window, toolbar, sidebar, shortcuts (lands in M1)
+  peekaboo-app/    bin   `peekaboo-gui` — GPUI shell: window, toolbar, sidebar, shortcuts (macOS)
   peekaboo-ai-*/   bin   optional sidecars, separate processes, downloaded on demand
 ```
 

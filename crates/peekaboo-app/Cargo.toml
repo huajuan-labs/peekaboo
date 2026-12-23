@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Peekaboo GUI shell crate (thin CPUI shell after the M0.5 gate)"
+description = "Peekaboo GPUI viewer shell (window, toolbar, sidebar, shortcuts)"
 
 [[bin]]
 name = "peekaboo-gui"
@@ -12,3 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 peekaboo-core.workspace = true
+image.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,233 @@
+//! Prepared image source: `manifest.json` + raw RGBA tiles + optional overview PNG.
+//!
+//! This is the offline-prepared format written by the M0.5 prep step. The viewer process
+//! only reads raw tiles and the small overview, so it never decodes the original image.
+//! Rendering goes through [`StreamRenderer`], which keeps only the visible tiles plus a
+//! neighbour ring resident under the tile-cache quota.
+
+use std::error::Error;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::cache::{RawTileDecoder, TileGrid};
+use crate::render::Framebuffer;
+use crate::stream::{StreamRenderer, StreamStats};
+use crate::viewport::Viewport;
+
+#[derive(Debug, Deserialize)]
+struct Manifest {
+    image_w: u32,
+    image_h: u32,
+    tile_size: u32,
+    overview_w: u32,
+    overview_h: u32,
+    overview_file: String,
+    #[serde(default)]
+    source_file: String,
+}
+
+#[derive(Debug, Clone)]
+struct Overview {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+/// A prepared image opened for streaming display.
+pub struct PreparedImage {
+    grid: TileGrid,
+    overview: Option<Overview>,
+    renderer: StreamRenderer<RawTileDecoder>,
+    source_file: Option<PathBuf>,
+}
+
+impl PreparedImage {
+    /// Opens `<dir>/manifest.json`, its raw tiles and its overview.
+    ///
+    /// `quota_bytes` is the tile-cache quota handed to the streaming renderer.
+    pub fn open(dir: &Path, quota_bytes: usize) -> Result<Self, Box<dyn Error>> {
+        let manifest_path = dir.join("manifest.json");
+        let manifest: Manifest = serde_json::from_str(&std::fs::read_to_string(&manifest_path)?)?;
+        if manifest.tile_size == 0 {
+            return Err(format!("{}: tile_size must be non-zero", manifest_path.display()).into());
+        }
+        let grid = TileGrid::new(manifest.image_w, manifest.image_h, manifest.tile_size);
+        let overview = if manifest.overview_file.is_empty() {
+            None
+        } else {
+            let image = image::open(dir.join(&manifest.overview_file))?.into_rgba8();
+            if (image.width(), image.height()) != (manifest.overview_w, manifest.overview_h) {
+                return Err(format!(
+                    "overview is {}x{}, manifest says {}x{}",
+                    image.width(),
+                    image.height(),
+                    manifest.overview_w,
+                    manifest.overview_h
+                )
+                .into());
+            }
+            Some(Overview {
+                width: image.width(),
+                height: image.height(),
+                rgba: image.into_raw(),
+            })
+        };
+        let source_file =
+            (!manifest.source_file.is_empty()).then(|| PathBuf::from(manifest.source_file));
+        Ok(Self {
+            grid,
+            overview,
+            renderer: StreamRenderer::new(grid, RawTileDecoder::new(dir), quota_bytes),
+            source_file,
+        })
+    }
+
+    pub fn grid(&self) -> TileGrid {
+        self.grid
+    }
+
+    /// Path of the original image recorded in the manifest, when there was one.
+    pub fn source_file(&self) -> Option<&Path> {
+        self.source_file.as_deref()
+    }
+
+    /// Overview RGBA pixels and their dimensions, when an overview was prepared.
+    pub fn overview(&self) -> Option<(&[u8], (u32, u32))> {
+        self.overview
+            .as_ref()
+            .map(|o| (o.rgba.as_slice(), (o.width, o.height)))
+    }
+
+    /// Renders the current view into `fb` through the core streaming renderer.
+    pub fn render(
+        &mut self,
+        fb: &mut Framebuffer,
+        viewport: &Viewport,
+        scale_factor: f32,
+    ) -> io::Result<StreamStats> {
+        let overview = self
+            .overview
+            .as_ref()
+            .map(|o| (o.rgba.as_slice(), (o.width, o.height)));
+        self.renderer.render(fb, viewport, scale_factor, overview)
+    }
+
+    /// Statistics of the last [`PreparedImage::render`] call.
+    pub fn stats(&self) -> StreamStats {
+        self.renderer.stats()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("peekaboo-prepared-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_solid_tile(dir: &Path, tx: u32, ty: u32, rgba: [u8; 4], w: u32, h: u32) {
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            pixels.extend_from_slice(&rgba);
+        }
+        std::fs::write(dir.join(format!("tile_{tx}_{ty}.rgba")), pixels).unwrap();
+    }
+
+    /// 1024x1024 image, 512 px tiles, 64x48 green overview, four solid-colour tiles.
+    fn prepared_fixture(tag: &str) -> PathBuf {
+        let dir = temp_dir(tag);
+        let manifest = serde_json::json!({
+            "image_w": 1024,
+            "image_h": 1024,
+            "tile_size": 512,
+            "overview_w": 64,
+            "overview_h": 48,
+            "overview_file": "overview.png",
+            "source_file": ""
+        });
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        image::RgbImage::from_pixel(64, 48, image::Rgb([0, 200, 0]))
+            .save(dir.join("overview.png"))
+            .unwrap();
+        for (tx, ty, color) in [
+            (0, 0, [10, 20, 30, 255]),
+            (1, 0, [40, 50, 60, 255]),
+            (0, 1, [70, 80, 90, 255]),
+            (1, 1, [100, 110, 120, 255]),
+        ] {
+            write_solid_tile(&dir, tx, ty, color, 512, 512);
+        }
+        dir
+    }
+
+    #[test]
+    fn prepared_image_opens_and_renders_overview_and_tiles() {
+        let dir = prepared_fixture("render");
+        let mut image = PreparedImage::open(&dir, 4 * 1024 * 1024).unwrap();
+        assert_eq!(image.grid(), TileGrid::new(1024, 1024, 512));
+        assert!(image.source_file().is_none());
+        let (overview, dims) = image.overview().unwrap();
+        assert_eq!(dims, (64, 48));
+        assert_eq!(overview.len(), 64 * 48 * 4);
+
+        // Fit zoom (< 0.6): the overview is drawn into the framebuffer.
+        let mut fb = Framebuffer::new(400, 300);
+        let mut viewport = Viewport::new(1024, 1024);
+        viewport.fit(1024, 1024, 400, 300, 1.0);
+        let stats = image.render(&mut fb, &viewport, 1.0).unwrap();
+        assert!(stats.overview_used);
+        assert_eq!(fb.pixel(200, 150), Some([0, 200, 0, 255]));
+
+        // 1:1: the visible tiles come from the raw tile files.
+        let mut fb = Framebuffer::new(512, 512);
+        let mut viewport = Viewport::new(1024, 1024);
+        viewport.zoom = 1.0;
+        viewport.center_x = 256.0;
+        viewport.center_y = 256.0;
+        let stats = image.render(&mut fb, &viewport, 1.0).unwrap();
+        assert!(!stats.overview_used);
+        assert!(stats.drawn_tiles >= 1);
+        assert_eq!(fb.pixel(100, 100), Some([10, 20, 30, 255]));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prepared_image_rejects_missing_manifest_and_mismatched_overview() {
+        let dir = temp_dir("bad");
+        assert!(PreparedImage::open(&dir, 1024 * 1024).is_err());
+
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"image_w":64,"image_h":64,"tile_size":0,"overview_w":0,"overview_h":0,"overview_file":""}"#,
+        )
+        .unwrap();
+        assert!(PreparedImage::open(&dir, 1024 * 1024).is_err());
+
+        std::fs::write(
+            dir.join("manifest.json"),
+            r#"{"image_w":64,"image_h":64,"tile_size":32,"overview_w":8,"overview_h":8,"overview_file":"overview.png"}"#,
+        )
+        .unwrap();
+        image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]))
+            .save(dir.join("overview.png"))
+            .unwrap();
+        let err = match PreparedImage::open(&dir, 1024 * 1024) {
+            Ok(_) => panic!("overview dimensions must match the manifest"),
+            Err(err) => err.to_string(),
+        };
+        assert!(err.contains("overview is 4x4"), "{err}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

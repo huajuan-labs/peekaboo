@@ -1,23 +1,142 @@
-//! GUI shell crate boundary. CPUI stays in `spikes/m05-cpui` until the M0.5 gate passes on macOS Retina.
+//! Peekaboo GUI shell.
+
+mod state;
+mod theme;
+
+#[cfg(target_os = "macos")]
+mod shell;
+
+use std::path::PathBuf;
+
+use peekaboo_core::Profile;
+
+const USAGE: &str = "\
+peekaboo-gui — 秒看 viewer shell
+
+Usage: peekaboo-gui [--cache-dir DIR] [--profile lean|default|roomy]
+       peekaboo-gui --version
+
+Options:
+  --cache-dir DIR   open a prepared tile directory (manifest.json + raw tiles + overview)
+  --profile NAME    memory budget profile: lean, default (default), roomy
+  -V, --version     print version
+  -h, --help        print this help";
+
+#[derive(Debug)]
+struct Args {
+    cache_dir: Option<PathBuf>,
+    profile: Profile,
+}
+
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
+    let mut cache_dir = None;
+    let mut profile = Profile::Default;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-V" | "--version" => {
+                println!("peekaboo-gui {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(None);
+            }
+            "--cache-dir" => {
+                let dir = args.next().ok_or("--cache-dir requires a directory")?;
+                cache_dir = Some(PathBuf::from(dir));
+            }
+            "--profile" => {
+                let name = args.next().ok_or("--profile requires a value")?;
+                profile = match name.as_str() {
+                    "lean" => Profile::Lean,
+                    "default" => Profile::Default,
+                    "roomy" => Profile::Roomy,
+                    other => {
+                        return Err(format!(
+                            "unknown profile: {other} (expected lean, default or roomy)"
+                        ));
+                    }
+                };
+            }
+            other => return Err(format!("unknown argument: {other}\n\n{USAGE}")),
+        }
+    }
+    Ok(Some(Args { cache_dir, profile }))
+}
 
 fn main() {
-    let version_flag = std::env::args()
-        .nth(1)
-        .is_some_and(|arg| arg == "--version" || arg == "-V");
-    if version_flag {
-        println!("peekaboo-gui {}", env!("CARGO_PKG_VERSION"));
+    let parsed = match parse_args(std::env::args().skip(1)) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("error: {message}");
+            std::process::exit(2);
+        }
+    };
+    let Some(args) = parsed else {
         return;
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Err(err) = shell::run(args.profile, args.cache_dir) {
+            eprintln!("peekaboo-gui: {err}");
+            std::process::exit(1);
+        }
     }
-    eprintln!(
-        "peekaboo-gui: shell lands in M1; default budget is {} MB (unverified target)",
-        peekaboo_core::Budget::default().total_mb
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = args;
+        eprintln!("peekaboo-gui: the GPUI shell is macOS-only in this build");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Option<Args>, String> {
+        parse_args(args.iter().map(|arg| arg.to_string()))
+    }
+
     #[test]
-    fn app_depends_only_on_core_for_now() {
-        assert_eq!(peekaboo_core::Budget::default().tile_cache_mb, 48);
+    fn parses_cache_dir_and_profile() {
+        let args = parse(&["--cache-dir", "tiles", "--profile", "lean"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(args.cache_dir, Some(PathBuf::from("tiles")));
+        assert_eq!(args.profile, Profile::Lean);
+    }
+
+    #[test]
+    fn defaults_to_the_default_profile_and_no_cache_dir() {
+        let args = parse(&[]).unwrap().unwrap();
+        assert_eq!(args.cache_dir, None);
+        assert_eq!(args.profile, Profile::Default);
+    }
+
+    #[test]
+    fn version_and_help_exit_early() {
+        assert!(parse(&["--version"]).unwrap().is_none());
+        assert!(parse(&["-h"]).unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_unknown_profile_and_arguments() {
+        assert!(
+            parse(&["--profile", "huge"])
+                .unwrap_err()
+                .contains("unknown profile: huge")
+        );
+        assert!(
+            parse(&["--bogus"])
+                .unwrap_err()
+                .contains("unknown argument")
+        );
+        assert!(
+            parse(&["--cache-dir"])
+                .unwrap_err()
+                .contains("--cache-dir requires a directory")
+        );
     }
 }

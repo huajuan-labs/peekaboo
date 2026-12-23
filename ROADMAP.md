@@ -32,6 +32,7 @@
 - [x] Tile decoder and LRU tile cache under a hard quota (`peekaboo-core::cache`)
 - [x] Streaming display: viewport + neighbour tiles only (`peekaboo-core::stream`)
 - [x] Quota manager enforcing the lean / default / roomy profiles (`peekaboo-core::quota`, `peekaboo budget --profile`)
+- [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS)
 - [ ] Dirty-rect repaint in the renderer
 - [ ] Thumbnail strip with scaled decoding for JPEG
 - [ ] Keyboard and trackpad gestures

@@ -7,8 +7,8 @@
 
 use crate::viewport::{ImageRect, PixelRect, Viewport};
 
-/// Background colour of the letterbox around the image.
-pub const BACKGROUND_RGB: [u8; 3] = [24, 28, 34];
+/// Background colour of the letterbox around the image (design token `bg-canvas`).
+pub const BACKGROUND_RGB: [u8; 3] = [5, 5, 6];
 
 /// RGBA8 framebuffer sized to the physical canvas.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +216,7 @@ mod tests {
     use crate::viewport::Rotation;
 
     const SCALE: f32 = 2.0;
-    const BG: [u8; 4] = [24, 28, 34, 255];
+    const BG: [u8; 4] = [BACKGROUND_RGB[0], BACKGROUND_RGB[1], BACKGROUND_RGB[2], 255];
 
     fn all_rotations() -> [Rotation; 4] {
         [

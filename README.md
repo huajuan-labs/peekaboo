@@ -91,7 +91,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | M0 | Repo, CLI skeleton, benchmarks, CI | in progress (package-manager distribution left) |
 | M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switches to GPUI** |
 | M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame p95 4.14 ms PASS, image working set 12 MB PASS, 1:1 251 MB peak / 240 MB steady, window visible 183 ms FAIL — open) |
-| M1 | GPUI shell + software tile renderer, quota manager, file association | planned |
+| M1 | GPUI shell + software tile renderer, quota manager, file association | in progress |
 | M2 | CLI + MCP server (`open_image`, `ocr`, `compare`, `pick_color`) | planned |
 | M3 | Batch convert/rename, EXIF, color management | planned |
 | M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | planned |
