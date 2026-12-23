@@ -114,6 +114,21 @@ impl PreparedImage {
         self.renderer.render(fb, viewport, scale_factor, overview)
     }
 
+    /// Renders only the region that changed since the previous dirty render.
+    pub fn render_dirty(
+        &mut self,
+        fb: &mut Framebuffer,
+        viewport: &Viewport,
+        scale_factor: f32,
+    ) -> io::Result<StreamStats> {
+        let overview = self
+            .overview
+            .as_ref()
+            .map(|o| (o.rgba.as_slice(), (o.width, o.height)));
+        self.renderer
+            .render_dirty(fb, viewport, scale_factor, overview)
+    }
+
     /// Statistics of the last [`PreparedImage::render`] call.
     pub fn stats(&self) -> StreamStats {
         self.renderer.stats()

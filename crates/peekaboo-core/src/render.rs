@@ -11,12 +11,21 @@ use crate::viewport::{ImageRect, PixelRect, Viewport};
 pub const BACKGROUND_RGB: [u8; 3] = [5, 5, 6];
 
 /// RGBA8 framebuffer sized to the physical canvas.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Framebuffer {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+    dirty: Option<PixelRect>,
 }
+
+impl PartialEq for Framebuffer {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width && self.height == other.height && self.rgba == other.rgba
+    }
+}
+
+impl Eq for Framebuffer {}
 
 impl Framebuffer {
     pub fn new(width: u32, height: u32) -> Self {
@@ -24,6 +33,40 @@ impl Framebuffer {
             width,
             height,
             rgba: vec![0; width as usize * height as usize * 4],
+            dirty: PixelRect::full(width, height),
+        }
+    }
+
+    /// Rectangle changed since the caller last took it, if any.
+    pub fn dirty_rect(&self) -> Option<PixelRect> {
+        self.dirty
+    }
+
+    /// Returns the dirty rectangle and clears the pending mark.
+    pub fn take_dirty_rect(&mut self) -> Option<PixelRect> {
+        self.dirty.take()
+    }
+
+    /// Forgets any pending dirty mark (call after uploading the region).
+    pub fn clear_dirty(&mut self) {
+        self.dirty = None;
+    }
+
+    /// Marks `rect` (clamped to the framebuffer) as changed, merging with the pending mark.
+    pub fn mark_dirty(&mut self, rect: PixelRect) {
+        let Some(rect) = rect.clamp(self.width, self.height) else {
+            return;
+        };
+        self.dirty = Some(match self.dirty {
+            Some(existing) => existing.union(rect),
+            None => rect,
+        });
+    }
+
+    /// Marks the whole framebuffer as changed.
+    pub fn mark_all_dirty(&mut self) {
+        if let Some(full) = PixelRect::full(self.width, self.height) {
+            self.mark_dirty(full);
         }
     }
 
@@ -49,6 +92,8 @@ impl Framebuffer {
             self.width = width;
             self.height = height;
             self.rgba.resize(width as usize * height as usize * 4, 0);
+            self.dirty = None;
+            self.mark_all_dirty();
         }
     }
 
@@ -60,6 +105,26 @@ impl Framebuffer {
             px[2] = rgb[2];
             px[3] = 255;
         }
+        self.mark_all_dirty();
+    }
+
+    /// Fills only `rect` (clamped to the framebuffer) with an opaque colour and marks it
+    /// dirty; pixels outside the rectangle are untouched.
+    pub fn clear_region(&mut self, rgb: [u8; 3], rect: PixelRect) {
+        let Some(rect) = rect.clamp(self.width, self.height) else {
+            return;
+        };
+        for y in rect.y0..rect.y1 {
+            let start = ((y * self.width + rect.x0) * 4) as usize;
+            let end = ((y * self.width + rect.x1) * 4) as usize;
+            for px in self.rgba[start..end].as_chunks_mut::<4>().0 {
+                px[0] = rgb[0];
+                px[1] = rgb[1];
+                px[2] = rgb[2];
+                px[3] = 255;
+            }
+        }
+        self.mark_dirty(rect);
     }
 
     pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
@@ -133,6 +198,18 @@ pub fn blit_tile(
     tile: TileRef<'_>,
     scale_factor: f32,
 ) -> Option<PixelRect> {
+    blit_tile_clipped(fb, viewport, tile, scale_factor, None)
+}
+
+/// Like [`blit_tile`], but only writes pixels inside `clip` (intersected with the
+/// framebuffer). Returns the framebuffer rectangle actually written, or `None`.
+pub fn blit_tile_clipped(
+    fb: &mut Framebuffer,
+    viewport: &Viewport,
+    tile: TileRef<'_>,
+    scale_factor: f32,
+    clip: Option<PixelRect>,
+) -> Option<PixelRect> {
     if tile.width == 0 || tile.height == 0 {
         return None;
     }
@@ -141,6 +218,10 @@ pub fn blit_tile(
         (fb.width, fb.height),
         scale_factor,
     )?;
+    let rect = match clip {
+        Some(clip) => rect.intersect(clip)?,
+        None => rect,
+    };
     let (fb_w, fb_h) = (fb.width, fb.height);
     let tile_w = tile.width as i64;
     let tile_h = tile.height as i64;
@@ -155,6 +236,7 @@ pub fn blit_tile(
             fb.put(dx, dy, tile.pixel(sx, sy));
         }
     }
+    fb.mark_dirty(rect);
     Some(rect)
 }
 
@@ -170,6 +252,29 @@ pub fn blit_overview(
     image_size: (u32, u32),
     scale_factor: f32,
 ) -> usize {
+    blit_overview_clipped(
+        fb,
+        viewport,
+        overview,
+        overview_size,
+        image_size,
+        scale_factor,
+        None,
+    )
+}
+
+/// Like [`blit_overview`], but only writes pixels inside `clip` (intersected with the
+/// framebuffer). Returns the number of framebuffer pixels written.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_overview_clipped(
+    fb: &mut Framebuffer,
+    viewport: &Viewport,
+    overview: &[u8],
+    overview_size: (u32, u32),
+    image_size: (u32, u32),
+    scale_factor: f32,
+    clip: Option<PixelRect>,
+) -> usize {
     let (ow, oh) = overview_size;
     let (iw, ih) = image_size;
     if ow == 0 || oh == 0 || iw == 0 || ih == 0 {
@@ -181,11 +286,27 @@ pub fn blit_overview(
         "overview buffer must be width * height * 4 bytes"
     );
     let (fb_w, fb_h) = (fb.width, fb.height);
+    let region = match clip {
+        Some(clip) => match clip.clamp(fb_w, fb_h) {
+            Some(region) => region,
+            None => return 0,
+        },
+        None => PixelRect {
+            x0: 0,
+            y0: 0,
+            x1: fb_w,
+            y1: fb_h,
+        },
+    };
     let sx = ow as f32 / iw as f32;
     let sy = oh as f32 / ih as f32;
     let mut written = 0;
-    for dy in 0..fb_h {
-        for dx in 0..fb_w {
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0;
+    let mut max_y = 0;
+    for dy in region.y0..region.y1 {
+        for dx in region.x0..region.x1 {
             let (ix, iy) =
                 viewport.fb_to_image(dx as f32 + 0.5, dy as f32 + 0.5, fb_w, fb_h, scale_factor);
             if ix < 0.0 || ix >= iw as f32 || iy < 0.0 || iy >= ih as f32 {
@@ -204,8 +325,20 @@ pub fn blit_overview(
                     overview[i + 3],
                 ],
             );
+            min_x = min_x.min(dx);
+            min_y = min_y.min(dy);
+            max_x = max_x.max(dx + 1);
+            max_y = max_y.max(dy + 1);
             written += 1;
         }
+    }
+    if written > 0 {
+        fb.mark_dirty(PixelRect {
+            x0: min_x,
+            y0: min_y,
+            x1: max_x,
+            y1: max_y,
+        });
     }
     written
 }

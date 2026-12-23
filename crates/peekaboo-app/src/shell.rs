@@ -83,8 +83,9 @@ impl ShellView {
             return;
         }
         if self.state.apply(command) {
-            self.state.render_frame();
-            self.upload(window);
+            if self.state.render_frame() {
+                self.upload(window);
+            }
             cx.notify();
         }
     }
@@ -457,8 +458,7 @@ impl Render for ShellView {
         let fb_w = (canvas_w * scale).round().max(1.0) as u32;
         let fb_h = (canvas_h * scale).round().max(1.0) as u32;
         self.state.set_canvas(fb_w, fb_h, scale);
-        if self.state.needs_render() {
-            self.state.render_frame();
+        if self.state.needs_render() && self.state.render_frame() {
             self.upload(window);
         }
 

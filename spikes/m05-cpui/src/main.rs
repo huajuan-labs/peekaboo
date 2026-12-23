@@ -144,6 +144,8 @@ struct SpikeApp {
     cache: Option<TileCache>,
     revision: u64,
     dirty: bool,
+    upload_needed: bool,
+    last_rendered: Option<(u32, u32, Viewport, f32)>,
     zoom_initialized: bool,
     first_ui_ms: f64,
     first_paint_ms: Option<f64>,
@@ -189,6 +191,8 @@ impl SpikeApp {
             cache: None,
             revision: 1,
             dirty: true,
+            upload_needed: true,
+            last_rendered: None,
             zoom_initialized: false,
             first_ui_ms: 0.0,
             first_paint_ms: None,
@@ -220,11 +224,16 @@ impl SpikeApp {
     }
 
     fn render_now(&mut self) -> Result<f64, Box<dyn Error>> {
-        let t0 = Instant::now();
         let fw = self.last_rect.w.max(1.0);
         let fh = self.last_rect.h.max(1.0);
         let fb_w = (fw * self.scale_factor).round() as u32;
         let fb_h = (fh * self.scale_factor).round() as u32;
+        // Unchanged frame: no re-render and no upload.
+        let key = (fb_w, fb_h, self.viewport, self.scale_factor);
+        if self.last_rendered == Some(key) {
+            return Ok(0.0);
+        }
+        let t0 = Instant::now();
         if let (Some(m), Some(ov), Some(cache)) =
             (&self.manifest, &self.overview_rgba, &mut self.cache)
         {
@@ -240,6 +249,8 @@ impl SpikeApp {
             self.canvas
                 .render_pattern(fb_w, fb_h, &self.viewport, self.scale_factor);
         }
+        self.last_rendered = Some(key);
+        self.upload_needed = true;
         Ok(t0.elapsed().as_secs_f64() * 1000.0)
     }
 
@@ -484,7 +495,7 @@ impl App for SpikeApp {
             self.first_paint_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
         }
         let paint_start = Instant::now();
-        if self.canvas.width() > 0 && self.canvas.height() > 0 {
+        if self.upload_needed && self.canvas.width() > 0 && self.canvas.height() > 0 {
             frame.pixels(
                 (rect.x, rect.y),
                 self.canvas.width(),
@@ -492,6 +503,7 @@ impl App for SpikeApp {
                 &self.canvas.rgba,
                 rect,
             );
+            self.upload_needed = false;
         }
         if self.args.bench && self.bench_step > self.args.warmup {
             self.paint_ms

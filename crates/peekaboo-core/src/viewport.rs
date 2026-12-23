@@ -96,6 +96,51 @@ impl PixelRect {
     pub fn is_empty(&self) -> bool {
         self.x1 <= self.x0 || self.y1 <= self.y0
     }
+
+    /// Full framebuffer rectangle (`None` when either dimension is zero).
+    pub fn full(width: u32, height: u32) -> Option<Self> {
+        if width == 0 || height == 0 {
+            None
+        } else {
+            Some(Self {
+                x0: 0,
+                y0: 0,
+                x1: width,
+                y1: height,
+            })
+        }
+    }
+
+    /// Smallest rectangle containing both inputs.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
+    /// Overlap of two rectangles, or `None` when they do not intersect.
+    pub fn intersect(self, other: Self) -> Option<Self> {
+        let rect = Self {
+            x0: self.x0.max(other.x0),
+            y0: self.y0.max(other.y0),
+            x1: self.x1.min(other.x1),
+            y1: self.y1.min(other.y1),
+        };
+        if rect.is_empty() { None } else { Some(rect) }
+    }
+
+    /// Clamps the rectangle to `[0, width] x [0, height]`.
+    pub fn clamp(self, width: u32, height: u32) -> Option<Self> {
+        self.intersect(Self {
+            x0: 0,
+            y0: 0,
+            x1: width,
+            y1: height,
+        })
+    }
 }
 
 /// Axis-aligned image-space rectangle: origin `(x, y)`, size `(w, h)` in image pixels.

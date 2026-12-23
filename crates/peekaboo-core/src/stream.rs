@@ -14,8 +14,10 @@
 use std::io;
 
 use crate::cache::{TileCache, TileDecoder, TileGrid};
-use crate::render::{BACKGROUND_RGB, Framebuffer, blit_overview, blit_tile};
-use crate::viewport::Viewport;
+use crate::render::{
+    BACKGROUND_RGB, Framebuffer, blit_overview, blit_overview_clipped, blit_tile, blit_tile_clipped,
+};
+use crate::viewport::{ImageRect, PixelRect, Viewport};
 
 /// Zoom below which the overview image is drawn instead of full-resolution tiles.
 pub const OVERVIEW_ZOOM_THRESHOLD: f32 = 0.6;
@@ -56,12 +58,23 @@ pub fn expand_tile_range(
     (tx0, ty0, tx1, ty1)
 }
 
+/// Identifies the last rendered frame for dirty-rect decisions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct FrameKey {
+    fb_w: u32,
+    fb_h: u32,
+    viewport: Viewport,
+    scale_factor: f32,
+    overview_used: bool,
+}
+
 /// Streaming tile renderer: viewport + LRU tile cache + framebuffer.
 pub struct StreamRenderer<D: TileDecoder> {
     grid: TileGrid,
     pub cache: TileCache<D>,
     neighbour_radius: u32,
     stats: StreamStats,
+    last_frame: Option<FrameKey>,
 }
 
 impl<D: TileDecoder> StreamRenderer<D> {
@@ -71,7 +84,165 @@ impl<D: TileDecoder> StreamRenderer<D> {
             cache: TileCache::new(grid, decoder, quota_bytes),
             neighbour_radius: NEIGHBOUR_RADIUS,
             stats: StreamStats::default(),
+            last_frame: None,
         }
+    }
+
+    fn image_dest_rect(
+        &self,
+        viewport: &Viewport,
+        fb_size: (u32, u32),
+        scale_factor: f32,
+    ) -> Option<PixelRect> {
+        viewport.tile_dest_rect(
+            ImageRect::new(0, 0, self.grid.image_w, self.grid.image_h),
+            fb_size,
+            scale_factor,
+        )
+    }
+
+    /// Renders only what changed since the previous [`StreamRenderer::render_dirty`] call.
+    ///
+    /// - An unchanged frame (same framebuffer size, viewport, scale and overview mode) does
+    ///   nothing: `drawn_tiles == 0` and `fb.dirty_rect()` stays `None` (nothing to upload).
+    /// - A changed viewport repaints only the union of the old and new image rectangles:
+    ///   that region is cleared, only tiles intersecting it are blitted (clipped to it), and
+    ///   `Framebuffer` marks exactly the repainted region dirty.
+    pub fn render_dirty(
+        &mut self,
+        fb: &mut Framebuffer,
+        viewport: &Viewport,
+        scale_factor: f32,
+        overview: Option<(&[u8], (u32, u32))>,
+    ) -> io::Result<StreamStats> {
+        let overview_used = viewport.zoom < OVERVIEW_ZOOM_THRESHOLD && overview.is_some();
+        let (fb_w, fb_h) = (fb.width(), fb.height());
+        let key = FrameKey {
+            fb_w,
+            fb_h,
+            viewport: *viewport,
+            scale_factor,
+            overview_used,
+        };
+        if self.last_frame == Some(key) {
+            self.stats = StreamStats {
+                visible_tiles: self.stats.visible_tiles,
+                drawn_tiles: 0,
+                resident_tiles: self.cache.len(),
+                overview_used,
+            };
+            return Ok(self.stats);
+        }
+
+        let dirty = match self.last_frame {
+            Some(prev)
+                if prev.fb_w == fb_w
+                    && prev.fb_h == fb_h
+                    && prev.scale_factor == scale_factor
+                    && prev.overview_used == overview_used =>
+            {
+                let old = self.image_dest_rect(&prev.viewport, (fb_w, fb_h), scale_factor);
+                let new = self.image_dest_rect(viewport, (fb_w, fb_h), scale_factor);
+                match (old, new) {
+                    (Some(a), Some(b)) => Some(a.union(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
+            }
+            _ => PixelRect::full(fb_w, fb_h),
+        };
+
+        let Some(dirty) = dirty else {
+            self.last_frame = Some(key);
+            self.stats = StreamStats {
+                visible_tiles: 0,
+                drawn_tiles: 0,
+                resident_tiles: self.cache.len(),
+                overview_used,
+            };
+            return Ok(self.stats);
+        };
+
+        fb.clear_region(BACKGROUND_RGB, dirty);
+        if overview_used {
+            let (ov, ov_size) = overview.expect("overview_used implies an overview");
+            blit_overview_clipped(
+                fb,
+                viewport,
+                ov,
+                ov_size,
+                (self.grid.image_w, self.grid.image_h),
+                scale_factor,
+                Some(dirty),
+            );
+            self.cache.retain_tiles(|_, _| false);
+            self.last_frame = Some(key);
+            self.stats = StreamStats {
+                visible_tiles: 0,
+                drawn_tiles: 0,
+                resident_tiles: 0,
+                overview_used: true,
+            };
+            return Ok(self.stats);
+        }
+
+        let Some(visible) = viewport.visible_tile_range(
+            self.grid.tile_size,
+            self.grid.image_w,
+            self.grid.image_h,
+            fb_w,
+            fb_h,
+            scale_factor,
+        ) else {
+            self.cache.retain_tiles(|_, _| false);
+            self.last_frame = Some(key);
+            self.stats = StreamStats::default();
+            return Ok(self.stats);
+        };
+
+        let keep = expand_tile_range(visible, &self.grid, self.neighbour_radius);
+        for ty in keep.1..=keep.3 {
+            for tx in keep.0..=keep.2 {
+                let is_visible =
+                    tx >= visible.0 && tx <= visible.2 && ty >= visible.1 && ty <= visible.3;
+                if !is_visible {
+                    let _ = self.cache.with_tile(tx, ty, |_| {});
+                }
+            }
+        }
+
+        let mut drawn = 0;
+        for ty in visible.1..=visible.3 {
+            for tx in visible.0..=visible.2 {
+                let (x, y) = self.grid.tile_origin(tx, ty);
+                let (w, h) = self.grid.tile_dims(tx, ty);
+                let intersects = viewport
+                    .tile_dest_rect(ImageRect::new(x, y, w, h), (fb_w, fb_h), scale_factor)
+                    .and_then(|dest| dest.intersect(dirty))
+                    .is_some();
+                if !intersects {
+                    continue;
+                }
+                self.cache.with_tile(tx, ty, |tile| {
+                    blit_tile_clipped(fb, viewport, tile.as_ref(), scale_factor, Some(dirty));
+                })?;
+                drawn += 1;
+            }
+        }
+
+        self.cache
+            .retain_tiles(|tx, ty| tx >= keep.0 && tx <= keep.2 && ty >= keep.1 && ty <= keep.3);
+
+        let visible_tiles = ((visible.2 - visible.0 + 1) * (visible.3 - visible.1 + 1)) as usize;
+        self.last_frame = Some(key);
+        self.stats = StreamStats {
+            visible_tiles,
+            drawn_tiles: drawn,
+            resident_tiles: self.cache.len(),
+            overview_used: false,
+        };
+        Ok(self.stats)
     }
 
     pub fn grid(&self) -> TileGrid {
@@ -103,6 +274,14 @@ impl<D: TileDecoder> StreamRenderer<D> {
     ) -> io::Result<StreamStats> {
         fb.clear(BACKGROUND_RGB);
         let (fb_w, fb_h) = (fb.width(), fb.height());
+        let overview_used = viewport.zoom < OVERVIEW_ZOOM_THRESHOLD && overview.is_some();
+        let key = FrameKey {
+            fb_w,
+            fb_h,
+            viewport: *viewport,
+            scale_factor,
+            overview_used,
+        };
 
         if viewport.zoom < OVERVIEW_ZOOM_THRESHOLD
             && let Some((ov, ov_size)) = overview
@@ -116,6 +295,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 scale_factor,
             );
             self.cache.retain_tiles(|_, _| false);
+            self.last_frame = Some(key);
             self.stats = StreamStats {
                 visible_tiles: 0,
                 drawn_tiles: 0,
@@ -134,6 +314,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
             scale_factor,
         ) else {
             self.cache.retain_tiles(|_, _| false);
+            self.last_frame = Some(key);
             self.stats = StreamStats::default();
             return Ok(self.stats);
         };
@@ -169,6 +350,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
             .retain_tiles(|tx, ty| tx >= keep.0 && tx <= keep.2 && ty >= keep.1 && ty <= keep.3);
 
         let visible_tiles = ((visible.2 - visible.0 + 1) * (visible.3 - visible.1 + 1)) as usize;
+        self.last_frame = Some(key);
         self.stats = StreamStats {
             visible_tiles,
             drawn_tiles: drawn,
@@ -242,6 +424,50 @@ mod tests {
         }
         let grid = TileGrid::new(w, h, 512);
         (grid, RegionDecoder::new(w, h, rgba).unwrap())
+    }
+
+    #[test]
+    fn dirty_rect_skips_unchanged_frames_and_repaints_only_changed_region() {
+        let (grid, decoder) = solid_2x2_image();
+        let mut renderer =
+            StreamRenderer::new(grid, decoder, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+        let (fb_w, fb_h) = (2000_u32, 1200_u32);
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        let mut vp = Viewport::new(1024, 1024);
+        vp.zoom = 1.0;
+        let scale = 1.0_f32;
+
+        let stats = renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        assert!(stats.drawn_tiles > 0);
+        assert_eq!(
+            fb.take_dirty_rect(),
+            PixelRect::full(fb_w, fb_h),
+            "first frame paints the full canvas"
+        );
+
+        // Identical frame: nothing is re-rendered and nothing is marked for upload.
+        let stats = renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        assert_eq!(stats.drawn_tiles, 0);
+        assert_eq!(fb.dirty_rect(), None);
+
+        // Pan: only the union of the old and new image rectangles is repainted.
+        let mut moved = vp;
+        moved.center_x += 10.0;
+        let stats = renderer.render_dirty(&mut fb, &moved, scale, None).unwrap();
+        assert!(stats.drawn_tiles > 0);
+        let dirty = fb.take_dirty_rect().expect("pan marks the changed region");
+        assert!(dirty.width() < fb_w, "letterbox columns stay untouched");
+        assert_eq!((dirty.y0, dirty.y1), (88, 1112));
+
+        // Partial repaint matches a full repaint of the same viewport pixel for pixel.
+        let (grid2, decoder2) = solid_2x2_image();
+        let mut full_renderer =
+            StreamRenderer::new(grid2, decoder2, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+        let mut full_fb = Framebuffer::new(fb_w, fb_h);
+        full_renderer
+            .render(&mut full_fb, &moved, scale, None)
+            .unwrap();
+        assert_eq!(fb.rgba(), full_fb.rgba());
     }
 
     #[test]

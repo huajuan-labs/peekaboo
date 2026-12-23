@@ -195,15 +195,18 @@ impl ShellState {
         true
     }
 
-    /// Paints the core framebuffer: the core stream renderer draws the image when one is
-    /// open, otherwise the framebuffer is cleared to the canvas backdrop.
-    pub fn render_frame(&mut self) {
+    /// Paints the core framebuffer through the dirty-rect renderer. Returns `true` when
+    /// pixels changed and the shell needs to upload; unchanged frames upload nothing.
+    pub fn render_frame(&mut self) -> bool {
         if let Some(image) = &mut self.image {
-            let _ = image.render(&mut self.framebuffer, &self.viewport, self.scale_factor);
+            let _ = image.render_dirty(&mut self.framebuffer, &self.viewport, self.scale_factor);
         } else {
             self.framebuffer.clear(peekaboo_core::BACKGROUND_RGB);
         }
+        let changed = self.framebuffer.dirty_rect().is_some();
+        self.framebuffer.clear_dirty();
         self.dirty = false;
+        changed
     }
 
     pub fn zoom_percent(&self) -> i32 {
