@@ -1,5 +1,17 @@
 use serde_json::Value;
+use std::path::Path;
 use std::process::Command;
+
+fn assert_error_json(out: &std::process::Output, expected_code: &str) -> Value {
+    assert_eq!(out.status.code(), Some(1), "stderr: {:?}", out.stderr);
+    assert!(out.stdout.is_empty(), "diagnostics must stay on stderr");
+    let v: Value = serde_json::from_slice(&out.stderr)
+        .unwrap_or_else(|e| panic!("stderr must be structured error JSON: {e}"));
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["error"]["code"], expected_code);
+    assert!(!v["error"]["message"].as_str().unwrap().is_empty());
+    v
+}
 
 #[test]
 fn cli_contract_info_thumb_budget_and_missing_file() {
@@ -21,6 +33,7 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
         .unwrap();
     assert!(info.status.success());
     let info_json: Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(info_json["schema_version"], 1);
     assert_eq!(info_json["width"], 64);
     assert_eq!(info_json["height"], 48);
     assert_eq!(info_json["format"], "Png");
@@ -29,6 +42,7 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     let budget = Command::new(bin).arg("budget").output().unwrap();
     assert!(budget.status.success());
     let budget_json: Value = serde_json::from_slice(&budget.stdout).unwrap();
+    assert_eq!(budget_json["schema_version"], 1);
     assert_eq!(budget_json["profile"], "default");
     assert_eq!(budget_json["total_mb"], 140);
     assert!(
@@ -57,12 +71,13 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     assert_eq!(roomy_json["profile"], "roomy");
     assert_eq!(roomy_json["total_mb"], 256);
 
-    let bad_profile = Command::new(bin)
-        .args(["budget", "--profile", "huge"])
-        .output()
-        .unwrap();
-    assert_eq!(bad_profile.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&bad_profile.stderr).starts_with("Error:"));
+    assert_error_json(
+        &Command::new(bin)
+            .args(["budget", "--profile", "huge"])
+            .output()
+            .unwrap(),
+        "invalid_argument",
+    );
 
     let thumb = Command::new(bin)
         .args([
@@ -76,8 +91,9 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
         .unwrap();
     assert!(thumb.status.success());
     let thumb_json: Value = serde_json::from_slice(&thumb.stdout).unwrap();
+    assert_eq!(thumb_json["schema_version"], 1);
     let thumb_path = thumb_json["path"].as_str().unwrap().to_string();
-    assert!(std::path::Path::new(&thumb_path).exists());
+    assert!(Path::new(&thumb_path).exists());
 
     let jpeg = dir.join("sample.jpg");
     image::RgbImage::from_fn(512, 384, |x, y| {
@@ -104,13 +120,13 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     let decoded = image::open(&jpeg_out).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (32, 24));
 
-    let missing = Command::new(bin)
-        .args(["info", dir.join("missing.png").to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert_eq!(missing.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&missing.stderr).starts_with("Error:"));
-    assert!(missing.stdout.is_empty(), "diagnostics must stay on stderr");
+    assert_error_json(
+        &Command::new(bin)
+            .args(["info", dir.join("missing.png").to_str().unwrap()])
+            .output()
+            .unwrap(),
+        "io_error",
+    );
 
     // --json is accepted on every subcommand and always yields compact JSON on stdout.
     for args in [
@@ -140,6 +156,7 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
         let value: Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|e| panic!("args {args:?} must emit JSON: {e}"));
         assert!(value.is_object());
+        assert_eq!(value["schema_version"], 1);
         assert!(
             !String::from_utf8_lossy(&out.stdout)
                 .trim_end()
@@ -152,25 +169,110 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
         .args(["thumb", png.to_str().unwrap()])
         .output()
         .unwrap();
-    assert_eq!(denied.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-writes"));
-    assert!(denied.stdout.is_empty());
+    assert_error_json(&denied, "write_denied");
 
     // Never overwrite the input file, even with --allow-writes and --out pointing at it.
     let before = std::fs::read(&png).unwrap();
-    let overwrite = Command::new(bin)
-        .args([
-            "thumb",
-            png.to_str().unwrap(),
-            "--out",
-            png.to_str().unwrap(),
-            "--allow-writes",
-        ])
+    assert_error_json(
+        &Command::new(bin)
+            .args([
+                "thumb",
+                png.to_str().unwrap(),
+                "--out",
+                png.to_str().unwrap(),
+                "--allow-writes",
+            ])
+            .output()
+            .unwrap(),
+        "error",
+    );
+    assert_eq!(std::fs::read(&png).unwrap(), before);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cli_list_compare_and_pick_color() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-analysis-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.png");
+    let b = dir.join("b.png");
+    image::RgbImage::from_fn(32, 24, |_, _| image::Rgb([10, 20, 30]))
+        .save(&a)
+        .unwrap();
+    image::RgbImage::from_fn(32, 24, |x, _| {
+        image::Rgb([if x < 16 { 10 } else { 200 }, 20, 30])
+    })
+    .save(&b)
+    .unwrap();
+    std::fs::write(dir.join("notes.txt"), b"ignore").unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    // list: header-only enumeration, JSON array of image metadata, unreadable entries skipped.
+    let list = Command::new(bin)
+        .args(["list", dir.to_str().unwrap()])
         .output()
         .unwrap();
-    assert_eq!(overwrite.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&overwrite.stderr).contains("refusing to overwrite"));
-    assert_eq!(std::fs::read(&png).unwrap(), before);
+    assert!(list.status.success(), "{:?}", list.stderr);
+    let list_json: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(list_json["schema_version"], 1);
+    let images = list_json["images"].as_array().unwrap();
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0]["width"], 32);
+    assert_eq!(images[0]["format"], "Png");
+
+    // compare of identical images.
+    let same = Command::new(bin)
+        .args(["compare", a.to_str().unwrap(), a.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(same.status.success(), "{:?}", same.stderr);
+    let same_json: Value = serde_json::from_slice(&same.stdout).unwrap();
+    assert_eq!(same_json["schema_version"], 1);
+    assert_eq!(same_json["identical"], true);
+    assert_eq!(same_json["pixels"]["changed_pixels"], 0);
+
+    // compare of differing images reports a structural diff.
+    let diff = Command::new(bin)
+        .args(["compare", a.to_str().unwrap(), b.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(diff.status.success(), "{:?}", diff.stderr);
+    let diff_json: Value = serde_json::from_slice(&diff.stdout).unwrap();
+    assert_eq!(diff_json["identical"], false);
+    assert_eq!(diff_json["pixels"]["changed_pixels"], 16 * 24);
+
+    // pick-color samples one pixel through the tile pipeline.
+    let color = Command::new(bin)
+        .args(["pick-color", a.to_str().unwrap(), "--at", "5,7"])
+        .output()
+        .unwrap();
+    assert!(color.status.success(), "{:?}", color.stderr);
+    let color_json: Value = serde_json::from_slice(&color.stdout).unwrap();
+    assert_eq!(color_json["schema_version"], 1);
+    assert_eq!(color_json["x"], 5);
+    assert_eq!(color_json["y"], 7);
+    assert_eq!(color_json["r"], 10);
+    assert_eq!(color_json["g"], 20);
+    assert_eq!(color_json["b"], 30);
+    assert_eq!(color_json["hex"], "#0a141e");
+
+    assert_error_json(
+        &Command::new(bin)
+            .args(["pick-color", a.to_str().unwrap(), "--at", "999,0"])
+            .output()
+            .unwrap(),
+        "error",
+    );
+    assert_error_json(
+        &Command::new(bin)
+            .args(["pick-color", a.to_str().unwrap(), "--at", "nope"])
+            .output()
+            .unwrap(),
+        "invalid_argument",
+    );
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

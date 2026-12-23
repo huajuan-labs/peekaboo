@@ -13,8 +13,9 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
 
 - **Metadata only** — dimensions, format, colour type, file size: `peekaboo info` / MCP `image_info`.
   Header-only; safe on thousands of files, including 50 MP images.
-- **Directory inventory** — list images with header metadata: MCP `list_images` (or `peekaboo list`
-  once available).
+- **Directory inventory** — `peekaboo list <DIR>` / MCP `list_images`, header-only metadata.
+- **Compare / sample a pixel** — `peekaboo compare <A> <B>` and `peekaboo pick-color <PATH> --at X,Y`
+  (or MCP `compare_images` / `pick_color`).
 - **Thumbnail** — downscaled PNG; JPEG uses reduced-IDCT decoding: `peekaboo thumb --allow-writes`
   / MCP `thumbnail` with `--allow-writes`.
 - **Budget** — enforced memory caps: `peekaboo budget [--profile lean|default|roomy]` / MCP `budget`.
@@ -31,15 +32,20 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
 3. **No pixel decode unless asked.** `info` and `image_info` read headers only; `list_images`
    skips unreadable entries. Decoding honours `DecodeLimits` (max dimension 32,768 px, buffer cap
    from the memory profile), so crafted headers and decompression bombs fail cleanly.
-4. **stdout is JSON, stderr is diagnostics.** On failure stdout stays empty and stderr begins
-   with `Error:`. Every subcommand accepts `--json` (before or after the name) for compact output.
-5. **Stable field names.** Changes are additive within a minor version; a `schema` version field
-   will be added before 1.0.
+4. **stdout is JSON, stderr is structured error JSON.** On failure stdout stays empty and stderr
+   is `{"schema_version":1,"error":{"code":…,"message":…}}` with exit code 1 (codes:
+   `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `decode_error`, `error`). Every
+   subcommand accepts `--json` (before or after the name) for compact output.
+5. **Stable field names + `schema_version: 1`.** Every JSON object carries `schema_version`; changes
+   are additive within a minor version.
 
 ## CLI quick reference
 
 ```bash
 peekaboo info photo.jpg --pretty          # header-only JSON
+peekaboo list photos/                     # {"images": [ImageInfo, ...]}
+peekaboo compare a.jpg b.jpg              # metadata + PixelDiff
+peekaboo pick-color a.jpg --at 5,7        # RGBA + #rrggbb
 peekaboo budget --profile lean            # enforced caps: lean 96 / default 140 / roomy 256 MB
 peekaboo thumb photo.jpg --size 128 --allow-writes   # -> {"path": "photo_thumb.png"}
 ```
