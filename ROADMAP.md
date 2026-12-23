@@ -23,7 +23,7 @@
 
 - [x] GPUI baseline on the Retina Mac: minimal and full-screen window-visible time, footprint breakdown — minimal 170.5 ms / 102 MB; full-display + 3024×1842 framebuffer 139 MB steady, 189 MB peak (69 MB IOSurface, 21 MB framebuffer + 25 MB GPU texture); [report](docs/spikes/m0.5b-report.md)
 - [ ] If GPUI's Retina swapchain also exceeds 60 MB, amend ADR 0001 with a baseline-relative footprint criterion
-- [ ] Port the spike canvas / tile cache to GPUI; re-run 300 % pan p95, 1:1 footprint and window-visible time
+- [ ] Port the spike canvas / tile cache to GPUI; re-run 300 % pan p95, 1:1 footprint and window-visible time (port done: `gpui_viewer`, canvas/tile cache/viewport + regression tests; gate re-run pending)
 - [ ] Confirm the GPUI shell in ADR 0001, README, ARCHITECTURE and DEVELOPMENT
 
 ## M1 — Viewer core
