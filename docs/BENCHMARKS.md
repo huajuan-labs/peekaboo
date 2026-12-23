@@ -37,7 +37,17 @@ For allocation detail use `heaptrack`, or read `VmRSS` / `VmHWM` from `/proc/<pi
 (Get-Process peekaboo).WorkingSet64
 ```
 
-For peak values use `GetProcessMemoryInfo` or ETW tracing.
+Use `benches/mem.ps1`, which queries `GetProcessMemoryInfo` on the retained process handle after exit (`.NET PeakWorkingSet64` can report `0` after exit).
+
+### Reproducible scripts
+
+`benches/mem.ps1` (Windows) and `benches/mem.sh` (macOS/Linux, via `python3`) run a command N times and print a JSON summary with binary size, median/min peak RSS and median/min wall time. `benches/gen_fixture.py` generates the deterministic RGB PNG fixture (pure Python stdlib):
+
+```powershell
+python benches/gen_fixture.py --width 1024 --height 1024 --out target/fixtures/1024.png
+cargo build --release --bin peekaboo
+pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 15 -ProgramArgs info,target/fixtures/1024.png
+```
 
 ## Measured so far
 
@@ -46,6 +56,12 @@ For peak values use `GetProcessMemoryInfo` or ETW tracing.
 | 2026-12-23 | 1cd9872 | macOS, release build | binary size | 848 KB |
 | 2026-12-23 | 1cd9872 | macOS, release build | `info` on a 1024×1024 PNG, peak RSS | 2.4 MB |
 | 2026-12-23 | 1cd9872 | macOS, release build | `info` wall time | 0.28 s |
+| 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release (`x86_64-pc-windows-gnu`, rustc 1.100.1) | `peekaboo.exe` binary size | 1001.5 KiB (1,025,536 bytes) |
+| 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release | `info` on synthetic 1024×1024 PNG, peak RSS | median 8.46 MB (min 8.27 MB), 15 runs |
+| 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release | `budget` peak RSS | median 8.26 MB (min 6.04 MB), 15 runs |
+| 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release | `info` wall time (see interference note) | median 44.6 ms (min 41.0 ms, max 4055.1 ms), 15 runs |
+
+**Windows measurement caveat:** Huorong (`HipsDaemon`) on the JPJ machine intermittently holds process execution for ~4.0 s on random launches — reproduced on a 3-line `println!` hello-world binary too. Peak working set is unaffected (8.41–8.54 MB across runs), but wall-time medians and maxima on this machine include security-software scheduling stalls and must not be read as pure startup cost. Linux `mem.sh` has not yet produced published numbers here; Windows numbers above do not satisfy the macOS Retina GUI gate.
 
 These cover the CLI only. **No GUI number exists yet** — the shell decision in [ADR 0001](adr/0001-ui-stack-and-architecture.md) is still gated on the M0.5 spike.
 
