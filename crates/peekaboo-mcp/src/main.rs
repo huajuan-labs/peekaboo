@@ -1,24 +1,209 @@
-//! M0 crate boundary for the MCP server. The stdio JSON-RPC protocol is M2 work.
+//! MCP stdio server: thin JSON-RPC 2.0 adapter over `peekaboo-core`.
+//!
+//! One request per line on stdin, one response per line on stdout, flushed immediately. No
+//! threads, no background processes, no network; long operations fail fast.
 
-fn main() {
-    let version_flag = std::env::args()
-        .nth(1)
-        .is_some_and(|arg| arg == "--version" || arg == "-V");
-    if version_flag {
-        println!("peekaboo-mcp {}", env!("CARGO_PKG_VERSION"));
-        return;
+mod protocol;
+mod tools;
+
+use std::io::{self, BufRead, Write};
+
+use serde_json::{Value, json};
+
+use protocol::{
+    INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, MCP_PROTOCOL_VERSION, METHOD_NOT_FOUND,
+    PARSE_ERROR, Request, Response, ToolResult,
+};
+use tools::{Permissions, call, tools_list};
+
+const SERVER_NAME: &str = "peekaboo-mcp";
+
+/// Handle one parsed JSON-RPC request. Returns `None` for notifications (no `id`).
+fn dispatch(request: Request, permissions: &Permissions) -> Option<Response> {
+    let id = request.id.clone().unwrap_or(Value::Null);
+    if request.jsonrpc != JSONRPC_VERSION {
+        return Some(Response::err(
+            id,
+            INVALID_REQUEST,
+            "jsonrpc must be \"2.0\"",
+        ));
     }
-    eprintln!(
-        "peekaboo-mcp: workspace scaffold only (budget {} MB); MCP stdio server is scheduled for M2",
-        peekaboo_core::Budget::default().total_mb
-    );
-    std::process::exit(2);
+    let is_notification = request.id.is_none();
+    let params = request.params.unwrap_or(Value::Null);
+
+    let response = match request.method.as_str() {
+        "initialize" => {
+            let client_version = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(MCP_PROTOCOL_VERSION);
+            let version = if client_version == MCP_PROTOCOL_VERSION {
+                client_version
+            } else {
+                MCP_PROTOCOL_VERSION
+            };
+            Response::ok(
+                id.clone(),
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
+                }),
+            )
+        }
+        "notifications/initialized" | "notifications/cancelled" => return None,
+        "ping" => Response::ok(id.clone(), json!({})),
+        "tools/list" => Response::ok(id.clone(), tools_list()),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str);
+            match name {
+                Some(name) => {
+                    let result: ToolResult = call(name, params.get("arguments"), permissions);
+                    Response::ok(id.clone(), serde_json::to_value(result).unwrap())
+                }
+                None => Response::err(id.clone(), INVALID_PARAMS, "missing 'name' in tools/call"),
+            }
+        }
+        _ => Response::err(
+            id.clone(),
+            METHOD_NOT_FOUND,
+            format!("method not found: {}", request.method),
+        ),
+    };
+    if is_notification {
+        None
+    } else {
+        Some(response)
+    }
+}
+
+/// Handle one raw line: parse, dispatch, serialize. Never panics on malformed input.
+fn handle_line(line: &str, permissions: &Permissions) -> Option<String> {
+    let parsed: Request = match serde_json::from_str(line) {
+        Ok(req) => req,
+        Err(e) => {
+            return Some(
+                serde_json::to_string(&Response::err(Value::Null, PARSE_ERROR, e.to_string()))
+                    .unwrap(),
+            );
+        }
+    };
+    dispatch(parsed, permissions).map(|r| serde_json::to_string(&r).unwrap())
+}
+
+fn serve(permissions: &Permissions) -> io::Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(response) = handle_line(&line, permissions) {
+            writeln!(out, "{response}")?;
+            out.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut allow_writes = false;
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--version" | "-V" => {
+                println!("{SERVER_NAME} {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            "--allow-writes" => allow_writes = true,
+            other => {
+                eprintln!("peekaboo-mcp: unknown argument '{other}' (expected --allow-writes)");
+                std::process::exit(2);
+            }
+        }
+    }
+    serve(&Permissions::new(allow_writes))?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn perms() -> Permissions {
+        Permissions::new(false)
+    }
+
     #[test]
-    fn links_core_without_ui_crates() {
-        assert_eq!(peekaboo_core::Budget::default().total_mb, 140);
+    fn initialize_handshake_and_notifications() {
+        let req: Request = serde_json::from_str(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        )
+        .unwrap();
+        let resp = dispatch(req, &perms()).unwrap();
+        assert_eq!(resp.id, json!(1));
+        assert_eq!(
+            resp.result.as_ref().unwrap()["protocolVersion"],
+            MCP_PROTOCOL_VERSION
+        );
+        assert_eq!(
+            resp.result.as_ref().unwrap()["serverInfo"]["name"],
+            SERVER_NAME
+        );
+        assert!(resp.result.as_ref().unwrap()["capabilities"]["tools"].is_object());
+
+        let note: Request =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .unwrap();
+        assert!(dispatch(note, &perms()).is_none());
+    }
+
+    #[test]
+    fn tools_list_and_call_over_stdio_lines() {
+        let list = handle_line(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            &perms(),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&list).unwrap();
+        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 4);
+
+        let call = handle_line(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget","arguments":{"profile":"roomy"}}}"#,
+            &perms(),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&call).unwrap();
+        let text = &v["result"]["content"][0]["text"];
+        assert_eq!(
+            serde_json::from_str::<Value>(text.as_str().unwrap()).unwrap()["total_mb"],
+            256
+        );
+        assert_eq!(v["result"]["is_error"], false);
+    }
+
+    #[test]
+    fn malformed_and_unknown_requests_return_json_rpc_errors() {
+        let bad = handle_line("not json", &perms()).unwrap();
+        let v: Value = serde_json::from_str(&bad).unwrap();
+        assert_eq!(v["error"]["code"], PARSE_ERROR);
+
+        let unknown = handle_line(r#"{"jsonrpc":"2.0","id":9,"method":"nope"}"#, &perms()).unwrap();
+        let v: Value = serde_json::from_str(&unknown).unwrap();
+        assert_eq!(v["error"]["code"], METHOD_NOT_FOUND);
+
+        let bad_version =
+            handle_line(r#"{"jsonrpc":"1.0","id":9,"method":"ping"}"#, &perms()).unwrap();
+        let v: Value = serde_json::from_str(&bad_version).unwrap();
+        assert_eq!(v["error"]["code"], INVALID_REQUEST);
+
+        let missing_name = handle_line(
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call"}"#,
+            &perms(),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&missing_name).unwrap();
+        assert_eq!(v["error"]["code"], INVALID_PARAMS);
     }
 }

@@ -16,20 +16,24 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 | Surface | Status |
 | --- | --- |
 | CLI (`peekaboo`) | M0 — `info`, `thumb`, `budget`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | planned, M2 |
+| MCP server (`peekaboo-mcp`, stdio) | M2 — `image_info`, `list_images`, `budget`, opt-in `thumbnail`; see below |
 | GUI (`peekaboo-gui`) | planned, M1 |
 
-## Planned MCP tools (M2)
+## MCP tools (M2)
+
+`peekaboo-mcp` speaks newline-delimited JSON-RPC 2.0 over stdio (`initialize` → `tools/list` →
+`tools/call`, protocol version `2024-11-05`), no threads, no network, no background processes.
+Every tool result is JSON text in `content[0].text` with `is_error` for failures. Implemented:
 
 | Tool | Read-only | Notes |
 | --- | --- | --- |
-| `image_info` | yes | header only |
-| `list_images` | yes | directory enumeration with metadata |
-| `thumbnail` | yes | scaled decode |
-| `compare_images` | yes | metadata and structural diff |
-| `pick_color` | yes | pixel sample |
-| `ocr` | yes | requires the optional OCR sidecar pack |
-| `convert`, `rename` | **no** | write operations, disabled unless the host enables them |
+| `image_info` | yes | header only (`core::inspect`) |
+| `list_images` | yes | directory enumeration with header metadata, unreadable entries skipped |
+| `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
+| `thumbnail` | **no** | scaled JPEG decode; disabled unless the host passes `--allow-writes` |
+
+Planned in later milestones: `compare_images`, `pick_color`, `ocr` (optional sidecar), and the
+write tools `convert` / `rename` (disabled unless the host explicitly grants them).
 
 ## Protocol rules
 

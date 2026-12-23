@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "MCP stdio adapter boundary over peekaboo-core (protocol server lands in M2)"
+description = "MCP stdio JSON-RPC adapter over peekaboo-core"
 
 [[bin]]
 name = "peekaboo-mcp"
@@ -12,3 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 peekaboo-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+image.workspace = true

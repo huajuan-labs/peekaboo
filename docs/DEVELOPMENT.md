@@ -26,7 +26,7 @@ Today the project is a Cargo workspace (see [ARCHITECTURE.md](ARCHITECTURE.md)):
 ```
 crates/peekaboo-core   lib          header inspection, thumbnails, memory budget policy (UI-free)
 crates/peekaboo-cli    bin peekaboo info, thumb, budget
-crates/peekaboo-mcp    bin peekaboo-mcp  workspace boundary only; MCP stdio protocol lands in M2
+crates/peekaboo-mcp    bin peekaboo-mcp  MCP stdio JSON-RPC 2.0 adapter over core (M2)
 crates/peekaboo-app    bin peekaboo-gui  shell boundary only; GPUI shell lands in M1 (spike in spikes/m05b-gpui)
 dev-loop/              requirement backlog (backlog.toml), dev_loop.py and iteration protocol
 docs/                  architecture, ADRs, references

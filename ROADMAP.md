@@ -39,7 +39,7 @@
 
 ## M2 — Agent-native
 
-- [ ] MCP server (`peekaboo-mcp`, stdio) exposing image tools
+- [x] MCP server (`peekaboo-mcp`, stdio) exposing image tools (`image_info`, `list_images`, `budget`, opt-in `thumbnail`)
 - [x] `--json` for every CLI subcommand (`thumb` emits JSON; `--json` forces compact output)
 - [ ] Watch-folder workflow for screenshot-to-agent pipelines
 - [ ] Read-only by default; explicit opt-in for any write operation
