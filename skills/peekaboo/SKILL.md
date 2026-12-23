@@ -16,6 +16,8 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
 - **Directory inventory** — `peekaboo list <DIR>` / MCP `list_images`, header-only metadata.
 - **Compare / sample a pixel** — `peekaboo compare <A> <B>` and `peekaboo pick-color <PATH> --at X,Y`
   (or MCP `compare_images` / `pick_color`).
+- **Watch a folder** — `peekaboo watch <DIR>` emits a `ready` event then one JSON `image` event per
+  new file (header-only, foreground, no daemon); use `--max-events` / `--timeout` to bound it.
 - **Thumbnail** — downscaled PNG; JPEG uses reduced-IDCT decoding: `peekaboo thumb --allow-writes`
   / MCP `thumbnail` with `--allow-writes`.
 - **Budget** — enforced memory caps: `peekaboo budget [--profile lean|default|roomy]` / MCP `budget`.

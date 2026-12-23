@@ -2,7 +2,7 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0/M2. Seven subcommands exist today, all emitting JSON on stdout with a `schema_version` field; `peekaboo view` and `peekaboo watch` are still planned.
+Status: M0/M2. Eight subcommands exist today, all emitting JSON on stdout with a `schema_version` field; `peekaboo view` is still planned.
 
 ## Conventions
 
@@ -110,6 +110,20 @@ JPEG inputs are streamed through a 1 MiB window and decoded at a native reduced 
 }
 ```
 
+### `peekaboo watch <DIR> [--interval MS] [--once] [--max-events N] [--timeout MS]`
+
+Read-only foreground folder watcher for screenshot-to-agent pipelines. Polls `<DIR>` and emits a
+newline-delimited JSON event per discovered image (header-only, no pixel decode), flushing stdout
+after each event. No background threads, child processes or daemons: on SIGINT/SIGTERM or when
+`--max-events` / `--timeout` is reached the process exits cleanly with code 0.
+
+- On startup emits `{"event":"ready","dir":…,"existing":N,"schema_version":1}` with the current
+  image count, then `{"event":"image","image":{…ImageInfo…},"schema_version":1}` for each new image.
+- `--interval MS` — poll interval, default `500` ms (minimum 10 ms).
+- `--once` — skip the baseline, emit current images as `image` events and exit.
+- `--max-events N` — exit after emitting `N` `image` events.
+- `--timeout MS` — exit after `MS` milliseconds.
+
 ### `peekaboo budget [--profile lean|default|roomy]`
 
 Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::QuotaManager`: every large allocation is reserved against its category cap and the profile total, and exceeding a cap triggers LRU eviction (never swapping). Profiles: `lean` 96 MB (default profile shown below: `default` 140 MB, `roomy` 256 MB). An unknown profile exits 1 with an `invalid_argument` structured error.
@@ -134,7 +148,6 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
 | Command | Purpose |
 | --- | --- |
 | `peekaboo view <PATH>` | open the GUI |
-| `peekaboo watch <DIR>` | watch-folder pipeline for screenshot-to-agent workflows |
 
 ## Compatibility promises we intend to keep
 
