@@ -5,7 +5,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 ## Principles
 
 1. **Machine-readable first.** Data goes to stdout as JSON; diagnostics go to stderr.
-2. **Read-only by default.** Any write operation requires an explicit opt-in from the host or the user.
+2. **Read-only by default.** Any write operation requires an explicit opt-in (`--allow-writes` on the CLI and MCP server), never overwrites the input file, and a denied write returns a structured error rather than a silent no-op.
 3. **No pixel decode unless asked.** Metadata commands read headers only, so an agent can inspect thousands of files cheaply.
 4. **GUI parity.** Every capability added to the GUI must have a CLI/JSON equivalent.
 5. **No network in the core.** No telemetry, no update checks, no background service.
@@ -16,20 +16,27 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 | Surface | Status |
 | --- | --- |
 | CLI (`peekaboo`) | M0 — `info`, `thumb`, `budget`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | planned, M2 |
+| MCP server (`peekaboo-mcp`, stdio) | M2 — 3 read-only + 3 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | planned, M1 |
 
-## Planned MCP tools (M2)
+## MCP tools (M2)
+
+`peekaboo-mcp` speaks newline-delimited JSON-RPC 2.0 over stdio (`initialize` → `tools/list` →
+`tools/call`, protocol version `2024-11-05`), no threads, no network, no background processes.
+Every tool result is JSON text in `content[0].text` with `is_error` for failures. Implemented:
 
 | Tool | Read-only | Notes |
 | --- | --- | --- |
-| `image_info` | yes | header only |
-| `list_images` | yes | directory enumeration with metadata |
-| `thumbnail` | yes | scaled decode |
-| `compare_images` | yes | metadata and structural diff |
-| `pick_color` | yes | pixel sample |
-| `ocr` | yes | requires the optional OCR sidecar pack |
-| `convert`, `rename` | **no** | write operations, disabled unless the host enables them |
+| `image_info` | yes | header only (`core::inspect`) |
+| `list_images` | yes | directory enumeration with header metadata, unreadable entries skipped |
+| `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
+| `thumbnail` | **no** | scaled JPEG decode; disabled unless the host passes `--allow-writes` |
+| `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
+| `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
+
+All write tools are off by default; a denied write returns a structured `is_error: true` tool
+result, never a silent no-op. Planned in later milestones: `compare_images`, `pick_color` and
+`ocr` (optional sidecar).
 
 ## Protocol rules
 
@@ -40,7 +47,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 ## What agents must not rely on yet
 
-- Human-formatted stdout: `thumb` currently prints a bare path.
+- All three CLI subcommands (`info`, `thumb`, `budget`) emit JSON on stdout; diagnostics stay on stderr.
 - Error text on stderr: structured error JSON arrives in M2.
 - A schema version field: not present yet.
 

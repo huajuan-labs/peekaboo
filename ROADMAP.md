@@ -40,10 +40,10 @@
 
 ## M2 — Agent-native
 
-- [ ] MCP server (`peekaboo-mcp`, stdio) exposing image tools
-- [ ] `--json` for every CLI subcommand
+- [x] MCP server (`peekaboo-mcp`, stdio) exposing image tools (`image_info`, `list_images`, `budget`; opt-in `thumbnail`, `convert`, `rename`)
+- [x] `--json` for every CLI subcommand (`thumb` emits JSON; `--json` forces compact output)
 - [ ] Watch-folder workflow for screenshot-to-agent pipelines
-- [ ] Read-only by default; explicit opt-in for any write operation
+- [x] Read-only by default; explicit opt-in for any write operation (`--allow-writes` for CLI `thumb` and MCP write tools)
 - [ ] Decoder swap to `zune-*` if benchmarks justify it
 
 ## M3 — Prosumer workflow

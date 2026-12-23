@@ -8,8 +8,10 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+use crate::decode::{DecodeLimits, decode_limited};
 use image::{DynamicImage, ImageFormat, RgbImage};
 use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::{JpegDecoder, JpegScale};
 
 /// Native reduced-IDCT scales from most to least reduced.
@@ -32,19 +34,46 @@ pub fn write_thumbnail(
     size: u32,
     out: Option<&Path>,
 ) -> Result<PathBuf, Box<dyn Error>> {
+    write_thumbnail_with_limits(input, size, out, DecodeLimits::default())
+}
+
+/// Same as [`write_thumbnail`] with explicit allocation limits; oversized dimensions or decode
+/// buffers fail with [`DecodeError`] before any pixel allocation.
+pub fn write_thumbnail_with_limits(
+    input: &Path,
+    size: u32,
+    out: Option<&Path>,
+    limits: DecodeLimits,
+) -> Result<PathBuf, Box<dyn Error>> {
     let format = image::ImageReader::open(input)?
         .with_guessed_format()?
         .format();
     let thumb = match format {
-        Some(ImageFormat::Jpeg) => match scaled_jpeg_thumbnail(input, size)? {
+        Some(ImageFormat::Jpeg) => match scaled_jpeg_thumbnail(input, size, limits)? {
             Some(thumb) => thumb,
-            None => image::open(input)?.thumbnail(size, size),
+            None => decode_limited(input, limits)?.thumbnail(size, size),
         },
-        _ => image::open(input)?.thumbnail(size, size),
+        _ => decode_limited(input, limits)?.thumbnail(size, size),
     };
     let out = out.map_or_else(|| default_thumb_path(input), Path::to_path_buf);
+    // Never overwrite the source image, even if --out points at it (directly or via a symlink).
+    if same_file(input, &out)? {
+        return Err(format!("refusing to overwrite the input file '{}'", input.display()).into());
+    }
     thumb.save(&out)?;
     Ok(out)
+}
+
+/// True when `out` resolves to the same existing file as `input`.
+pub(crate) fn same_file(input: &Path, out: &Path) -> Result<bool, Box<dyn Error>> {
+    let input = std::fs::canonicalize(input)?;
+    let out = if out.exists() {
+        std::fs::canonicalize(out)?
+    } else {
+        let parent = out.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::canonicalize(parent)?.join(out.file_name().unwrap_or_default())
+    };
+    Ok(input == out)
 }
 
 /// Picks the most reduced JPEG IDCT scale whose scaled frame still covers `size` on its
@@ -63,15 +92,24 @@ fn choose_jpeg_scale(width: u32, height: u32, size: u32) -> Option<JpegScale> {
 ///
 /// Returns `Ok(None)` when no reduced scale covers `size` (a small image) or the JPEG has
 /// no reduced-IDCT frame (e.g. lossless), so the caller can fall back to a normal decode.
-fn scaled_jpeg_thumbnail(input: &Path, size: u32) -> Result<Option<DynamicImage>, Box<dyn Error>> {
+fn scaled_jpeg_thumbnail(
+    input: &Path,
+    size: u32,
+    limits: DecodeLimits,
+) -> Result<Option<DynamicImage>, Box<dyn Error>> {
     let bytes = std::fs::read(input)?;
-    let mut decoder = JpegDecoder::new(ZCursor::new(bytes.as_slice()));
+    // Cap the declared header dimensions before creating the decoder's internal buffers.
+    let options = DecoderOptions::default()
+        .set_max_width(limits.max_width as usize)
+        .set_max_height(limits.max_height as usize);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes.as_slice()), options);
     decoder.decode_headers()?;
     let (width, height) = decoder
         .dimensions()
         .ok_or("JPEG header did not report dimensions")?;
     let width = u32::try_from(width)?;
     let height = u32::try_from(height)?;
+    limits.check_dimensions(width, height)?;
     let Some(scale) = choose_jpeg_scale(width, height, size) else {
         return Ok(None);
     };
@@ -81,6 +119,7 @@ fn scaled_jpeg_thumbnail(input: &Path, size: u32) -> Result<Option<DynamicImage>
     let buffer_len = decoder
         .scaled_output_buffer_size(scale)
         .ok_or("JPEG scaled output size overflow")?;
+    limits.check_alloc(buffer_len as u64)?;
     let mut pixels = vec![0_u8; buffer_len];
     decoder.decode_scaled_into(scale, &mut pixels)?;
     let scaled = RgbImage::from_raw(scaled_w as u32, scaled_h as u32, pixels)
@@ -194,6 +233,54 @@ mod tests {
         let out = write_thumbnail(&png, 32, None).unwrap();
         let thumb = image::open(&out).unwrap();
         assert_eq!((thumb.width(), thumb.height()), (32, 24));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scaled_jpeg_thumbnail_honours_explicit_decode_limits() {
+        let dir = temp_dir("limits");
+        let jpeg = dir.join("photo.jpg");
+        quadrant_jpeg(&jpeg, 1024, 768);
+
+        // Dimension cap below the declared width must reject before allocating the scaled buffer.
+        let narrow = DecodeLimits {
+            max_width: 512,
+            ..DecodeLimits::default()
+        };
+        assert!(write_thumbnail_with_limits(&jpeg, 128, None, narrow).is_err());
+
+        // 1/8 scale of 1024x768 is 128x96 RGB = 36,864 bytes.
+        let tight = DecodeLimits {
+            max_alloc_bytes: 36_863,
+            ..DecodeLimits::default()
+        };
+        assert!(write_thumbnail_with_limits(&jpeg, 128, None, tight).is_err());
+
+        let enough = DecodeLimits {
+            max_alloc_bytes: 36_864,
+            ..DecodeLimits::default()
+        };
+        let out = dir.join("ok_thumb.png");
+        assert!(write_thumbnail_with_limits(&jpeg, 128, Some(&out), enough).is_ok());
+        assert!(out.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Acceptance: no write operation may clobber the input file, even when --out targets it.
+    #[test]
+    fn thumbnail_refuses_to_overwrite_the_input_file() {
+        let dir = temp_dir("no-clobber");
+        let png = dir.join("sample.png");
+        image::RgbImage::from_fn(32, 24, |_, _| image::Rgb([7, 8, 9]))
+            .save(&png)
+            .unwrap();
+        let before = std::fs::read(&png).unwrap();
+
+        let err = write_thumbnail(&png, 16, Some(&png)).unwrap_err();
+        assert!(err.to_string().contains("refusing to overwrite"));
+        assert_eq!(std::fs::read(&png).unwrap(), before);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
