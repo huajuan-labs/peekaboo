@@ -11,13 +11,14 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Application, Bounds, ClickEvent, Context, FocusHandle, FontWeight,
-    KeyDownEvent, ObjectFit, Render, RenderImage, ScrollHandle, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
+    Point, Render, RenderImage, ScrollDelta, ScrollHandle, ScrollWheelEvent, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{DecodeLimits, PixelRect, Profile, ThumbnailStrip, thumbnail_rgba};
 
-use crate::state::{Command, SHORTCUTS, ShellState};
+use crate::state::{Command, SHORTCUTS, ShellState, zoom_factor_from_scroll};
 use crate::theme;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
@@ -91,6 +92,8 @@ struct ShellView {
     strip_epoch: u64,
     /// Scroll the selected thumbnail into view on the next frame.
     reveal_selection: bool,
+    /// Window coordinates of the last mouse-down while dragging the canvas.
+    drag_last: Option<Point<Pixels>>,
     focus_handle: FocusHandle,
 }
 
@@ -107,6 +110,7 @@ impl ShellView {
             strip_requested: None,
             strip_epoch: 0,
             reveal_selection: false,
+            drag_last: None,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -359,6 +363,64 @@ impl ShellView {
         }
     }
 
+    fn on_canvas_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window);
+        self.drag_last = Some(event.position);
+    }
+
+    fn on_window_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(last) = self.drag_last else {
+            return;
+        };
+        self.drag_last = Some(event.position);
+        let dx = (event.position.x - last.x).to_f64() as f32;
+        let dy = (event.position.y - last.y).to_f64() as f32;
+        if self.state.pan_by(dx, dy) {
+            cx.notify();
+        }
+    }
+
+    fn on_window_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.drag_last = None;
+    }
+
+    fn on_canvas_scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta_y = match event.delta {
+            ScrollDelta::Pixels(p) => p.y.to_f64() as f32,
+            ScrollDelta::Lines(p) => p.y,
+        };
+        // macOS delivers trackpad magnification as a ctrl-modified scroll wheel event.
+        let pinch = event.modifiers.control;
+        let factor = zoom_factor_from_scroll(delta_y, event.delta.precise(), pinch);
+        let anchor = (
+            event.position.x.to_f64() as f32,
+            (event.position.y - px(theme::TITLEBAR_HEIGHT)).to_f64() as f32,
+        );
+        if self.state.zoom_at_pointer(factor, anchor) {
+            cx.notify();
+        }
+    }
+
     fn titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, subtitle) = match &self.state.info {
             Some(info) => (
@@ -454,7 +516,7 @@ impl ShellView {
             .child(label)
     }
 
-    fn canvas(&self) -> impl IntoElement {
+    fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = match &self.image {
             Some(image) => div()
                 .size_full()
@@ -490,6 +552,8 @@ impl ShellView {
             .min_w(px(0.0))
             .overflow_hidden()
             .bg(rgb(theme::BG_CANVAS))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
+            .on_scroll_wheel(cx.listener(Self::on_canvas_scroll_wheel))
             .child(content);
 
         if let Some(info) = &self.state.info {
@@ -527,7 +591,7 @@ impl ShellView {
                 .left(px(theme::CANVAS_OVERLAY_INSET))
                 .text_size(px(theme::TYPE_CAPTION))
                 .text_color(rgb(theme::TEXT_TERTIARY))
-                .child("空格 适应窗口 · 1 实际大小 · R 旋转 · ← → 缩略图 · Esc 关闭"),
+                .child("拖拽平移 · 滚轮/捏合缩放 · 方向键平移 · [ ] 缩略图 · 空格 适应 · 1 实际大小 · R 旋转 · Esc 关闭"),
         )
     }
 
@@ -835,6 +899,9 @@ impl Render for ShellView {
             .font_family(theme::FONT_UI)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_move(cx.listener(Self::on_window_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
             .child(self.titlebar(cx))
             .child(
                 div()
@@ -844,7 +911,7 @@ impl Render for ShellView {
                     .w_full()
                     .min_h(px(0.0))
                     .overflow_hidden()
-                    .child(self.canvas())
+                    .child(self.canvas(cx))
                     .child(self.sidebar()),
             )
             .child(self.thumbnail_strip(cx, win_w))

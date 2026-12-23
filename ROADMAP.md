@@ -41,7 +41,7 @@
 - [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS)
 - [x] Dirty-rect repaint in the renderer
 - [x] Thumbnail strip with scaled decoding for JPEG
-- [ ] Keyboard and trackpad gestures
+- [x] Keyboard and trackpad gestures
 - [ ] File association on macOS, Windows and Linux
 
 ## M2 — Agent-native

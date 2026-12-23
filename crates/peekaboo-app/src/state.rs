@@ -7,6 +7,9 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
+
+/// Logical-pixel step for one arrow-key pan.
+pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
     Budget, Framebuffer, ImageInfo, PreparedImage, Profile, ThumbnailCacheStats, ThumbnailStrip,
     Viewport, inspect,
@@ -22,6 +25,10 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     RotateCw,
+    PanLeft,
+    PanRight,
+    PanUp,
+    PanDown,
     PrevThumbnail,
     NextThumbnail,
     Quit,
@@ -36,12 +43,32 @@ impl Command {
             "=" | "+" => Some(Command::ZoomIn),
             "-" | "_" => Some(Command::ZoomOut),
             "r" => Some(Command::RotateCw),
-            "left" => Some(Command::PrevThumbnail),
-            "right" => Some(Command::NextThumbnail),
+            "left" => Some(Command::PanLeft),
+            "right" => Some(Command::PanRight),
+            "up" => Some(Command::PanUp),
+            "down" => Some(Command::PanDown),
+            "[" | "pageup" => Some(Command::PrevThumbnail),
+            "]" | "pagedown" => Some(Command::NextThumbnail),
             "escape" => Some(Command::Quit),
             _ => None,
         }
     }
+}
+
+/// Converts a scroll-wheel or trackpad-pinch vertical delta into a zoom multiplier.
+///
+/// `pinch` is true for macOS trackpad magnification, which GPUI delivers as a
+/// `ScrollWheelEvent` with the control modifier set; `precise` distinguishes
+/// pixel deltas from discrete wheel lines. A positive delta zooms in.
+pub fn zoom_factor_from_scroll(delta_y: f32, precise: bool, pinch: bool) -> f32 {
+    let sensitivity = if pinch {
+        0.01
+    } else if precise {
+        0.004
+    } else {
+        0.15
+    };
+    (delta_y * sensitivity).clamp(-1.0, 1.0).exp()
 }
 
 /// One discoverable shortcut: displayed in the sidebar and dispatched by the shell.
@@ -81,11 +108,31 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         key: "←",
+        label: "向左平移",
+        command: Command::PanLeft,
+    },
+    Shortcut {
+        key: "→",
+        label: "向右平移",
+        command: Command::PanRight,
+    },
+    Shortcut {
+        key: "↑",
+        label: "向上平移",
+        command: Command::PanUp,
+    },
+    Shortcut {
+        key: "↓",
+        label: "向下平移",
+        command: Command::PanDown,
+    },
+    Shortcut {
+        key: "[",
         label: "上一张",
         command: Command::PrevThumbnail,
     },
     Shortcut {
-        key: "→",
+        key: "]",
         label: "下一张",
         command: Command::NextThumbnail,
     },
@@ -279,6 +326,48 @@ impl ShellState {
         }
     }
 
+    /// Pan the viewport by a logical-screen pointer delta (drag or arrow key).
+    pub fn pan_by(&mut self, dx_logical: f32, dy_logical: f32) -> bool {
+        let Some(info) = &self.info else {
+            return false;
+        };
+        let (image_w, image_h) = (info.width, info.height);
+        let before = self.viewport;
+        self.viewport.pan_by(dx_logical, dy_logical);
+        self.viewport.clamp_center(image_w, image_h);
+        let changed = self.viewport != before;
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
+    /// Zoom by `factor` keeping `anchor_logical` (canvas-relative logical pixels) fixed.
+    pub fn zoom_at_pointer(&mut self, factor: f32, anchor_logical: (f32, f32)) -> bool {
+        let Some(info) = &self.info else {
+            return false;
+        };
+        let (image_w, image_h) = (info.width, info.height);
+        let canvas_logical = (
+            self.framebuffer.width().max(1) as f32 / self.scale_factor.max(0.01),
+            self.framebuffer.height().max(1) as f32 / self.scale_factor.max(0.01),
+        );
+        let before = self.viewport;
+        self.viewport.zoom_at(
+            factor,
+            Some(anchor_logical),
+            canvas_logical,
+            MIN_ZOOM,
+            MAX_ZOOM,
+        );
+        self.viewport.clamp_center(image_w, image_h);
+        let changed = self.viewport != before;
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
     /// Forwards a shell command to the core viewport or the thumbnail strip. Returns `true`
     /// when the view or the strip selection changed.
     pub fn apply(&mut self, command: Command) -> bool {
@@ -286,6 +375,10 @@ impl ShellState {
             Command::Quit => return false,
             Command::PrevThumbnail => return self.step_thumbnail(-1),
             Command::NextThumbnail => return self.step_thumbnail(1),
+            Command::PanLeft => return self.pan_by(ARROW_PAN_STEP, 0.0),
+            Command::PanRight => return self.pan_by(-ARROW_PAN_STEP, 0.0),
+            Command::PanUp => return self.pan_by(0.0, ARROW_PAN_STEP),
+            Command::PanDown => return self.pan_by(0.0, -ARROW_PAN_STEP),
             _ => {}
         }
         let Some(info) = &self.info else {
@@ -309,9 +402,13 @@ impl ShellState {
                 .viewport
                 .zoom_at(0.8, None, (0.0, 0.0), MIN_ZOOM, MAX_ZOOM),
             Command::RotateCw => self.viewport.rotate_cw(),
-            Command::PrevThumbnail | Command::NextThumbnail | Command::Quit => {
-                unreachable!("handled above")
-            }
+            Command::PrevThumbnail
+            | Command::NextThumbnail
+            | Command::PanLeft
+            | Command::PanRight
+            | Command::PanUp
+            | Command::PanDown
+            | Command::Quit => unreachable!("handled above"),
         }
         self.viewport.clamp_center(image_w, image_h);
         let changed = self.viewport != before;
@@ -405,6 +502,10 @@ mod tests {
             Command::ZoomIn,
             Command::ZoomOut,
             Command::RotateCw,
+            Command::PanLeft,
+            Command::PanRight,
+            Command::PanUp,
+            Command::PanDown,
             Command::PrevThumbnail,
             Command::NextThumbnail,
             Command::Quit,
@@ -420,10 +521,84 @@ mod tests {
         assert_eq!(Command::from_key("+"), Some(Command::ZoomIn));
         assert_eq!(Command::from_key("-"), Some(Command::ZoomOut));
         assert_eq!(Command::from_key("r"), Some(Command::RotateCw));
-        assert_eq!(Command::from_key("left"), Some(Command::PrevThumbnail));
-        assert_eq!(Command::from_key("right"), Some(Command::NextThumbnail));
+        assert_eq!(Command::from_key("left"), Some(Command::PanLeft));
+        assert_eq!(Command::from_key("right"), Some(Command::PanRight));
+        assert_eq!(Command::from_key("up"), Some(Command::PanUp));
+        assert_eq!(Command::from_key("down"), Some(Command::PanDown));
+        assert_eq!(Command::from_key("["), Some(Command::PrevThumbnail));
+        assert_eq!(Command::from_key("]"), Some(Command::NextThumbnail));
         assert_eq!(Command::from_key("escape"), Some(Command::Quit));
         assert_eq!(Command::from_key("q"), None);
+    }
+
+    #[test]
+    fn gestures_map_to_core_viewport_operations() {
+        // Scroll / pinch factor conversion: positive zooms in, negative zooms out.
+        assert_eq!(zoom_factor_from_scroll(0.0, true, true), 1.0);
+        assert!(zoom_factor_from_scroll(10.0, false, false) > 1.0);
+        assert!(zoom_factor_from_scroll(-10.0, false, false) < 1.0);
+        assert!(zoom_factor_from_scroll(10.0, true, false) > 1.0);
+        assert!(zoom_factor_from_scroll(10.0, true, true) > 1.0);
+        assert!(
+            zoom_factor_from_scroll(10.0, true, true) > zoom_factor_from_scroll(10.0, true, false)
+        );
+
+        let dir = prepared_fixture("gestures");
+        let mut state = ShellState::new(Profile::Default);
+        state.open_prepared(&dir).unwrap();
+        state.set_canvas(400, 300, 1.0);
+        state.render_frame();
+
+        // Drag: a positive logical dx moves the image right, so center_x decreases.
+        let before = state.viewport.center_x;
+        assert!(state.pan_by(20.0, 0.0));
+        assert!(state.viewport.center_x < before);
+        assert!(state.needs_render());
+        state.render_frame();
+
+        // Wheel-at-pointer: zoom anchored on the anchor keeps that image point fixed.
+        let anchor = (100.0, 75.0);
+        let zoom_before = state.viewport.zoom;
+        let anchor_before = state
+            .viewport
+            .fb_to_image(anchor.0, anchor.1, 400, 300, 1.0);
+        let factor = zoom_factor_from_scroll(20.0, true, false);
+        assert!(state.zoom_at_pointer(factor, anchor));
+        assert!(state.viewport.zoom > zoom_before);
+        let anchor_after = state
+            .viewport
+            .fb_to_image(anchor.0, anchor.1, 400, 300, 1.0);
+        assert!((anchor_before.0 - anchor_after.0).abs() < 1e-3);
+        assert!((anchor_before.1 - anchor_after.1).abs() < 1e-3);
+        state.render_frame();
+
+        // Pinch: same anchored zoom with a stronger factor.
+        let pinch = zoom_factor_from_scroll(20.0, true, true);
+        assert!(state.zoom_at_pointer(pinch, anchor));
+        assert!(state.viewport.zoom > zoom_before * factor);
+
+        // Arrow keys: each direction pans the core viewport by one step.
+        for (key, axis, sign) in [
+            ("left", 0, -1.0),
+            ("right", 0, 1.0),
+            ("up", 1, -1.0),
+            ("down", 1, 1.0),
+        ] {
+            let before = (state.viewport.center_x, state.viewport.center_y);
+            assert!(state.apply(Command::from_key(key).unwrap()));
+            let after = (state.viewport.center_x, state.viewport.center_y);
+            let delta = if axis == 0 {
+                (after.0 - before.0) * sign
+            } else {
+                (after.1 - before.1) * sign
+            };
+            assert!(
+                delta > 0.0,
+                "arrow {key} did not pan in the expected direction"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

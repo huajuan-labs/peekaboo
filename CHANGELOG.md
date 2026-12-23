@@ -6,6 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
+- Keyboard and trackpad gestures (M1-11): drag-to-pan, wheel-at-pointer zoom, trackpad pinch zoom (ctrl-modified scroll wheel) and arrow-key panning all map to tested `core::Viewport` operations; `← ↑ ↓ →` pan, `[` / `]` (or PageUp/PageDown) switch thumbnails, and all shortcuts are discoverable in the sidebar and canvas hint. New headless test covers drag, anchored wheel/pinch zoom and arrow panning.
 - Generated theme module (M1-10): `design/gen_theme.py` generates `crates/peekaboo-app/src/theme.rs` from `design/tokens.json` (113 constants covering colour, typography, spacing, radius, borders, sizes and derived shell-layout offsets); `--check` runs in CI to fail on drift, inline widget colours/fonts, or `core` referencing `theme`. `docs/DESIGN-TOKENS.md` updated.
 - Windows code signing decision and SmartScreen workaround (DIST-04): unsigned releases stay the default until non-technical users are the audience; SHA-256 verification, "More info → Run anyway", `Unblock-File`, and an optional `signtool` path documented in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#windows-unsigned-first-and-smartscreen-workaround-dist-04).
 - Optional macOS Developer ID + notarization path (DIST-03): `packaging/macos/notarize.sh` and exact `notarytool` / `stapler` / `spctl` steps in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#macos-developer-id--notarization-dist-03); the CI ad-hoc signature remains the default.
