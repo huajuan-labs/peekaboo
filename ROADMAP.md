@@ -40,7 +40,7 @@
 - [x] Quota manager enforcing the lean / default / roomy profiles (`peekaboo-core::quota`, `peekaboo budget --profile`)
 - [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS)
 - [x] Dirty-rect repaint in the renderer
-- [ ] Thumbnail strip with scaled decoding for JPEG
+- [x] Thumbnail strip with scaled decoding for JPEG
 - [ ] Keyboard and trackpad gestures
 - [ ] File association on macOS, Windows and Linux
 
