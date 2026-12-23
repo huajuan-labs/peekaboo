@@ -116,6 +116,7 @@ Every version appends one row (or one row per change) with the same platform/com
 | Version | Date | Commit | Change | Metric before → after | Δ |
 | --- | --- | --- | --- | --- | --- |
 | v0.1.0 | 2026-12-23 | `dcdbadb` | First frozen baseline (CLI + MCP + GPUI shell) | — → [v0.1.0 baseline](#v010--first-frozen-baseline) | — |
+| unreleased | 2026-12-23 | `aa72859` | `thumb`: custom 1 MiB slice-window `ZByteReaderTrait` streams the JPEG instead of reading the whole file | 50 MP peak RSS 31.95 → **11.62 MB**; wall 283.3 → 285.9 ms | −63.6 % RSS (now inside ≤ 28 MB stretch); wall flat |
 | pre-v0.1.0 | 2026-12-23 | `97ac4a1` (vs `39babd6`) | `thumb` JPEG reduced-IDCT decode (1/8 scale on 50 MP) | peak RSS 168.47 → 31.25 MB; wall 713.8 → 229.7 ms | −81.4 % RSS; −67.8 % wall |
 | pre-v0.1.0 | 2026-12-23 | `1ccd061` (vs `7a5506a`) | GPUI shell (1440×900) paints the core framebuffer with streaming tiles, vs the M0.5b full-display spike (1512×982) | window visible 183.1 → 140.2 ms; 50 MP working set over idle 12 → 3.0 MB | −23.4 % window; −75 % working set |
 
