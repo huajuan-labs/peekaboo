@@ -4,6 +4,7 @@ pub mod cache;
 pub mod quota;
 pub mod render;
 pub mod stream;
+pub mod thumb;
 pub mod viewport;
 
 pub use cache::{
@@ -13,12 +14,13 @@ pub use cache::{
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};
 pub use render::{BACKGROUND_RGB, Framebuffer, TileRef, blit_overview, blit_tile};
 pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};
+pub use thumb::{default_thumb_path, write_thumbnail};
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport};
 
 use image::ImageDecoder;
 use serde::Serialize;
 use std::error::Error;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Header-only image metadata. Field names are part of the public JSON contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -150,27 +152,6 @@ pub fn inspect(path: &Path) -> Result<ImageInfo, Box<dyn Error>> {
     })
 }
 
-/// Default thumbnail destination: `<stem>_thumb.png` next to the input file.
-pub fn default_thumb_path(input: &Path) -> PathBuf {
-    let mut out = input.to_path_buf();
-    let stem = input.file_stem().unwrap_or_default().to_string_lossy();
-    out.set_file_name(format!("{stem}_thumb.png"));
-    out
-}
-
-/// Temporary thumbnail implementation: full decode + downscale (replaced by scaled decode in M1).
-pub fn write_thumbnail(
-    input: &Path,
-    size: u32,
-    out: Option<&Path>,
-) -> Result<PathBuf, Box<dyn Error>> {
-    let img = image::open(input)?;
-    let thumb = img.thumbnail(size, size);
-    let out = out.map_or_else(|| default_thumb_path(input), Path::to_path_buf);
-    thumb.save(&out)?;
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,11 +168,5 @@ mod tests {
                 + b.misc_mb,
             b.total_mb
         );
-    }
-
-    #[test]
-    fn default_thumbnail_stays_beside_input() {
-        let p = default_thumb_path(Path::new("some/dir/photo.jpeg"));
-        assert_eq!(p, PathBuf::from("some/dir/photo_thumb.png"));
     }
 }

@@ -9,3 +9,4 @@ description = "Headless image inspection, thumbnail and memory-budget core for P
 [dependencies]
 image.workspace = true
 serde.workspace = true
+zune-jpeg.workspace = true

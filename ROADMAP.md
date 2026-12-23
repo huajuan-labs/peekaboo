@@ -4,7 +4,7 @@
 
 - [x] Repository, MIT license, README
 - [x] `peekaboo info` — header-only inspection with JSON output
-- [x] `peekaboo thumb` — downscaled thumbnail (temporary full-decode implementation)
+- [x] `peekaboo thumb` — downscaled thumbnail (JPEG reduced-scale IDCT decode; PNG still full decode + downscale)
 - [x] `peekaboo budget` — memory policy as machine-readable JSON
 - [x] CI: fmt, clippy, tests, release builds on ubuntu / windows / macos
 - [x] Architecture and UI stack decision ([ADR 0001](docs/adr/0001-ui-stack-and-architecture.md))

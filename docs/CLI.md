@@ -47,10 +47,11 @@ Writes a downscaled PNG thumbnail and prints the output path.
 - `--size` — longest edge in pixels, default `128`
 - `--out` — output path, default `<input stem>_thumb.png` next to the input
 
-Two known deviations from the contract, both scheduled:
+JPEG inputs are decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) — the most reduced scale whose frame still covers `--size` — and then downscaled, so a 50 MP JPEG is never decoded at full resolution (peak RSS 31.3 MB vs 168.5 MB for a full decode, see [BENCHMARKS.md](BENCHMARKS.md)). PNG still decodes at full size and then downscales; it remains the documented exception to hard rule 1 in [ARCHITECTURE.md](ARCHITECTURE.md) until its codec exposes scaled decoding.
 
-1. **Temporary implementation.** It decodes the full image and then downscales, which violates hard rule 1 in [ARCHITECTURE.md](ARCHITECTURE.md). M1 replaces it with scaled decoding.
-2. **Plain-text stdout.** It prints a bare path, not JSON. M2 makes every subcommand emit JSON.
+One known deviation from the contract, scheduled:
+
+1. **Plain-text stdout.** It prints a bare path, not JSON. M2 makes every subcommand emit JSON.
 
 ### `peekaboo budget [--profile lean|default|roomy]`
 

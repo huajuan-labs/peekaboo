@@ -1,0 +1,200 @@
+//! Thumbnail generation.
+//!
+//! JPEG thumbnails are decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) chosen so
+//! the scaled frame still covers the requested size, then downscaled. A 50 MP JPEG is
+//! therefore never decoded at full resolution. Other formats decode normally and downscale
+//! until their codecs expose scaled decoding.
+
+use std::error::Error;
+use std::path::{Path, PathBuf};
+
+use image::{DynamicImage, ImageFormat, RgbImage};
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::{JpegDecoder, JpegScale};
+
+/// Native reduced-IDCT scales from most to least reduced.
+const JPEG_SCALES: [JpegScale; 3] = [JpegScale::Eighth, JpegScale::Quarter, JpegScale::Half];
+
+/// Default thumbnail destination: `<stem>_thumb.png` next to the input file.
+pub fn default_thumb_path(input: &Path) -> PathBuf {
+    let mut out = input.to_path_buf();
+    let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+    out.set_file_name(format!("{stem}_thumb.png"));
+    out
+}
+
+/// Writes a downscaled PNG thumbnail and returns its path.
+///
+/// JPEG inputs are decoded at a reduced IDCT scale (see [`scaled_jpeg_thumbnail`]); other
+/// formats decode at full size and then downscale.
+pub fn write_thumbnail(
+    input: &Path,
+    size: u32,
+    out: Option<&Path>,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let format = image::ImageReader::open(input)?
+        .with_guessed_format()?
+        .format();
+    let thumb = match format {
+        Some(ImageFormat::Jpeg) => match scaled_jpeg_thumbnail(input, size)? {
+            Some(thumb) => thumb,
+            None => image::open(input)?.thumbnail(size, size),
+        },
+        _ => image::open(input)?.thumbnail(size, size),
+    };
+    let out = out.map_or_else(|| default_thumb_path(input), Path::to_path_buf);
+    thumb.save(&out)?;
+    Ok(out)
+}
+
+/// Picks the most reduced JPEG IDCT scale whose scaled frame still covers `size` on its
+/// longest edge. Returns `None` when even half scale would be smaller than `size`.
+fn choose_jpeg_scale(width: u32, height: u32, size: u32) -> Option<JpegScale> {
+    let longest = u64::from(width.max(height));
+    JPEG_SCALES.into_iter().find(|scale| {
+        let numerator = scale.numerator() as u64;
+        let denominator = scale.denominator() as u64;
+        (longest * numerator).div_ceil(denominator) >= u64::from(size)
+    })
+}
+
+/// Decodes a JPEG at the most reduced native IDCT scale that still covers `size` and
+/// downscales it to `size`.
+///
+/// Returns `Ok(None)` when no reduced scale covers `size` (a small image) or the JPEG has
+/// no reduced-IDCT frame (e.g. lossless), so the caller can fall back to a normal decode.
+fn scaled_jpeg_thumbnail(input: &Path, size: u32) -> Result<Option<DynamicImage>, Box<dyn Error>> {
+    let bytes = std::fs::read(input)?;
+    let mut decoder = JpegDecoder::new(ZCursor::new(bytes.as_slice()));
+    decoder.decode_headers()?;
+    let (width, height) = decoder
+        .dimensions()
+        .ok_or("JPEG header did not report dimensions")?;
+    let width = u32::try_from(width)?;
+    let height = u32::try_from(height)?;
+    let Some(scale) = choose_jpeg_scale(width, height, size) else {
+        return Ok(None);
+    };
+    let Some((scaled_w, scaled_h)) = decoder.scaled_dimensions(scale) else {
+        return Ok(None);
+    };
+    let buffer_len = decoder
+        .scaled_output_buffer_size(scale)
+        .ok_or("JPEG scaled output size overflow")?;
+    let mut pixels = vec![0_u8; buffer_len];
+    decoder.decode_scaled_into(scale, &mut pixels)?;
+    let scaled = RgbImage::from_raw(scaled_w as u32, scaled_h as u32, pixels)
+        .ok_or("JPEG scaled decode returned an unexpected buffer size")?;
+    Ok(Some(DynamicImage::ImageRgb8(scaled).thumbnail(size, size)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("peekaboo-thumb-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Solid-quadrant RGB image: left half red, right half blue.
+    fn quadrant_jpeg(path: &Path, width: u32, height: u32) {
+        let mut rgb = RgbImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let px = if x < width / 2 {
+                    image::Rgb([220, 30, 30])
+                } else {
+                    image::Rgb([30, 30, 220])
+                };
+                rgb.put_pixel(x, y, px);
+            }
+        }
+        rgb.save(path).unwrap();
+    }
+
+    #[test]
+    fn default_thumbnail_stays_beside_input() {
+        let p = default_thumb_path(Path::new("some/dir/photo.jpeg"));
+        assert_eq!(p, PathBuf::from("some/dir/photo_thumb.png"));
+    }
+
+    #[test]
+    fn choose_jpeg_scale_picks_the_most_reduced_scale_that_still_covers_the_size() {
+        // 50 MP: 1/8 is still 1086 px on the longest edge.
+        assert_eq!(choose_jpeg_scale(8688, 5792, 128), Some(JpegScale::Eighth));
+        // Exact boundary: 1024 / 8 = 128 covers the target.
+        assert_eq!(choose_jpeg_scale(1024, 768, 128), Some(JpegScale::Eighth));
+        // 1000 / 8 = 125 < 128, so fall back to quarter scale.
+        assert_eq!(choose_jpeg_scale(1000, 800, 128), Some(JpegScale::Quarter));
+        // 300 / 8 and / 4 are too small, half scale (150) covers 128.
+        assert_eq!(choose_jpeg_scale(300, 200, 128), Some(JpegScale::Half));
+        // 200 / 2 = 100 < 128: no reduced scale fits.
+        assert_eq!(choose_jpeg_scale(200, 150, 128), None);
+        assert_eq!(choose_jpeg_scale(0, 0, 128), None);
+    }
+
+    /// Acceptance: a JPEG is decoded at a reduced IDCT scale, not at full resolution.
+    #[test]
+    fn jpeg_thumbnail_decodes_at_a_reduced_scale() {
+        let dir = temp_dir("scaled");
+        let jpeg = dir.join("photo.jpg");
+        quadrant_jpeg(&jpeg, 1024, 768);
+
+        // 1024 / 8 = 128 covers a 128 px target, so the decoded frame is 128x96.
+        let scale = choose_jpeg_scale(1024, 768, 128).unwrap();
+        assert_eq!(scale, JpegScale::Eighth);
+
+        let out = write_thumbnail(&jpeg, 128, None).unwrap();
+        assert_eq!(out, dir.join("photo_thumb.png"));
+        let thumb = image::open(&out).unwrap().to_rgb8();
+        assert_eq!((thumb.width(), thumb.height()), (128, 96));
+        // Left half red, right half blue survive scaled decode + downscale.
+        let left = thumb.get_pixel(32, 48);
+        let right = thumb.get_pixel(96, 48);
+        assert!(left[0] > 170 && left[2] < 90, "left pixel {left:?}");
+        assert!(right[2] > 170 && right[0] < 90, "right pixel {right:?}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn small_jpeg_falls_back_to_full_decode_and_downscales() {
+        let dir = temp_dir("small");
+        let jpeg = dir.join("small.jpg");
+        quadrant_jpeg(&jpeg, 200, 150);
+        assert_eq!(choose_jpeg_scale(200, 150, 128), None);
+
+        let out = dir.join("small_thumb.png");
+        let written = write_thumbnail(&jpeg, 128, Some(&out)).unwrap();
+        assert_eq!(written, out);
+        let thumb = image::open(&out).unwrap();
+        assert_eq!(thumb.width(), 128);
+        assert_eq!(thumb.height(), 96);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn png_thumbnail_still_works_through_the_full_decode_path() {
+        let dir = temp_dir("png");
+        let png = dir.join("sample.png");
+        image::RgbImage::from_fn(64, 48, |x, y| {
+            image::Rgb([(x * 4) as u8, (y * 4) as u8, 128])
+        })
+        .save(&png)
+        .unwrap();
+
+        let out = write_thumbnail(&png, 32, None).unwrap();
+        let thumb = image::open(&out).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (32, 24));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -72,6 +72,32 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     let thumb_path = String::from_utf8(thumb.stdout).unwrap().trim().to_string();
     assert!(std::path::Path::new(&thumb_path).exists());
 
+    let jpeg = dir.join("sample.jpg");
+    image::RgbImage::from_fn(512, 384, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 96])
+    })
+    .save(&jpeg)
+    .unwrap();
+    let jpeg_out = dir.join("sample_jpeg_thumb.png");
+    let jpeg_thumb = Command::new(bin)
+        .args([
+            "thumb",
+            jpeg.to_str().unwrap(),
+            "--size",
+            "32",
+            "--out",
+            jpeg_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(jpeg_thumb.status.success());
+    assert_eq!(
+        String::from_utf8(jpeg_thumb.stdout).unwrap().trim(),
+        jpeg_out.to_str().unwrap()
+    );
+    let decoded = image::open(&jpeg_out).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (32, 24));
+
     let missing = Command::new(bin)
         .args(["info", dir.join("missing.png").to_str().unwrap()])
         .output()

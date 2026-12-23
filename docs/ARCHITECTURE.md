@@ -57,7 +57,7 @@ Idle target with no image loaded: ≤ 40 MB.
 
 ## Hard rules for contributors (including AI agents)
 
-1. **Never decode an entire image into a `Vec<u8>` for display.** Use tiled or streaming decoding. `thumb` is the only temporary exception and must move to scaled decoding.
+1. **Never decode an entire image into a `Vec<u8>` for display.** Use tiled or streaming decoding. `thumb` decodes JPEG at a native reduced IDCT scale; formats without scaled decoding (PNG) still decode at full size and downscale — the only remaining exception.
 2. **Never hold a decoded buffer longer than necessary.** Scope it, drop it, let the quota manager account for it.
 3. **No runtime, no GC, no WebView, no JS engine, no bundled model weights in the core binary.**
 4. **`core` must not depend on any UI or windowing crate.**

@@ -6,7 +6,7 @@ Thanks for helping build Peekaboo (秒看) — the tiny, clean, agent-native ima
 
 These are the rules that keep the product promise. The full list with context lives in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-1. **No full-image decode for display.** Use tiled or streaming decoding. (`thumb` is a known temporary exception, scheduled for M1.)
+1. **No full-image decode for display.** Use tiled or streaming decoding. (`thumb` decodes JPEG at a reduced IDCT scale; PNG remains a documented exception until scaled decoding lands.)
 2. **Every large allocation goes through the quota manager.** Exceeding a cap triggers LRU eviction, never swapping.
 3. **No runtime, no GC, no WebView, no JS engine, no bundled model weights in the core binary.**
 4. **`core` must not depend on any UI, windowing or networking crate.**

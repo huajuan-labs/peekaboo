@@ -20,7 +20,7 @@ enum Command {
         #[arg(long)]
         pretty: bool,
     },
-    /// Decode an image and write a downscaled thumbnail (temporary implementation).
+    /// Write a downscaled PNG thumbnail (JPEG uses reduced-scale decoding).
     Thumb {
         path: PathBuf,
         /// Longest edge of the thumbnail, in pixels
