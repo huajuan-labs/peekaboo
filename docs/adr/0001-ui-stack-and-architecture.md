@@ -92,6 +92,14 @@ Both shells exceed 60 MB on shell surfaces alone (66.0 / 68.9 MB) before any ima
 
 Note: GPUI's `img()` / `RenderImage` path currently costs two copies of our framebuffer (21.2 MB CPU `Vec` + 25.3 MB GPU texture). Moving the port to direct texture upload or a shared surface lowers the baseline, and the relative budget tightens with it.
 
+## Amendment 2026-12-23b — re-baseline with the full GPUI viewer (M05B-05)
+
+- Status: accepted. Re-anchors the baseline numbers of the 2026-12-23 amendment only; the criterion itself is unchanged.
+- The first amendment used the minimal `gpui_fullscreen` shell baseline (139 MB steady / 189 MB peak). With the full viewer (`gpui_viewer`, same build, full-display, no image) the baseline is **239 MB peak / 215 MB steady** (steady range 215–238 MB): the viewer links the image codecs and keeps two framebuffers alive across the take→upload hand-off (Malloc Large 45 MB, IOAccelerator 29 MB).
+- Re-anchored numbers on the reference Mac (M4 Retina): same-build no-image baseline 239 MB peak / 215 MB steady; image working set ≤ 60 MB ⇒ total **≤ 299 MB peak / ≤ 275 MB steady** for the 50 MP 1:1 case.
+- Measured in M05B-05 (commit `7a5506a`, [m0.5-report.md](../spikes/m0.5-report.md) §M0.5b GPUI gate re-run): 50 MP at 1:1 **251 MB peak / 240 MB steady** ⇒ image working set **12 MB — PASS**; frame time p95 **4.14 ms — PASS**; window visible **183 ms vs ≤ 150 ms — FAIL**, still open (bare GPUI window 140.7 ms; ~40 ms is manifest + overview load before the window is shown).
+- When the per-frame upload path changes (e.g. a persistent texture instead of a new `RenderImage` each frame), re-baseline again in a new dated section.
+
 ## Consequences
 
 - We accept a young dependency (0.4.x). Mitigations: pin the exact version, keep the shell thin, and keep `core` framework-free.

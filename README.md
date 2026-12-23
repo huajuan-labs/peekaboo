@@ -6,7 +6,7 @@
 
 > Status: **early scaffold**. The numbers below are design targets, not yet achieved. We publish reproducible benchmarks as soon as each milestone lands.
 >
-> 2026-12-23: the M0.5 CPUI gate **failed on macOS Retina** (1:1 footprint 118.6 MiB vs 60 MB budget, window visible 253–318 ms vs 150 ms); the shell switches to GPUI. The M0.5b GPUI baseline shows the 60 MB absolute budget is unreachable with either shell: a bare 800×600 GPUI window is **102 MB** idle, and a full-display GPUI window with our 3024×1842 framebuffer is **139 MB steady / 189 MB peak** (68.9 MB IOSurface) before any image data. The ≤ 40 MB idle and ≤ 150 MB peak targets are **missed** by the shell baseline itself; [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) is amended to a baseline-relative criterion (image working set ≤ 60 MB; total ≤ 199 MB steady / ≤ 249 MB peak on this Mac). Our software renderer cleared the frame-time gate at 3.83 ms p95. See [the M0.5 report](docs/spikes/m0.5-report.md) and [the M0.5b report](docs/spikes/m0.5b-report.md).
+> 2026-12-23 (M0.5b GPUI gate re-run): frame time p95 **4.14 ms** (PASS ≤ 16 ms), image working set **12 MB** over the same-build baseline (PASS ≤ 60 MB), 50 MP 1:1 total **251 MB peak / 240 MB steady**, window visible **183 ms** (**FAIL** ≤ 150 ms; bare GPUI window 140.7 ms). [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) is amended to a baseline-relative criterion (image working set ≤ 60 MB; total ≤ 299 MB peak / ≤ 275 MB steady on this Mac). Our software renderer cleared the frame-time gate at 3.83 ms p95 (CPUI) and 4.14 ms p95 (GPUI). See [the M0.5 report](docs/spikes/m0.5-report.md) and [the M0.5b report](docs/spikes/m0.5b-report.md).
 
 ## Why
 
