@@ -4,7 +4,7 @@
 //! downloaded, unpacked or executed unless a caller explicitly asks for a pack.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -23,6 +23,8 @@ pub struct PackStatus {
     pub path: Option<String>,
     pub sha256: String,
     pub idle_secs: u64,
+    pub timeout_secs: u64,
+    pub downloadable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
@@ -45,6 +47,7 @@ pub struct ResolvedPack {
     pub path: PathBuf,
     pub args: Vec<String>,
     pub idle_secs: u64,
+    pub timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +146,8 @@ impl PackStore {
                     path: installed.then(|| binary.display().to_string()),
                     sha256: spec.sha256.clone(),
                     idle_secs: spec.idle_secs(),
+                    timeout_secs: spec.timeout_secs(),
+                    downloadable: spec.url.is_some(),
                     description: spec.description.clone(),
                 }
             })
@@ -179,6 +184,7 @@ impl PackStore {
             path,
             args: spec.args.clone(),
             idle_secs: spec.idle_secs(),
+            timeout: Duration::from_secs(spec.timeout_secs()),
         })
     }
 
@@ -216,6 +222,12 @@ impl PackStore {
     /// Downloads and verifies a declared pack. The payload is discarded on failure.
     pub fn install(&self, spec: &PackSpec, fetcher: &dyn Fetcher) -> Result<PathBuf, String> {
         spec.validate()?;
+        let url = spec.url.as_deref().ok_or_else(|| {
+            format!(
+                "pack '{}' has no download URL (install locally with --from-local)",
+                spec.name
+            )
+        })?;
         std::fs::create_dir_all(&self.root)
             .map_err(|err| format!("cannot create pack store '{}': {err}", self.root.display()))?;
         let stamp = SystemTime::now()
@@ -228,7 +240,7 @@ impl PackStore {
             std::process::id()
         ));
         let result = (|| -> Result<PathBuf, String> {
-            fetcher.fetch(&spec.url, &tmp)?;
+            fetcher.fetch(url, &tmp)?;
             let actual = sha256_file(&tmp)?;
             if actual != spec.sha256 {
                 return Err(format!(
@@ -236,6 +248,51 @@ impl PackStore {
                     spec.name, spec.sha256
                 ));
             }
+            let dir = self.installed_path(&spec.name, &spec.version);
+            std::fs::create_dir_all(&dir).map_err(|err| {
+                format!("cannot create pack directory '{}': {err}", dir.display())
+            })?;
+            let dest = dir.join(spec.binary_name());
+            install_file(&tmp, &dest)?;
+            Ok(dest)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
+    }
+
+    /// Installs a locally built executable into the store after verifying its SHA-256.
+    /// Never touches the network and never modifies `source`.
+    pub fn install_local(&self, spec: &PackSpec, source: &Path) -> Result<PathBuf, String> {
+        spec.validate()?;
+        if !source.is_file() {
+            return Err(format!(
+                "local pack binary '{}' does not exist",
+                source.display()
+            ));
+        }
+        let actual = sha256_file(source)?;
+        if actual != spec.sha256 {
+            return Err(format!(
+                "pack '{}' SHA-256 mismatch: expected {}, found {actual}",
+                spec.name, spec.sha256
+            ));
+        }
+        std::fs::create_dir_all(&self.root)
+            .map_err(|err| format!("cannot create pack store '{}': {err}", self.root.display()))?;
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = self.root.join(format!(
+            ".local-{}-{}-{stamp}.tmp",
+            spec.name,
+            std::process::id()
+        ));
+        let result = (|| -> Result<PathBuf, String> {
+            std::fs::copy(source, &tmp)
+                .map_err(|err| format!("cannot stage local pack '{}': {err}", source.display()))?;
             let dir = self.installed_path(&spec.name, &spec.version);
             std::fs::create_dir_all(&dir).map_err(|err| {
                 format!("cannot create pack directory '{}': {err}", dir.display())
@@ -286,11 +343,12 @@ mod tests {
         PackSpec {
             name: "ocr".into(),
             version: "0.1.0".into(),
-            url: "https://example.invalid/peekaboo-ocr".into(),
+            url: Some("https://example.invalid/peekaboo-ocr".into()),
             sha256: digest,
             binary: Some("peekaboo-ocr".into()),
             args: vec![],
             idle_secs: Some(2),
+            timeout_secs: None,
             description: Some("test pack".into()),
         }
     }
@@ -379,6 +437,48 @@ mod tests {
 
         assert!(store.remove("ocr").unwrap());
         assert!(!store.remove("ocr").unwrap());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn local_only_pack_installs_from_disk_without_a_download_url() {
+        let (root, store) = temp_store("local");
+        let payload = b"#!/bin/sh\necho '{}'\n";
+        let mut s = spec(payload);
+        s.url = None;
+        let manifest = PackManifest {
+            schema_version: 1,
+            packs: vec![s.clone()],
+        };
+        std::fs::write(
+            store.manifest_path(),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let src = root.join("built-ocr");
+        std::fs::write(&src, payload).unwrap();
+
+        assert!(!store.list().unwrap()[0].downloadable);
+        assert!(
+            store
+                .install(&s, &OfflineFetcher)
+                .unwrap_err()
+                .contains("no download URL")
+        );
+        let dest = store.install_local(&s, &src).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        assert_eq!(std::fs::read(&src).unwrap(), payload, "source is untouched");
+        assert!(store.list().unwrap()[0].installed);
+        assert!(!store.ensure("ocr", &OfflineFetcher).unwrap().downloaded);
+
+        // A mismatched local binary is refused.
+        std::fs::write(&src, b"tampered").unwrap();
+        assert!(
+            store
+                .install_local(&s, &src)
+                .unwrap_err()
+                .contains("SHA-256 mismatch")
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

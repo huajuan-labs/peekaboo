@@ -65,7 +65,7 @@
 
 ## M4 — Optional AI packs (sidecar processes)
 
-- [ ] Local OCR pack (RapidOCR / ONNX)
+- [x] Local OCR pack (M4-01): macOS Vision sidecar in `packs/ocr/`, offline, no model download; `peekaboo pack run ocr` and MCP `ocr` tool
 - [ ] Upscale / denoise pack
 - [ ] Background removal pack
 - [x] Idle shutdown, on-demand download, no telemetry (M4-04): `peekaboo-packs` sidecar lifecycle + `peekaboo pack` CLI; core viewer stays offline

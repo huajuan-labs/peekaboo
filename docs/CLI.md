@@ -191,17 +191,22 @@ Opt-in lifecycle for optional AI sidecar packs; see [PACKS.md](PACKS.md). The co
 viewer works fully offline with no packs installed, and no pack is downloaded or
 started unless explicitly requested. The pack store is `PEEKABOO_PACKS_DIR` (or the
 platform data dir) and the manifest is `PEEKABOO_PACKS_MANIFEST` (or `<root>/packs.json`).
-Every pack is an HTTPS single-file payload verified by SHA-256 before installation.
+A downloadable pack is an HTTPS single-file payload verified by SHA-256 before
+installation; a locally built pack may omit `url` and be installed with
+`--from-local PATH`.
 
 | Subcommand | Result | Opt-in / errors |
 | --- | --- | --- |
-| `pack list [--manifest PATH]` | `{"root":…,"manifest":…,"packs":[{"name","version","installed","path","sha256","idle_secs","description"}],"schema_version":1}` | Read-only and offline; never creates the store or downloads |
-| `pack install <NAME> [--manifest PATH] --allow-writes` | `{"name","version","path","sha256","downloaded","schema_version":1}` | `write_denied` without `--allow-writes`; `pack_not_found` if undeclared; `pack_download_error` on fetch/digest failure |
+| `pack list [--manifest PATH]` | `{"root":…,"manifest":…,"packs":[{"name","version","installed","path","sha256","idle_secs","timeout_secs","downloadable","description"}],"schema_version":1}` | Read-only and offline; never creates the store or downloads |
+| `pack install <NAME> [--manifest PATH] --allow-writes [--from-local PATH]` | `{"name","version","path","sha256","downloaded","schema_version":1}` (`source` when `--from-local`) | `write_denied` without `--allow-writes`; `pack_not_found` if undeclared; `pack_download_error` on fetch/digest failure; `invalid_argument` for a bad local binary or digest mismatch |
 | `pack run <NAME> --request <JSON> [--manifest PATH] [--allow-download]` | `{"pack","version","downloaded","response":<sidecar JSON>,"schema_version":1}` | `invalid_argument` if `--request` is not a JSON object; `pack_missing` if declared but absent/tampered; `--allow-download` downloads on demand first; `pack_error` on sidecar/protocol failure |
 | `pack remove <NAME> [--manifest PATH] --allow-writes` | `{"name","removed":bool,"schema_version":1}` | `write_denied` without `--allow-writes`; `invalid_argument` for a bad name |
 
 A sidecar speaks one JSON object per line over stdin/stdout and is killed after
-`idle_secs` (default 30) without requests. The CLI is one-shot, so its sidecar exits
+`idle_secs` (default 30) without requests. A single request waits up to
+`timeout_secs` (default 30, max 300) for a reply. The bundled macOS OCR pack
+uses `timeout_secs: 120` because Vision's first language-model load can take
+longer than 30 s; see [PACKS.md](PACKS.md) and `packs/ocr/build.sh`. The CLI is one-shot, so its sidecar exits
 immediately after the response; long-lived hosts use `peekaboo_packs::PackSupervisor`
 for reuse and idle reaping.
 

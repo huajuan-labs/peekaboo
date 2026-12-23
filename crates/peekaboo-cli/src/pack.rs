@@ -29,6 +29,9 @@ pub enum PackCommand {
         /// Explicit opt-in: write to the pack store and download the payload
         #[arg(long)]
         allow_writes: bool,
+        /// Install a locally built executable instead of downloading (verified against sha256)
+        #[arg(long)]
+        from_local: Option<PathBuf>,
     },
     /// Send one line-delimited JSON request to an installed pack sidecar.
     Run {
@@ -97,6 +100,7 @@ pub fn run_pack(command: PackCommand, compact: bool) -> Result<(), Box<dyn Error
             name,
             manifest,
             allow_writes,
+            from_local,
         } => {
             if !allow_writes {
                 return Err(CliError::boxed(
@@ -105,10 +109,36 @@ pub fn run_pack(command: PackCommand, compact: bool) -> Result<(), Box<dyn Error
                 ));
             }
             let store = open_store(manifest)?;
-            declared(&store, &name)?;
-            let result = store
-                .ensure(&name, &HttpFetcher)
-                .map_err(|err| CliError::boxed("pack_download_error", err))?;
+            let manifest = store
+                .manifest()
+                .map_err(|err| CliError::boxed("invalid_argument", err))?;
+            let spec = manifest.find(&name).ok_or_else(|| {
+                CliError::boxed(
+                    "pack_not_found",
+                    format!(
+                        "pack '{name}' is not declared in '{}'",
+                        store.manifest_path().display()
+                    ),
+                )
+            })?;
+            let result = if let Some(local) = from_local {
+                let path = store
+                    .install_local(spec, &local)
+                    .map_err(|err| CliError::boxed("invalid_argument", err))?;
+                json!({
+                    "name": spec.name,
+                    "version": spec.version,
+                    "path": path.display().to_string(),
+                    "sha256": spec.sha256,
+                    "downloaded": false,
+                    "source": local.display().to_string()
+                })
+            } else {
+                let installed = store
+                    .ensure(&name, &HttpFetcher)
+                    .map_err(|err| CliError::boxed("pack_download_error", err))?;
+                serde_json::to_value(installed)?
+            };
             emit(&result, !compact);
         }
         PackCommand::Run {

@@ -32,7 +32,7 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
 | `compare_images` | yes | metadata differences + pixel diff when dimensions match (`core::compare_images`) |
 | `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache (`core::pick_color`) |
-| `ocr` | yes | optional `peekaboo-ocr` sidecar; fails clearly when it is not installed |
+| `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision pack); fails clearly when it is not installed |
 | `thumbnail` | **no** | scaled JPEG decode; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
 | `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
@@ -41,10 +41,12 @@ All write tools are off by default; a denied write returns a structured `is_erro
 result, never a silent no-op.
 
 `ocr` is the only tool that spawns a process: it runs the optional `peekaboo-ocr` sidecar
-(`PEEKABOO_OCR_BIN`, otherwise `PATH`) as `peekaboo-ocr <PATH>`, expects a JSON object on
-stdout, and returns `{"path": "...", "result": <sidecar object>}`. No sidecar is bundled; when
-it is absent the call returns a structured `is_error` naming `peekaboo-ocr` and
-`PEEKABOO_OCR_BIN`. The OCR pack itself ships later (M4-01); the pack lifecycle
+(`PEEKABOO_OCR_BIN`, `PATH`, or an already-installed pack in `PEEKABOO_PACKS_DIR`) as
+`peekaboo-ocr <PATH>`, expects a JSON object on stdout, and returns
+`{"path": "...", "result": <sidecar object>}`. Discovery is offline and never downloads
+anything. The macOS OCR pack (`bash packs/ocr/build.sh`, backed by Apple Vision, no model
+download) is implemented in M4-01; when no sidecar is installed the call returns a
+structured `is_error` naming `peekaboo-ocr` and `PEEKABOO_OCR_BIN`. The pack lifecycle
 (`peekaboo pack`, HTTPS + SHA-256 download on demand, idle shutdown) is implemented in
 M4-04 — [PACKS.md](PACKS.md).
 

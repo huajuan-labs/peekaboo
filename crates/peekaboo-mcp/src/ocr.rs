@@ -1,8 +1,10 @@
 //! Optional OCR sidecar discovery and invocation.
 //!
 //! OCR is an opt-in sidecar process, never linked into the core binary. The MCP adapter
-//! looks for `peekaboo-ocr` (`PEEKABOO_OCR_BIN` or `PATH`), runs `<sidecar> <PATH>`, and
-//! expects a JSON object on stdout. When the sidecar is absent the tool fails clearly.
+//! looks for `peekaboo-ocr` (`PEEKABOO_OCR_BIN`, `PATH`, or an already-installed pack in
+//! `PEEKABOO_PACKS_DIR` / the platform data directory), runs `<sidecar> <PATH>`, and
+//! expects a JSON object on stdout. Discovery is offline and never downloads anything;
+//! when the sidecar is absent the tool fails clearly.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -20,14 +22,51 @@ pub struct Sidecars {
 }
 
 impl Sidecars {
-    /// Resolves the OCR sidecar from `PEEKABOO_OCR_BIN`, otherwise from `PATH`.
+    /// Resolves the OCR sidecar from `PEEKABOO_OCR_BIN`, `PATH`, or an installed pack.
     pub fn from_env() -> Self {
-        let ocr = match std::env::var_os(SIDECAR_ENV) {
-            Some(path) => Some(PathBuf::from(path)),
-            None => std::env::var_os("PATH").and_then(|path| find_in_path(SIDECAR_NAME, &path)),
-        };
+        let ocr = std::env::var_os(SIDECAR_ENV)
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("PATH").and_then(|path| find_in_path(SIDECAR_NAME, &path)))
+            .or_else(installed_ocr_pack);
         Self { ocr }
     }
+}
+
+/// Returns the newest installed `ocr/<version>/peekaboo-ocr` executable, if any.
+/// Purely local filesystem discovery: no manifest lookup, no network, no spawn.
+fn installed_ocr_pack() -> Option<PathBuf> {
+    let root = std::env::var_os("PEEKABOO_PACKS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+            let home = PathBuf::from(home);
+            #[cfg(target_os = "macos")]
+            let base = home.join("Library/Application Support/Peekaboo/packs");
+            #[cfg(target_os = "windows")]
+            let base = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("AppData/Local"))
+                .join("Peekaboo/packs");
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            let base = std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".local/share"))
+                .join("peekaboo/packs");
+            Some(base)
+        })?;
+    installed_ocr_pack_in(&root)
+}
+
+fn installed_ocr_pack_in(root: &Path) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(root.join("ocr"))
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join(SIDECAR_NAME))
+        .filter(|candidate| is_executable(candidate))
+        .collect();
+    candidates.sort();
+    candidates.pop()
 }
 
 fn find_in_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
@@ -55,7 +94,7 @@ fn is_executable(path: &Path) -> bool {
 pub fn run_ocr(sidecars: &Sidecars, image: &Path) -> Result<Value, String> {
     let sidecar = sidecars.ocr.as_ref().ok_or_else(|| {
         format!(
-            "OCR sidecar '{SIDECAR_NAME}' is not installed; install the optional OCR sidecar or set {SIDECAR_ENV}"
+            "OCR sidecar '{SIDECAR_NAME}' is not installed; run 'bash packs/ocr/build.sh' (macOS) or set {SIDECAR_ENV}"
         )
     })?;
     if !is_executable(sidecar) {
@@ -155,6 +194,22 @@ mod tests {
         perms.set_mode(0o755);
         std::fs::set_permissions(&path, perms).unwrap();
         path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_ocr_pack_in_discovers_newest_executable() {
+        let root = temp_dir("discover");
+        let v1 = root.join("ocr/0.1.0");
+        let v2 = root.join("ocr/0.2.0");
+        std::fs::create_dir_all(&v1).unwrap();
+        std::fs::create_dir_all(&v2).unwrap();
+        let p1 = fake_sidecar(&v1, "printf '{}'");
+        let p2 = fake_sidecar(&v2, "printf '{}'");
+        assert_eq!(installed_ocr_pack_in(&root), Some(p2.clone()));
+        std::fs::remove_file(&p2).unwrap();
+        assert_eq!(installed_ocr_pack_in(&root), Some(p1));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]

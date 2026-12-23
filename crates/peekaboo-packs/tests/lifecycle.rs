@@ -61,11 +61,12 @@ fn test_download_on_demand_and_idle_shutdown() {
     let spec = PackSpec {
         name: "echo".into(),
         version: "0.1.0".into(),
-        url: "https://example.invalid/peekaboo-pack-echo".into(),
+        url: Some("https://example.invalid/peekaboo-pack-echo".into()),
         sha256: digest,
         binary: Some("peekaboo-pack-echo".into()),
         args: vec!["--fake-sidecar".into()],
         idle_secs: Some(1),
+        timeout_secs: Some(5),
         description: Some("fake sidecar".into()),
     };
     let manifest = PackManifest {
@@ -130,6 +131,7 @@ fn test_supervisor_rejects_non_object_request() {
         path: PathBuf::from("/nonexistent"),
         args: vec![],
         idle_secs: 1,
+        timeout: Duration::from_secs(5),
     };
     let err = supervisor.call(&resolved, &json!([1, 2, 3])).unwrap_err();
     assert!(err.contains("JSON object"), "{err}");

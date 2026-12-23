@@ -17,7 +17,6 @@ use serde_json::Value;
 
 use crate::store::ResolvedPack;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const REAP_TICK: Duration = Duration::from_millis(100);
 
 struct RunningPack {
@@ -108,11 +107,11 @@ impl PackSupervisor {
             .and_then(|_| running.stdin.write_all(b"\n"))
             .and_then(|_| running.stdin.flush())
             .map_err(|err| format!("cannot write to pack '{}': {err}", pack.name))?;
-        let reply = running.rx.recv_timeout(REQUEST_TIMEOUT).map_err(|err| {
+        let reply = running.rx.recv_timeout(pack.timeout).map_err(|err| {
             format!(
                 "pack '{}' did not return a JSON line within {}s ({err})",
                 pack.name,
-                REQUEST_TIMEOUT.as_secs()
+                pack.timeout.as_secs()
             )
         })?;
         let value: Value = serde_json::from_str(reply.trim())

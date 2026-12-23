@@ -11,6 +11,8 @@ Runs offline with the Python standard library plus `cargo metadata` and
   * INF-03: `dev-loop/backlog.toml` passes `dev_loop.py lint`.
   * M4-04: the core viewer (core / app / mcp) never depends on `peekaboo-packs`,
     and no Rust source sends telemetry or performs update checks.
+  * M4-01: the local OCR sidecar is a standalone Vision executable with no
+    network API or model download in its build script.
 
 Exit 0 on success, 1 on any violation.
 """
@@ -243,6 +245,29 @@ def check_m4_04(meta: dict) -> None:
     print("ok  M4-04: viewer crates offline, no telemetry or update checks, packs sidecar-free")
 
 
+OCR_SWIFT = ROOT / "packs" / "ocr" / "peekaboo-ocr.swift"
+OCR_BUILD = ROOT / "packs" / "ocr" / "build.sh"
+OCR_FORBIDDEN = ("urlsession", "nsurlsession", "cfnetwork", "socket", "downloadtask")
+
+
+def check_m4_01() -> None:
+    """The OCR pack is a local sidecar: no network API and no model download."""
+    for path in (OCR_SWIFT, OCR_BUILD):
+        if not path.is_file() or path.stat().st_size == 0:
+            fail(f"M4-01: missing or empty OCR pack file '{path.relative_to(ROOT)}'")
+    swift = OCR_SWIFT.read_text(encoding="utf-8")
+    if "VNRecognizeTextRequest" not in swift:
+        fail("M4-01: OCR sidecar must use the local Vision framework")
+    for marker in OCR_FORBIDDEN:
+        if marker in swift.lower():
+            fail(f"M4-01: OCR sidecar contains network marker '{marker}'")
+    build = OCR_BUILD.read_text(encoding="utf-8")
+    for marker in ("curl", "wget", "invoke-webrequest", "http://", "https://"):
+        if marker in build.lower():
+            fail(f"M4-01: OCR build script must not download anything (found '{marker}')")
+    print("ok  M4-01: local Vision OCR sidecar, offline build, no network")
+
+
 def main() -> None:
     if "--self-test" in sys.argv:
         self_test()
@@ -252,6 +277,7 @@ def main() -> None:
     check_inf_02(meta, core_transitive)
     check_inf_03()
     check_m4_04(meta)
+    check_m4_01()
     print("audit OK")
 
 

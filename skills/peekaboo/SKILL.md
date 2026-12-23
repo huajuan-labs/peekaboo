@@ -62,8 +62,12 @@ peekaboo histogram a.jpg --buckets 32     # 32-bucket RGB + luma counts
 peekaboo budget --profile lean            # enforced caps: lean 96 / default 140 / roomy 256 MB
 peekaboo thumb photo.jpg --size 128 --allow-writes   # -> {"path": "photo_thumb.png"}
 peekaboo pack list                                   # offline, read-only
-peekaboo pack run ocr --request '{"op":"ocr"}'       # installed pack only
+peekaboo pack run ocr --request '{"op":"ocr","path":"photo.jpg"}'  # installed pack only
 ```
+
+On macOS, build the offline Vision OCR pack with `bash packs/ocr/build.sh`; the
+MCP `ocr` tool then auto-discovers it from the pack store (or set `PEEKABOO_OCR_BIN`).
+See `docs/PACKS.md`.
 
 - `thumb` options: `--size N` (longest edge, default 128), `--out PATH` (default
   `<stem>_thumb.png`), `--allow-writes` (required).

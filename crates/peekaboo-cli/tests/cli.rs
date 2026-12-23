@@ -794,6 +794,36 @@ fn pack_commands_are_offline_opt_in_and_structured() {
         assert_eq!(removed_json["removed"], true);
         let listed: Value = serde_json::from_slice(&run(&["pack", "list"]).stdout).unwrap();
         assert_eq!(listed["packs"][0]["installed"], false);
+
+        // Local-only pack (no URL) installs from a built binary with digest verification.
+        let mut local_spec = spec.clone();
+        local_spec["packs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("url");
+        std::fs::write(&manifest, local_spec.to_string()).unwrap();
+        let source = dir.join("built-echo");
+        std::fs::write(&source, script).unwrap();
+        let installed = run(&[
+            "pack",
+            "install",
+            "echo",
+            "--allow-writes",
+            "--from-local",
+            source.to_str().unwrap(),
+        ]);
+        assert!(installed.status.success(), "stderr: {:?}", installed.stderr);
+        let installed_json: Value = serde_json::from_slice(&installed.stdout).unwrap();
+        assert_eq!(installed_json["downloaded"], false);
+        assert_eq!(installed_json["sha256"], sha);
+        let listed: Value = serde_json::from_slice(&run(&["pack", "list"]).stdout).unwrap();
+        assert_eq!(listed["packs"][0]["downloadable"], false);
+        assert_eq!(listed["packs"][0]["installed"], true);
+        assert!(
+            run(&["pack", "run", "echo", "--request", "{}"])
+                .status
+                .success()
+        );
     }
 
     std::fs::remove_dir_all(&dir).unwrap();

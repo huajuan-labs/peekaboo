@@ -1,7 +1,9 @@
 //! Pack manifest schema and validation.
 //!
-//! A manifest declares optional sidecar packs by name, version, HTTPS download URL,
-//! SHA-256 digest and the executable inside the downloaded single-file payload.
+//! A manifest declares optional sidecar packs by name, version, SHA-256 digest and
+//! the executable inside the single-file payload. A pack may declare an HTTPS `url`
+//! for on-demand download, or omit `url` for a locally built pack installed with
+//! `PackStore::install_local`.
 //! It is data, never code: loading a manifest performs no network access and spawns
 //! no process. Only `PackStore::install` / `PackSupervisor::call` act on it.
 
@@ -12,6 +14,8 @@ use serde::{Deserialize, Serialize};
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_IDLE_SECS: u64 = 30;
 pub const MAX_IDLE_SECS: u64 = 3600;
+pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
+pub const MAX_TIMEOUT_SECS: u64 = 300;
 const MAX_URL_LEN: usize = 2048;
 
 /// One optional sidecar pack. Downloaded only when explicitly requested.
@@ -20,7 +24,9 @@ pub struct PackSpec {
     pub name: String,
     pub version: String,
     /// HTTPS URL of a single executable file. Never fetched automatically.
-    pub url: String,
+    /// Omit for a local-only pack installed via `install_local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// Lowercase hex SHA-256 of the downloaded payload.
     pub sha256: String,
     /// Filename of the executable inside the installed pack directory.
@@ -32,6 +38,9 @@ pub struct PackSpec {
     /// Seconds without a request before the sidecar is killed (1..=3600).
     #[serde(default)]
     pub idle_secs: Option<u64>,
+    /// Seconds to wait for one line-JSON reply (1..=300, default 30).
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub description: Option<String>,
 }
@@ -45,11 +54,17 @@ impl PackSpec {
         self.idle_secs.unwrap_or(DEFAULT_IDLE_SECS)
     }
 
+    pub fn timeout_secs(&self) -> u64 {
+        self.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS)
+    }
+
     /// Validates every field that becomes a filesystem path or a network target.
     pub fn validate(&self) -> Result<(), String> {
         validate_name(&self.name)?;
         validate_version(&self.version)?;
-        validate_url(&self.url)?;
+        if let Some(url) = &self.url {
+            validate_url(url)?;
+        }
         validate_sha256(&self.sha256)?;
         validate_filename(self.binary_name())?;
         if self.args.len() > 16
@@ -65,6 +80,14 @@ impl PackSpec {
         {
             return Err(format!(
                 "pack '{}': idle_secs must be between 1 and {MAX_IDLE_SECS}",
+                self.name
+            ));
+        }
+        if let Some(timeout) = self.timeout_secs
+            && !(1..=MAX_TIMEOUT_SECS).contains(&timeout)
+        {
+            return Err(format!(
+                "pack '{}': timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}",
                 self.name
             ));
         }
@@ -199,11 +222,12 @@ mod tests {
         PackSpec {
             name: "ocr".into(),
             version: "0.1.0".into(),
-            url: "https://example.invalid/peekaboo-ocr-0.1.0".into(),
+            url: Some("https://example.invalid/peekaboo-ocr-0.1.0".into()),
             sha256: "a".repeat(64),
             binary: None,
             args: vec![],
             idle_secs: None,
+            timeout_secs: None,
             description: None,
         }
     }
@@ -219,6 +243,10 @@ mod tests {
         assert_eq!(PackManifest::from_json(&json).unwrap(), manifest);
         assert_eq!(manifest.find("ocr").unwrap().binary_name(), "ocr");
         assert_eq!(manifest.find("ocr").unwrap().idle_secs(), DEFAULT_IDLE_SECS);
+        assert_eq!(
+            manifest.find("ocr").unwrap().timeout_secs(),
+            DEFAULT_TIMEOUT_SECS
+        );
     }
 
     #[test]
@@ -241,7 +269,7 @@ mod tests {
             "https://example.invalid/a b",
         ] {
             let mut spec = valid_spec();
-            spec.url = bad.into();
+            spec.url = Some(bad.into());
             assert!(spec.validate().is_err(), "url {bad:?}");
         }
         for bad in ["", "abc", &"f".repeat(63), &"g".repeat(65)] {
@@ -259,6 +287,25 @@ mod tests {
             spec.idle_secs = Some(idle);
             assert!(spec.validate().is_err(), "idle {idle}");
         }
+        for timeout in [0, MAX_TIMEOUT_SECS + 1] {
+            let mut spec = valid_spec();
+            spec.timeout_secs = Some(timeout);
+            assert!(spec.validate().is_err(), "timeout {timeout}");
+        }
+    }
+
+    #[test]
+    fn local_only_pack_may_omit_url() {
+        let mut spec = valid_spec();
+        spec.url = None;
+        let manifest = PackManifest {
+            schema_version: 1,
+            packs: vec![spec.clone()],
+        };
+        manifest.validate().unwrap();
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert!(!json.contains("\"url\""));
+        assert_eq!(PackManifest::from_json(&json).unwrap(), manifest);
     }
 
     #[test]

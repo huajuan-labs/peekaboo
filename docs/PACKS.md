@@ -6,7 +6,9 @@ pack is downloaded, unpacked or started unless a caller explicitly asks for one.
 is no telemetry, no update check and no background daemon.
 
 AI capabilities (OCR, upscaling/denoising, background removal — M4-01…M4-03) are
-**opt-in sidecar processes** managed by `crates/peekaboo-packs`.
+**opt-in sidecar processes** managed by `crates/peekaboo-packs`. The local OCR pack
+(M4-01) is implemented in `packs/ocr/`; upscaling/denoising and background removal
+remain future packs.
 
 ## Lifecycle
 
@@ -14,7 +16,8 @@ AI capabilities (OCR, upscaling/denoising, background removal — M4-01…M4-03)
 | --- | --- | --- |
 | Declared | `packs.json` present | Read-only; `peekaboo pack list` parses the manifest and reports `installed: true/false` with no network |
 | Downloaded | `peekaboo pack install <NAME> --allow-writes` or `peekaboo pack run <NAME> --allow-download` | Fetches a single HTTPS payload, verifies SHA-256, installs `<root>/<name>/<version>/<binary>` with mode `0755`; payload is discarded on any failure |
-| Running | `pack run` or a host calling `PackSupervisor::call` | Spawned on demand from the digest-verified executable; line-delimited JSON over stdin/stdout; reused while busy |
+| Installed locally | `peekaboo pack install <NAME> --allow-writes --from-local <PATH>` | For packs without a `url` (locally built binaries): verifies the source file against `sha256`, copies it into `<root>/<name>/<version>/<binary>` with mode `0755`; no network, source untouched |
+| Running | `pack run` or a host calling `PackSupervisor::call` | Spawned on demand from the digest-verified executable; line-delimited JSON over stdin/stdout; reused while busy; one reply is awaited up to `timeout_secs` (default 30, max 300) |
 | Idle exit | `idle_secs` (default 30, max 3600) without a request | In-process reaper kills the child and joins its reader thread; `Drop` of the supervisor kills all remaining children, so no sidecar outlives its host |
 | Removed | `peekaboo pack remove <NAME> --allow-writes` | Deletes `<root>/<name>` |
 
@@ -37,6 +40,7 @@ manifest means zero declared packs.
       "binary": "peekaboo-ocr",
       "args": ["--line-json"],
       "idle_secs": 30,
+      "timeout_secs": 120,
       "description": "Optional local OCR sidecar"
     }
   ]
@@ -46,10 +50,11 @@ manifest means zero declared packs.
 Validation rules enforced by `peekaboo_packs::PackManifest`:
 
 - `name`: `^[a-z0-9][a-z0-9-]{0,63}$`, no `--` or trailing `-`; `version`: 1–32 safe filename characters.
-- `url`: HTTPS only, no whitespace/control characters, no userinfo (`@`) or `..`.
-- `sha256`: 64 hex characters; verified against the downloaded bytes before installation.
+- `url`: optional; when present, HTTPS only, no whitespace/control characters, no userinfo
+  (`@`) or `..`. Omit it for a local-only pack installed via `--from-local`.
+- `sha256`: 64 hex characters; verified against the downloaded or local bytes before installation.
 - `binary`: simple relative filename (no path separators); `args`: at most 16 control-free strings.
-- `idle_secs`: `1..=3600` (default 30). No duplicate names.
+- `idle_secs`: `1..=3600` (default 30); `timeout_secs`: `1..=300` (default 30). No duplicate names.
 
 Storage root: `PEEKABOO_PACKS_DIR`, otherwise macOS
 `~/Library/Application Support/Peekaboo/packs`, Windows `%LOCALAPPDATA%\Peekaboo\packs`,
@@ -58,9 +63,10 @@ Linux `$XDG_DATA_HOME/peekaboo/packs` (or `~/.local/share/peekaboo/packs`).
 ## Sidecar protocol
 
 A sidecar reads one JSON object per line on stdin and writes one JSON object per line
-on stdout (stderr is discarded). Requests time out after 30 s; invalid JSON or a
-non-object reply fails the call with a structured error. The host is responsible for
-idle shutdown and process cleanup — packs never daemonize themselves.
+on stdout (stderr is discarded). Requests time out after `timeout_secs` (30 s by
+default); invalid JSON or a non-object reply fails the call with a structured error.
+The host is responsible for idle shutdown and process cleanup — packs never
+daemonize themselves.
 
 ## Downloader
 
@@ -69,6 +75,42 @@ idle shutdown and process cleanup — packs never daemonize themselves.
 is added to the workspace, keeping the core binary small and licence-clean. Downloads
 are opt-in: `--allow-writes` on `install`, or `--allow-download` on `run`; hosts that
 forbid downloads can pass `OfflineFetcher` instead.
+
+## Local OCR pack (M4-01)
+
+`packs/ocr/` contains a standalone Swift sidecar (`peekaboo-ocr.swift`) backed by
+Apple's **Vision** framework on macOS 13+. It is a separate process, never linked
+into `peekaboo-core`, `peekaboo-gui` or `peekaboo-mcp`, requires no ONNX weights or
+model download, and works fully offline once built. It recognises Simplified Chinese
+and English by default (override with `PEEKABOO_OCR_LANGUAGES`); results include
+`text`, per-line `blocks` (`text`, `confidence`, `bbox` in source pixels with a
+top-left origin), `languages` and `schema_version: 1`.
+
+Build and install it as a local pack (no `url` in the manifest, so no network path
+is involved):
+
+```bash
+cargo build --release -p peekaboo-cli
+bash packs/ocr/build.sh
+```
+
+`build.sh` compiles the sidecar with `swiftc`, computes its SHA-256, merges the
+`ocr` entry into `<packs>/packs.json` (`idle_secs: 15`, `timeout_secs: 120` for
+Vision's first language-model load) and installs it through
+`peekaboo pack install ocr --allow-writes --from-local <built>`. Override
+`PEEKABOO_PACKS_DIR`, `PEEKABOO_PACKS_MANIFEST`, `PEEKABOO_BIN` or
+`PEEKABOO_OCR_BUILD_DIR` as needed.
+
+The same binary speaks both protocols:
+
+| Caller | Invocation | Request / response |
+| --- | --- | --- |
+| `peekaboo pack run ocr` | line-JSON on stdin/stdout | `{"op":"ocr","path":"..."}` or `{"op":"ping"}` → one JSON object per line; errors are returned as `{"schema_version":1,"error":"..."}` so the supervisor keeps the process alive |
+| MCP `ocr` tool | `peekaboo-ocr <PATH>` | one JSON object on stdout, wrapped as `{"path":…,"result":…}`; discovery checks `PEEKABOO_OCR_BIN`, `PATH`, then the newest installed `ocr/<version>/peekaboo-ocr` in the pack store (offline, no manifest lookup, no download) |
+
+Verified on macOS 27 with a 1200×400 PNG containing English and Simplified Chinese:
+both `peekaboo pack run ocr` and the MCP `ocr` tool return
+`"Hello Peekaboo\n你好 世界 2026"` with two blocks; subsequent calls take ~80 ms.
 
 ## Verification
 
