@@ -6,6 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
+- Generated theme module (M1-10): `design/gen_theme.py` generates `crates/peekaboo-app/src/theme.rs` from `design/tokens.json` (113 constants covering colour, typography, spacing, radius, borders, sizes and derived shell-layout offsets); `--check` runs in CI to fail on drift, inline widget colours/fonts, or `core` referencing `theme`. `docs/DESIGN-TOKENS.md` updated.
 - Windows code signing decision and SmartScreen workaround (DIST-04): unsigned releases stay the default until non-technical users are the audience; SHA-256 verification, "More info → Run anyway", `Unblock-File`, and an optional `signtool` path documented in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#windows-unsigned-first-and-smartscreen-workaround-dist-04).
 - Optional macOS Developer ID + notarization path (DIST-03): `packaging/macos/notarize.sh` and exact `notarytool` / `stapler` / `spctl` steps in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#macos-developer-id--notarization-dist-03); the CI ad-hoc signature remains the default.
 - CLI peak-RSS ceiling gate (BENCH-01): `benches/ceilings.json` + `benches/check_ceilings.py` run `mem.sh` / `mem.ps1` on `info` and `budget` and fail when a median peak RSS exceeds its per-platform ceiling; wired into the `memory-ceiling` CI job, with the ceilings documented in [docs/BENCHMARKS.md](docs/BENCHMARKS.md#ci-enforcement).

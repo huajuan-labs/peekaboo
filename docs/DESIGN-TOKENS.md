@@ -6,7 +6,7 @@
 
 ## How to use
 
-1. **One source of truth.** When the workspace exists, tokens live in `crates/peekaboo-app/src/theme.rs` (generated from or kept in sync with `design/tokens.json`). Widget code never writes a hex value, a px size or a font name inline.
+1. **One source of truth.** `design/tokens.json` is machine-readable; `crates/peekaboo-app/src/theme.rs` is generated from it by `python3 design/gen_theme.py` (the few derived shell-layout offsets live in `shellLayout` in the same JSON). Widget code never writes a hex value, a px size or a font name inline. `python3 design/gen_theme.py --check` runs in CI and fails on drift, inline widget colours/fonts, or `core` referencing `theme`.
 2. **Flat by construction.** The design uses **no shadows and no gradients**. Depth is a ladder of surface fills; borders are hairlines, never decoration.
 3. **Draft vs proposed.** Values marked *(proposed)* are **not in the Ardot draft**. They are gaps the implementation needs to fill (hover, focus, disabled, motion); confirm them before shipping.
 4. **Tokens are UI-shell only.** `core` (decoding, tile cache, framebuffer) must not import this module.
@@ -212,7 +212,8 @@ The draft names **Noto Sans SC** and **Geist Mono**. Neither is installed everyw
 - No zoom-to-fit, selection rectangle or crop mode overlays.
 - Memory profiles `96 / 140 / 256 MB` and the `≤ 40 MB` idle target shown in the UI are product values from [ARCHITECTURE.md](ARCHITECTURE.md); they are data, not design tokens.
 
-## Suggested enforcement (M1)
+## Enforcement (M1-10)
 
-- A unit test in `peekaboo-app` asserting the contrast table above for `text-primary`, `text-secondary`, `accent` pairs (and the tertiary exception, if kept).
-- A grep-style CI check that widget files under `crates/peekaboo-app/src/ui/` contain no `#` hex literals and no raw font names.
+- `design/gen_theme.py` generates `crates/peekaboo-app/src/theme.rs` from `design/tokens.json` (all colour, typography, spacing, radius, border, size and derived shell-layout constants; `proposed` values are excluded until confirmed). Design-reference font families are mapped to OS faces per [Fonts and binary size](#fonts-and-binary-size).
+- `python3 design/gen_theme.py --check` runs in CI (`.github/workflows/ci.yml`) and fails if `theme.rs` drifts from `tokens.json`, if any widget outside `theme.rs` contains a hex colour or font name inline, or if `crates/peekaboo-core/src` mentions `theme`.
+- Still open for later: a unit test in `peekaboo-app` asserting the contrast table above for `text-primary`, `text-secondary`, `accent` pairs (and the tertiary exception, if kept).

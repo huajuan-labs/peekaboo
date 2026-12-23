@@ -22,6 +22,8 @@ jobs:
         run: python3 packaging/validate.py
       - name: Audit hard rules (core deps, licences, backlog)
         run: python3 dev-loop/audit.py
+      - name: Assert theme.rs is in sync with design tokens
+        run: python3 design/gen_theme.py --check
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
