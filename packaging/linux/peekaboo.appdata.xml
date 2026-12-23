@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.peekaboo.viewer</id>
+  <name>Peekaboo</name>
+  <summary>Streaming large-image viewer</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Peekaboo (秒看) opens very large images with a small resident set: prepared tiles are
+      streamed through a bounded cache instead of decoding the full frame.
+    </p>
+  </description>
+  <launchable type="desktop-id">peekaboo.desktop</launchable>
+  <provides>
+    <binary>peekaboo-gui</binary>
+  </provides>
+  <url type="homepage">https://github.com/wuding129/peekaboo</url>
+  <content_rating type="oars-1.1"/>
+</component>

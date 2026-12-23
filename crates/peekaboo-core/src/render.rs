@@ -54,7 +54,7 @@ impl Framebuffer {
 
     /// Fills the framebuffer with an opaque colour.
     pub fn clear(&mut self, rgb: [u8; 3]) {
-        for px in self.rgba.chunks_exact_mut(4) {
+        for px in self.rgba.as_chunks_mut::<4>().0 {
             px[0] = rgb[0];
             px[1] = rgb[1];
             px[2] = rgb[2];
