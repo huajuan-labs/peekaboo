@@ -173,6 +173,16 @@ enum Command {
     },
     /// Read EXIF metadata from a JPEG header (no pixel decoding) as JSON.
     Exif { path: PathBuf },
+    /// Compute a quota-bounded RGB + luma histogram from tiles as JSON.
+    Histogram {
+        path: PathBuf,
+        /// Aggregate the 256 bins into N equal-width buckets (1..=256)
+        #[arg(long)]
+        buckets: Option<usize>,
+        /// Subsample every N-th pixel per axis inside each tile (default 1)
+        #[arg(long, default_value_t = 1)]
+        stride: usize,
+    },
     /// Print the memory budget policy as JSON.
     Budget {
         /// Memory profile: lean (96 MB), default (140 MB) or roomy (256 MB)
@@ -260,6 +270,39 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Exif { path } => {
             let exif = peekaboo_core::read_exif(&path)?.unwrap_or_default();
             emit(&exif, !compact);
+        }
+        Command::Histogram {
+            path,
+            buckets,
+            stride,
+        } => {
+            if stride == 0 {
+                return Err(CliError::boxed(
+                    "invalid_argument",
+                    "--stride must be at least 1",
+                ));
+            }
+            if let Some(b) = buckets
+                && (b == 0 || b > peekaboo_core::HISTOGRAM_BINS)
+            {
+                return Err(CliError::boxed(
+                    "invalid_argument",
+                    "--buckets must be between 1 and 256",
+                ));
+            }
+            let mut hist = peekaboo_core::histogram_file_with_stride(&path, stride)?;
+            if let Some(b) = buckets {
+                let (red, green, blue, luma) = hist.buckets(b);
+                hist = peekaboo_core::Histogram {
+                    bins: b,
+                    red,
+                    green,
+                    blue,
+                    luma,
+                    ..hist
+                };
+            }
+            emit(&hist, !compact);
         }
         Command::Budget { profile } => {
             let profile = peekaboo_core::Profile::parse(&profile).ok_or_else(|| {

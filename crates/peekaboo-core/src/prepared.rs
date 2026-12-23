@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::cache::{RawTileDecoder, TileGrid};
+use crate::histogram::{Histogram, histogram_tiles};
 use crate::render::Framebuffer;
 use crate::stream::{StreamRenderer, StreamStats};
 use crate::viewport::Viewport;
@@ -37,7 +38,9 @@ struct Overview {
 
 /// A prepared image opened for streaming display.
 pub struct PreparedImage {
+    dir: PathBuf,
     grid: TileGrid,
+    quota_bytes: usize,
     overview: Option<Overview>,
     renderer: StreamRenderer<RawTileDecoder>,
     source_file: Option<PathBuf>,
@@ -77,7 +80,9 @@ impl PreparedImage {
         let source_file =
             (!manifest.source_file.is_empty()).then(|| PathBuf::from(manifest.source_file));
         Ok(Self {
+            dir: dir.to_path_buf(),
             grid,
+            quota_bytes,
             overview,
             renderer: StreamRenderer::new(grid, RawTileDecoder::new(dir), quota_bytes),
             source_file,
@@ -86,6 +91,16 @@ impl PreparedImage {
 
     pub fn grid(&self) -> TileGrid {
         self.grid
+    }
+
+    /// Directory holding the prepared raw RGBA tiles.
+    pub fn tiles_dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Tile-cache quota handed to the streaming renderer and the histogram pass.
+    pub fn quota_bytes(&self) -> usize {
+        self.quota_bytes
     }
 
     /// Path of the original image recorded in the manifest, when there was one.
@@ -132,6 +147,12 @@ impl PreparedImage {
     /// Statistics of the last [`PreparedImage::render`] call.
     pub fn stats(&self) -> StreamStats {
         self.renderer.stats()
+    }
+
+    /// Computes an RGB + luma histogram from the prepared tiles (mmap, one tile at a
+    /// time) within this image's tile-cache quota. `stride` subsamples pixels per axis.
+    pub fn histogram(&self, stride: usize) -> Result<Histogram, Box<dyn Error>> {
+        histogram_tiles(&self.dir, self.grid, self.quota_bytes, stride)
     }
 }
 
@@ -284,6 +305,28 @@ mod tests {
         };
         assert!(err.contains("overview is 4x4"), "{err}");
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prepared_image_histogram_reads_tiles_within_the_quota() {
+        let dir = prepared_fixture("histogram");
+        let image = PreparedImage::open(&dir, 4 * 1024 * 1024).unwrap();
+        let hist = image.histogram(1).unwrap();
+        assert_eq!(hist.sampled_pixels, 1024 * 1024);
+        // Four solid-colour quadrants of 512x512 = 262144 pixels each.
+        for (r, g, b) in [(10, 20, 30), (40, 50, 60), (70, 80, 90), (100, 110, 120)] {
+            assert_eq!(hist.red[r], 512 * 512);
+            assert_eq!(hist.green[g], 512 * 512);
+            assert_eq!(hist.blue[b], 512 * 512);
+        }
+        assert!(hist.peak_bytes <= 4 * 1024 * 1024);
+
+        // Even with a larger quota, only one tile is resident at a time.
+        let sub = image.histogram(4).unwrap();
+        assert_eq!(sub.sampled_pixels, 256 * 256);
+        assert_eq!(sub.red[10], 128 * 128);
+        assert!(sub.peak_bytes <= 512 * 512 * 4);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -2,7 +2,7 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0/M1/M2/M3. Eleven subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
+Status: M0/M1/M2/M3. Twelve subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
 
 ## Conventions
 
@@ -172,6 +172,19 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
 
 Reads EXIF metadata from a JPEG's APP1 header without decoding any pixel data, using a bounded pure-stdlib TIFF/EXIF parser in `peekaboo-core::exif` (no new dependency; IFD0, ExifIFD and GPSIFD, capped at 256 KiB and 256 entries per directory). Result: `{"entries": [{"tag": 271, "name": "Make", "value": "…"}, …], "schema_version": 1}`, sorted by tag; `entries` is empty for non-JPEG files, JPEGs without EXIF, or malformed EXIF. Exposure time, aperture and focal length are formatted as `1/250 s`, `f/2.8`, `50 mm`. Exit codes: `0` success (including no EXIF), `1` `io_error` if the file cannot be read, `2` usage error.
 
+### `peekaboo histogram <PATH> [--buckets N] [--stride N]`
+
+Computes a 256-bin RGB + luma histogram through `peekaboo-core::histogram`, feeding a
+`RegionDecoder` into a `TileCache` capped at one 512×512 RGBA tile (1 MiB) and releasing
+each tile after accumulation. Header and decode honour `DecodeLimits`. Result:
+`{"bins": 256, "sampled_pixels": 64000000, "red": [u64; 256], "green": [...], "blue": [...], "luma": [...], "peak_bytes": 1048576, "schema_version": 1}`.
+- `--buckets N` (`1..=256`) sums the 256 bins into `N` equal-width buckets, conserving
+  `sampled_pixels` in every channel; the response then carries `"bins": N`.
+- `--stride N` (default `1`, minimum `1`) subsamples every `N`-th pixel per axis inside
+  each tile (stride `2` samples 1/4 of the pixels).
+Exit codes: `0` success, `1` `invalid_argument` for out-of-range options or `io_error` /
+`limit_error` / `decode_error` for the input, `2` usage error.
+
 ### `peekaboo view <PATH> [--profile lean|default|roomy]`
 
 Launches `peekaboo-gui` with `<PATH>` (an image file or folder) and waits for it to exit — **foreground only, no daemon or background process**. `<PATH>` must exist; the GUI binary is looked up next to `peekaboo` (`peekaboo-gui`, or `peekaboo-gui.exe` on Windows), or at the path in `PEEKABOO_GUI` (useful for custom installs and tests). `--profile` is validated by the CLI and forwarded to the GUI. The CLI captures the child's output so stdout stays JSON and stderr stays structured error JSON.
@@ -188,6 +201,7 @@ peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--profile lean|default|roo
 
 - `PATH` is an optional image file or folder from the OS file association; a file opens its parent folder's thumbnail strip and selects that file, a folder opens directly as the strip folder.
 - **EXIF**: for a prepared image whose manifest records `source_file`, the sidebar shows up to 12 EXIF entries read through `peekaboo_core::read_exif` (same metadata as `peekaboo exif`).
+- **Histogram**: the sidebar shows four 32-bucket RGB/luma rows plus the sampled-pixel count and peak tile-cache residency. It is computed on the background executor from the prepared raw tiles (`histogram_tiles`, mmap one tile at a time within the profile's `tile_cache_mb` quota), so the original image is never decoded and the first frame is not delayed.
 - `--cache-dir DIR` opens a prepared tile directory (`manifest.json` + raw tiles + overview).
 - `--folder DIR` lists the `.jpg` / `.jpeg` / `.png` images in `DIR` (sorted) in the thumbnail strip. Opening a prepared image whose manifest records `source_file` automatically shows that image's folder and selects it. Click a thumbnail or press `[` / `]` (PageUp/PageDown) to select; drag, wheel/pinch or arrow keys pan/zoom the canvas. The strip is virtualised and decodes only the visible window (plus two-item overscan) on a background executor.
 - **Thumbnails** decode at 72 logical px (144 physical px on Retina) through `thumbnail_rgba` (scaled JPEG IDCT, full decode for PNG) and live in a byte-capped LRU of `thumbnail_cache_mb` (`lean` 8 / `default` 12 / `roomy` 24 MiB); GPU textures are dropped when cache entries are evicted. Corrupt or oversized files stay as placeholders and are not retried.

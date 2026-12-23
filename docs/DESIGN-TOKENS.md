@@ -173,6 +173,7 @@ The draft only draws resting states plus one active/selected state per surface. 
 | `motion-fast` | 120ms, `cubic-bezier(0.2, 0, 0, 1)` | Hover / press feedback |
 | `motion-base` | 180ms, `cubic-bezier(0.2, 0, 0, 1)` | Sidebar switch, settings dialog |
 | `motion-reduced` | 0ms | Honour the OS "reduce motion" setting; idle windows must repaint zero frames anyway |
+| `hist-red` / `hist-green` / `hist-blue` / `hist-luma` | `#EF4444` / `#22C55E` / `#3B82F6` / `#A1A1AA` | M3-03 histogram channel bars in the info sidebar (28px max height, 1px gap) |
 
 Do not animate the image viewport itself; zoom and pan must track input on the same frame.
 

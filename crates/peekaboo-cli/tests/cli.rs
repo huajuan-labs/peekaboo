@@ -571,3 +571,102 @@ fn exif_emits_metadata_json_and_handles_missing_or_absent_exif() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn histogram_emits_channels_buckets_stride_and_structured_errors() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-hist-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("two.png");
+    let mut img = image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 200, 30, 255]));
+    img.put_pixel(0, 0, image::Rgba([250, 0, 100, 255]));
+    img.save(&png).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    let out = Command::new(bin)
+        .args(["histogram", png.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["bins"], 256);
+    assert_eq!(v["sampled_pixels"], 64);
+    assert_eq!(v["red"].as_array().unwrap().len(), 256);
+    assert_eq!(v["red"][10], 63);
+    assert_eq!(v["red"][250], 1);
+    assert_eq!(v["green"][200], 63);
+    assert_eq!(v["blue"][100], 1);
+    assert_eq!(
+        v["luma"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_u64())
+            .sum::<u64>(),
+        64
+    );
+    assert!(v["peak_bytes"].as_u64().unwrap() <= 512 * 512 * 4);
+
+    let buckets = Command::new(bin)
+        .args(["histogram", png.to_str().unwrap(), "--buckets", "4"])
+        .output()
+        .unwrap();
+    assert!(buckets.status.success(), "stderr: {:?}", buckets.stderr);
+    let b: Value = serde_json::from_slice(&buckets.stdout).unwrap();
+    assert_eq!(b["bins"], 4);
+    assert_eq!(b["red"].as_array().unwrap().len(), 4);
+    // Red 10 falls in bucket 0, red 250 in bucket 3; sums conserve sampled_pixels.
+    assert_eq!(b["red"][0], 63);
+    assert_eq!(b["red"][3], 1);
+    assert_eq!(
+        b["green"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_u64())
+            .sum::<u64>(),
+        64
+    );
+    assert_eq!(
+        b["luma"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_u64())
+            .sum::<u64>(),
+        64
+    );
+
+    let sub = Command::new(bin)
+        .args(["histogram", png.to_str().unwrap(), "--stride", "2"])
+        .output()
+        .unwrap();
+    assert!(sub.status.success(), "stderr: {:?}", sub.stderr);
+    let s: Value = serde_json::from_slice(&sub.stdout).unwrap();
+    assert_eq!(s["sampled_pixels"], 16);
+
+    assert_error_json(
+        &Command::new(bin)
+            .args(["histogram", png.to_str().unwrap(), "--stride", "0"])
+            .output()
+            .unwrap(),
+        "invalid_argument",
+    );
+    assert_error_json(
+        &Command::new(bin)
+            .args(["histogram", png.to_str().unwrap(), "--buckets", "257"])
+            .output()
+            .unwrap(),
+        "invalid_argument",
+    );
+    assert_error_json(
+        &Command::new(bin)
+            .args(["histogram", dir.join("missing.png").to_str().unwrap()])
+            .output()
+            .unwrap(),
+        "io_error",
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -11,8 +11,8 @@ use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
 /// Logical-pixel step for one arrow-key pan.
 pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
-    Budget, ExifData, Framebuffer, ImageInfo, PreparedImage, Profile, ThumbnailCacheStats,
-    ThumbnailStrip, Viewport, inspect, read_exif,
+    Budget, ExifData, Framebuffer, Histogram, ImageInfo, PreparedImage, Profile,
+    ThumbnailCacheStats, ThumbnailStrip, TileGrid, Viewport, inspect, read_exif,
 };
 
 use crate::theme;
@@ -147,6 +147,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
 pub struct ShellState {
     pub info: Option<ImageInfo>,
     pub exif: Option<ExifData>,
+    pub histogram: Option<Histogram>,
     pub viewport: Viewport,
     pub framebuffer: Framebuffer,
     pub budget: Budget,
@@ -167,6 +168,7 @@ impl ShellState {
         Self {
             info: None,
             exif: None,
+            histogram: None,
             viewport: Viewport::new(1, 1),
             framebuffer: Framebuffer::new(0, 0),
             budget: Budget::for_profile(profile),
@@ -209,6 +211,7 @@ impl ShellState {
             .as_deref()
             .and_then(|path| read_exif(path).ok().flatten())
             .filter(|data| !data.entries.is_empty());
+        self.histogram = None;
         self.viewport = Viewport::new(grid.image_w, grid.image_h);
         self.image = Some(prepared);
         self.zoom_initialized = false;
@@ -242,6 +245,23 @@ impl ShellState {
     /// EXIF metadata read from the opened image's header via core (if any).
     pub fn exif(&self) -> Option<&ExifData> {
         self.exif.as_ref()
+    }
+
+    /// Inputs for a background histogram pass over the opened prepared tiles:
+    /// `(tiles_dir, tile_grid, tile_cache_quota_bytes)`.
+    pub fn histogram_source(&self) -> Option<(PathBuf, TileGrid, usize)> {
+        self.image.as_ref().map(|image| {
+            (
+                image.tiles_dir().to_path_buf(),
+                image.grid(),
+                image.quota_bytes(),
+            )
+        })
+    }
+
+    /// Installs a histogram computed from the opened image's tiles.
+    pub fn set_histogram(&mut self, hist: Histogram) {
+        self.histogram = Some(hist);
     }
 
     /// Remembers the image path launched from the OS so the thumbnail strip selects it.
@@ -472,7 +492,7 @@ impl ShellState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use peekaboo_core::Rotation;
+    use peekaboo_core::{Rotation, TileGrid, histogram_tiles};
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -865,6 +885,34 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn opening_prepared_image_exposes_a_quota_bounded_histogram_source() {
+        let dir = prepared_fixture("histogram");
+        let mut state = ShellState::new(Profile::Lean);
+        assert!(state.histogram_source().is_none());
+        state.open_prepared(&dir).unwrap();
+        let (tiles, grid, quota) = state.histogram_source().unwrap();
+        assert_eq!(tiles, dir);
+        assert_eq!(grid, TileGrid::new(1024, 1024, 512));
+        assert_eq!(quota, 32 * 1024 * 1024);
+
+        let hist = histogram_tiles(&tiles, grid, quota, 1).unwrap();
+        assert_eq!(hist.sampled_pixels, 1024 * 1024);
+        assert_eq!(hist.red[10], 512 * 512);
+        assert_eq!(hist.red[100], 512 * 512);
+        assert!(hist.peak_bytes <= 512 * 512 * 4);
+        state.set_histogram(hist);
+        assert_eq!(
+            state.histogram.as_ref().unwrap().sampled_pixels,
+            1024 * 1024
+        );
+
+        // Reopening clears the previous image's histogram until the new pass finishes.
+        state.open_prepared(&dir).unwrap();
+        assert!(state.histogram.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Acceptance: the shell contains no decoding, caching or viewport math.

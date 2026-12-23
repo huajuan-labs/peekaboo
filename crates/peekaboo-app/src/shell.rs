@@ -16,7 +16,9 @@ use gpui::{
     Window, WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
-use peekaboo_core::{DecodeLimits, PixelRect, Profile, ThumbnailStrip, thumbnail_rgba};
+use peekaboo_core::{
+    DecodeLimits, Histogram, PixelRect, Profile, ThumbnailStrip, histogram_tiles, thumbnail_rgba,
+};
 
 use crate::state::{Command, SHORTCUTS, ShellState, zoom_factor_from_scroll};
 use crate::theme;
@@ -94,6 +96,10 @@ struct ShellView {
     strip_requested: Option<PathBuf>,
     /// Bumped for every new folder scan so stale async results are ignored.
     strip_epoch: u64,
+    /// Prepared tile directory whose histogram is in flight (or already computed).
+    histogram_requested: Option<PathBuf>,
+    /// Bumped for every opened image so stale histogram results are ignored.
+    histogram_epoch: u64,
     /// Scroll the selected thumbnail into view on the next frame.
     reveal_selection: bool,
     /// Window coordinates of the last mouse-down while dragging the canvas.
@@ -113,6 +119,8 @@ impl ShellView {
             failed_thumbs: HashSet::new(),
             strip_requested: None,
             strip_epoch: 0,
+            histogram_requested: None,
+            histogram_epoch: 0,
             reveal_selection: false,
             drag_last: None,
             focus_handle: cx.focus_handle(),
@@ -352,6 +360,43 @@ impl ShellView {
             });
             task.detach();
         }
+    }
+
+    /// Computes the histogram from prepared tiles on the background executor so a large
+    /// image never delays its first frame. Stale results are discarded via `histogram_epoch`.
+    fn update_histogram(&mut self, cx: &mut Context<Self>) {
+        let Some((dir, grid, quota)) = self.state.histogram_source() else {
+            if self.histogram_requested.is_some() {
+                self.histogram_requested = None;
+                self.histogram_epoch = self.histogram_epoch.wrapping_add(1);
+            }
+            return;
+        };
+        if self.histogram_requested.as_deref() == Some(dir.as_path()) {
+            return;
+        }
+        self.histogram_requested = Some(dir.clone());
+        self.histogram_epoch = self.histogram_epoch.wrapping_add(1);
+        let epoch = self.histogram_epoch;
+        let task = cx.spawn(async move |this, cx| {
+            let computed = cx
+                .background_executor()
+                .spawn(
+                    async move { histogram_tiles(&dir, grid, quota, 1).map_err(|e| e.to_string()) },
+                )
+                .await;
+            this.update(cx, |view, cx| {
+                if view.histogram_epoch != epoch {
+                    return;
+                }
+                if let Ok(hist) = computed {
+                    view.state.set_histogram(hist);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        task.detach();
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -713,6 +758,9 @@ impl ShellView {
                 .into_any_element(),
             );
         }
+        if let Some(hist) = &self.state.histogram {
+            sections.push(section("直方图", histogram_body(hist)).into_any_element());
+        }
         sections.push(section("内存预算", budget_body).into_any_element());
         sections.push(
             section(
@@ -917,6 +965,7 @@ impl Render for ShellView {
             self.upload(dirty, window);
         }
         self.update_thumbnails(window, cx, win_w);
+        self.update_histogram(cx);
 
         div()
             .flex()
@@ -958,6 +1007,70 @@ fn section(title: &'static str, body: impl IntoElement) -> impl IntoElement {
                 .child(title),
         )
         .child(body)
+}
+
+/// Four 32-bucket channel rows (R/G/B/Y) scaled to the largest bucket, plus the
+/// sampled-pixel count and peak tile-cache residency from the core histogram.
+fn histogram_body(hist: &Histogram) -> impl IntoElement {
+    const BUCKETS: usize = 32;
+    let (red, green, blue, luma) = hist.buckets(BUCKETS);
+    let peak = [&red, &green, &blue, &luma]
+        .into_iter()
+        .flatten()
+        .copied()
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let rows = [
+        ("R", &red, theme::HIST_RED),
+        ("G", &green, theme::HIST_GREEN),
+        ("B", &blue, theme::HIST_BLUE),
+        ("Y", &luma, theme::HIST_LUMA),
+    ];
+    let chart = div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_1))
+        .children(rows.into_iter().map(|(label, values, color)| {
+            let bars = values.iter().map(|&count| {
+                let height = theme::HISTOGRAM_BAR_HEIGHT * count as f32 / peak as f32;
+                div()
+                    .flex_1()
+                    .h(px(height.max(theme::HISTOGRAM_BAR_GAP)))
+                    .bg(rgb(color))
+            });
+            div()
+                .flex()
+                .flex_row()
+                .items_end()
+                .gap(px(theme::HISTOGRAM_BAR_GAP))
+                .h(px(theme::HISTOGRAM_BAR_HEIGHT))
+                .child(
+                    div()
+                        .w(px(theme::TYPE_MICRO_LINE_HEIGHT))
+                        .text_size(px(theme::TYPE_MICRO))
+                        .font_family(theme::FONT_MONO)
+                        .text_color(rgb(theme::TEXT_TERTIARY))
+                        .child(label),
+                )
+                .children(bars)
+        }));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_2))
+        .child(chart)
+        .child(
+            div()
+                .text_size(px(theme::TYPE_CAPTION))
+                .font_family(theme::FONT_MONO)
+                .text_color(rgb(theme::TEXT_TERTIARY))
+                .child(format!(
+                    "{} 像素 · 峰值 {:.1} MB",
+                    hist.sampled_pixels,
+                    hist.peak_bytes as f64 / (1024.0 * 1024.0)
+                )),
+        )
 }
 
 fn info_row(label: impl Into<String>, value: String) -> impl IntoElement {

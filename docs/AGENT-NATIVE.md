@@ -15,9 +15,9 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 | Surface | Status |
 | --- | --- |
-| CLI (`peekaboo`) | M0/M1/M2/M3 — `info`, `list`, `compare`, `pick-color`, `exif`, `watch`, `batch`, `thumb`, `budget`, `view`; see [CLI.md](CLI.md) |
+| CLI (`peekaboo`) | M0/M1/M2/M3 — `info`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `watch`, `batch`, `thumb`, `budget`, `view`; see [CLI.md](CLI.md) |
 | MCP server (`peekaboo-mcp`, stdio) | M2 — 3 read-only + 3 opt-in write tools; see below |
-| GUI (`peekaboo-gui`) | M1 — macOS shell with shortcuts, gestures, thumbnail strip and EXIF sidebar |
+| GUI (`peekaboo-gui`) | M1/M3 — macOS shell with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar |
 
 ## MCP tools (M2)
 

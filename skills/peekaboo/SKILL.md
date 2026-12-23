@@ -17,6 +17,9 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
 - **Directory inventory** — `peekaboo list <DIR>` / MCP `list_images`, header-only metadata.
 - **Compare / sample a pixel** — `peekaboo compare <A> <B>` and `peekaboo pick-color <PATH> --at X,Y`
   (or MCP `compare_images` / `pick_color`).
+- **RGB / luma distribution** — `peekaboo histogram <PATH> [--buckets 32] [--stride N]` returns
+  256-bin (or aggregated) channel counts computed through a one-tile bounded cache; use
+  `--buckets` for compact JSON and `--stride` to subsample large images.
 - **Watch a folder** — `peekaboo watch <DIR>` emits a `ready` event then one JSON `image` event per
   new file (header-only, foreground, no daemon); use `--max-events` / `--timeout` to bound it.
 - **Batch edits** — `peekaboo batch <PLAN.json>` runs `convert` / `rename` / `resize`; dry-run by
@@ -51,6 +54,7 @@ peekaboo info photo.jpg --pretty          # header-only JSON
 peekaboo list photos/                     # {"images": [ImageInfo, ...]}
 peekaboo compare a.jpg b.jpg              # metadata + PixelDiff
 peekaboo pick-color a.jpg --at 5,7        # RGBA + #rrggbb
+peekaboo histogram a.jpg --buckets 32     # 32-bucket RGB + luma counts
 peekaboo budget --profile lean            # enforced caps: lean 96 / default 140 / roomy 256 MB
 peekaboo thumb photo.jpg --size 128 --allow-writes   # -> {"path": "photo_thumb.png"}
 ```

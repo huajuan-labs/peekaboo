@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod cache;
 pub mod decode;
 pub mod exif;
+pub mod histogram;
 pub mod ops;
 pub mod prepared;
 pub mod quota;
@@ -20,6 +21,10 @@ pub use cache::{
 };
 pub use decode::{DecodeError, DecodeLimits, decode_limited, inspect_limited};
 pub use exif::{ExifData, ExifEntry, read_exif};
+pub use histogram::{
+    HISTOGRAM_BINS, Histogram, histogram_file, histogram_file_with_stride, histogram_from_tiles,
+    histogram_tiles,
+};
 pub use ops::{convert_image, rename_image};
 pub use prepared::PreparedImage;
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};

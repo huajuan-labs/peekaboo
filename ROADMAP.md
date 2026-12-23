@@ -57,7 +57,8 @@
 ## M3 — Prosumer workflow
 
 - [x] Batch convert / rename / resize (`peekaboo batch`, JSON plan + dry-run); watermark not implemented
-- [x] EXIF viewer (M3-02): bounded pure-stdlib JPEG EXIF reader in `core`, `peekaboo exif` JSON and GUI sidebar rows; [ ] histogram (M3-03)
+- [x] EXIF viewer (M3-02): bounded pure-stdlib JPEG EXIF reader in `core`, `peekaboo exif` JSON and GUI sidebar rows
+- [x] Histogram (M3-03): tile-bounded RGB + luma histogram in `core`, `peekaboo histogram` JSON and GUI sidebar chart computed from prepared tiles
 - [ ] Color management (ICC, HDR tone mapping)
 - [ ] RAW / HEIC / AVIF / JPEG XL codecs as optional plugins or platform decoders
 

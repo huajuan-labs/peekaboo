@@ -1,0 +1,279 @@
+//! Quota-bounded RGB + luma histogram computed from tiles.
+//!
+//! Tiles are visited one at a time through [`TileCache::with_tile`] and released
+//! after accumulation, so the cache never holds more than one tile and stays within
+//! the tile-cache quota. For prepared tile directories ([`histogram_tiles`]) tiles
+//! are mmap'd directly and the original image is never decoded. For raw PNG/JPEG
+//! files ([`histogram_file`]) the worker-side decode is bounded by [`DecodeLimits`]
+//! and feeds a [`RegionDecoder`], the same pipeline used by `analysis::pick_color`;
+//! the tile cache itself remains bounded to one tile.
+
+use std::error::Error;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::ImageInfo;
+use crate::analysis::PROBE_TILE_SIZE;
+use crate::cache::{RawTileDecoder, RegionDecoder, TileCache, TileDecoder, TileGrid};
+use crate::decode::{DecodeLimits, decode_limited, inspect_limited};
+
+/// Number of bins per channel.
+pub const HISTOGRAM_BINS: usize = 256;
+
+/// 256-bin RGB + luma histogram. Field names are part of the public JSON contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Histogram {
+    pub bins: usize,
+    pub sampled_pixels: u64,
+    pub red: Vec<u64>,
+    pub green: Vec<u64>,
+    pub blue: Vec<u64>,
+    pub luma: Vec<u64>,
+    /// Peak resident bytes in the tile cache while computing the histogram.
+    pub peak_bytes: usize,
+}
+
+impl Histogram {
+    fn new() -> Self {
+        Self {
+            bins: HISTOGRAM_BINS,
+            sampled_pixels: 0,
+            red: vec![0; HISTOGRAM_BINS],
+            green: vec![0; HISTOGRAM_BINS],
+            blue: vec![0; HISTOGRAM_BINS],
+            luma: vec![0; HISTOGRAM_BINS],
+            peak_bytes: 0,
+        }
+    }
+
+    /// Accumulates every `stride`-th pixel in both axes of a `width x height` RGBA tile.
+    fn accumulate(&mut self, rgba: &[u8], width: usize, height: usize, stride: usize) {
+        let stride = stride.max(1);
+        for row in (0..height).step_by(stride) {
+            for col in (0..width).step_by(stride) {
+                let i = (row * width + col) * 4;
+                let Some(pixel) = rgba.get(i..i + 4) else {
+                    continue;
+                };
+                let (r, g, b) = (pixel[0], pixel[1], pixel[2]);
+                let y =
+                    ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000) as u8;
+                self.red[usize::from(r)] += 1;
+                self.green[usize::from(g)] += 1;
+                self.blue[usize::from(b)] += 1;
+                self.luma[usize::from(y)] += 1;
+                self.sampled_pixels += 1;
+            }
+        }
+    }
+
+    /// Sums `bins` channels into `out_bins` equal-width buckets, conserving the total
+    /// pixel count in each channel. Returns four vectors of length `out_bins`.
+    pub fn buckets(&self, out_bins: usize) -> (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) {
+        let out_bins = out_bins.max(1);
+        let mut result = (
+            vec![0; out_bins],
+            vec![0; out_bins],
+            vec![0; out_bins],
+            vec![0; out_bins],
+        );
+        for (channel, out) in [
+            (&self.red, &mut result.0),
+            (&self.green, &mut result.1),
+            (&self.blue, &mut result.2),
+            (&self.luma, &mut result.3),
+        ] {
+            for (i, &value) in channel.iter().enumerate() {
+                let bucket = i * out_bins / self.bins;
+                out[bucket] += value;
+            }
+        }
+        result
+    }
+}
+
+/// Accumulates a histogram over every tile in `cache`'s grid, fetching one tile at a
+/// time and releasing it before the next so residency never exceeds the cache quota.
+/// `stride` subsamples pixels within each tile (1 = every pixel).
+pub fn histogram_from_tiles<D: TileDecoder>(
+    cache: &mut TileCache<D>,
+    stride: usize,
+) -> Result<Histogram, Box<dyn Error>> {
+    let mut hist = Histogram::new();
+    let (nx, ny) = (cache.grid().tile_count_x(), cache.grid().tile_count_y());
+    for ty in 0..ny {
+        for tx in 0..nx {
+            cache.with_tile(tx, ty, |tile| {
+                hist.accumulate(
+                    tile.rgba.as_slice(),
+                    tile.width as usize,
+                    tile.height as usize,
+                    stride,
+                );
+            })?;
+            cache.retain_tiles(|_, _| false);
+        }
+    }
+    hist.peak_bytes = cache.peak_bytes;
+    Ok(hist)
+}
+
+/// Computes a histogram over a prepared tile directory (`tile_{tx}_{ty}.rgba`,
+/// `<dir>/` as used by [`crate::PreparedImage`]) without decoding the original image.
+///
+/// Tiles are mmap'd one at a time through [`RawTileDecoder`] and released after
+/// accumulation. `quota_bytes` is the tile-cache quota (one tile requires at least
+/// `tile_size² * 4` bytes); `stride` subsamples pixels within each tile (1 = every pixel).
+/// This is the GUI path: the histogram stays inside the memory profile's tile-cache cap.
+pub fn histogram_tiles(
+    dir: &Path,
+    grid: TileGrid,
+    quota_bytes: usize,
+    stride: usize,
+) -> Result<Histogram, Box<dyn Error>> {
+    let mut cache = TileCache::new(grid, RawTileDecoder::new(dir), quota_bytes);
+    histogram_from_tiles(&mut cache, stride)
+}
+
+/// Computes a full-resolution histogram of a PNG/JPEG file. Honours [`DecodeLimits`]
+/// on the header and decode; the tile cache holds at most one 512x512 RGBA tile.
+pub fn histogram_file(path: &Path) -> Result<Histogram, Box<dyn Error>> {
+    histogram_file_with_stride(path, 1)
+}
+
+/// Same as [`histogram_file`], subsampling every `stride`-th pixel within each tile.
+pub fn histogram_file_with_stride(path: &Path, stride: usize) -> Result<Histogram, Box<dyn Error>> {
+    let limits = DecodeLimits::default();
+    let info: ImageInfo = inspect_limited(path, limits)?;
+    let rgba = decode_limited(path, limits)?.to_rgba8();
+    let grid = TileGrid::new(info.width, info.height, PROBE_TILE_SIZE);
+    let decoder = RegionDecoder::new(info.width, info.height, rgba.into_raw())?;
+    let quota = PROBE_TILE_SIZE as usize * PROBE_TILE_SIZE as usize * 4;
+    let mut cache = TileCache::new(grid, decoder, quota);
+    histogram_from_tiles(&mut cache, stride)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::RawTileDecoder;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("peekaboo-hist-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn histogram_file_counts_channels_and_respects_quota() {
+        let dir = temp_dir("file");
+        let png = dir.join("two.png");
+        let mut img = image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 200, 30, 255]));
+        img.put_pixel(0, 0, image::Rgba([250, 0, 100, 255]));
+        img.save(&png).unwrap();
+
+        let hist = histogram_file(&png).unwrap();
+        assert_eq!(hist.bins, 256);
+        assert_eq!(hist.sampled_pixels, 64);
+        assert_eq!(hist.red[10], 63);
+        assert_eq!(hist.red[250], 1);
+        assert_eq!(hist.green[200], 63);
+        assert_eq!(hist.green[0], 1);
+        assert_eq!(hist.blue[30], 63);
+        assert_eq!(hist.blue[100], 1);
+        assert_eq!(hist.luma.iter().sum::<u64>(), 64);
+        assert!(hist.peak_bytes <= PROBE_TILE_SIZE as usize * PROBE_TILE_SIZE as usize * 4);
+        let (r, g, b, y) = hist.buckets(4);
+        assert_eq!(r.len(), 4);
+        assert_eq!(r.iter().sum::<u64>(), 63 + 1);
+        assert_eq!(g.len(), 4);
+        assert_eq!(b.len(), 4);
+        assert_eq!(y.iter().sum::<u64>(), 64);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn histogram_from_prepared_tiles_releases_tiles_between_reads() {
+        let dir = temp_dir("tiles");
+        let grid = TileGrid::new(16, 16, 8);
+        for ty in 0..grid.tile_count_y() {
+            for tx in 0..grid.tile_count_x() {
+                let mut tile = vec![0u8; 8 * 8 * 4];
+                for px in tile.chunks_exact_mut(4) {
+                    px.copy_from_slice(&[120, 60, 240, 255]);
+                }
+                std::fs::write(dir.join(format!("tile_{tx}_{ty}.rgba")), tile).unwrap();
+            }
+        }
+        let quota = 8 * 8 * 4; // exactly one tile
+        let mut cache = TileCache::new(grid, RawTileDecoder::new(&dir), quota);
+        let hist = histogram_from_tiles(&mut cache, 1).unwrap();
+        assert_eq!(hist.sampled_pixels, 256);
+        assert_eq!(hist.red[120], 256);
+        assert_eq!(hist.green[60], 256);
+        assert_eq!(hist.blue[240], 256);
+        assert!(hist.peak_bytes <= quota);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn histogram_tiles_uses_mapped_tiles_and_handles_edge_tiles() {
+        let dir = temp_dir("prepared");
+        // 10x12 image with 8x8 tiles: four tiles, three of them smaller than 8x8.
+        let grid = TileGrid::new(10, 12, 8);
+        for ty in 0..grid.tile_count_y() {
+            for tx in 0..grid.tile_count_x() {
+                let (w, h) = grid.tile_dims(tx, ty);
+                let mut tile = vec![0u8; (w * h * 4) as usize];
+                for px in tile.chunks_exact_mut(4) {
+                    px.copy_from_slice(&[tx as u8 * 50, ty as u8 * 60, 255, 255]);
+                }
+                std::fs::write(dir.join(format!("tile_{tx}_{ty}.rgba")), tile).unwrap();
+            }
+        }
+        let quota = 8 * 8 * 4; // one full tile; the cache may never hold more
+        let hist = histogram_tiles(&dir, grid, quota, 1).unwrap();
+        assert_eq!(hist.sampled_pixels, 120);
+        assert_eq!(hist.red[0], 96); // tx = 0: 8*12 pixels
+        assert_eq!(hist.red[50], 24); // tx = 1: 2*12 pixels
+        assert_eq!(hist.green[0], 80); // ty = 0: 10*8 pixels
+        assert_eq!(hist.green[60], 40); // ty = 1: 10*4 pixels
+        assert_eq!(hist.blue[255], 120);
+        assert!(hist.peak_bytes <= quota);
+        assert_eq!(hist.buckets(1).3, vec![120]);
+
+        // Missing tile files surface as an error rather than a partial histogram.
+        std::fs::remove_file(dir.join("tile_1_1.rgba")).unwrap();
+        assert!(histogram_tiles(&dir, grid, quota, 1).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn histogram_stride_subsamples_without_changing_the_channel_contract() {
+        let dir = temp_dir("stride");
+        let png = dir.join("gradient.png");
+        let mut img = image::RgbaImage::new(16, 8);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgba([x as u8 * 16, y as u8 * 32, 7, 255]);
+        }
+        img.save(&png).unwrap();
+
+        let full = histogram_file(&png).unwrap();
+        assert_eq!(full.sampled_pixels, 128);
+        let sub = histogram_file_with_stride(&png, 2).unwrap();
+        assert_eq!(sub.sampled_pixels, 32);
+        assert_eq!(sub.red[0], 4); // x = 0, 2, 4, 6 across 8 rows
+        assert_eq!(sub.green[0], 8); // y = 0 across 8 sampled cols
+        assert_eq!(sub.green[64], 8);
+        assert_eq!(sub.blue[7], 32);
+        assert!(sub.peak_bytes <= PROBE_TILE_SIZE as usize * PROBE_TILE_SIZE as usize * 4);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
