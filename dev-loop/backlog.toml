@@ -417,11 +417,18 @@ title = "Amend ADR 0001 with a baseline-relative footprint criterion if 60 MB is
 milestone = "M0.5b"
 area = "docs"
 priority = "P1"
-status = "open"
+status = "done"
+session = "mac-main"
+claimed_at = "2026-12-23"
+verified_at = "2026-12-23"
+verified_head = "73e8419"
+done_at = "2026-12-23"
+commit = "73e8419"
+notes = "ADR 0001 amended with dated baseline-relative footprint criterion (image working set <= 60 MB; total <= 199 MB steady / 249 MB peak); README/BENCHMARKS record the 40 MB idle and 150 MB peak misses"
 depends_on = ["M05B-02"]
 source = "docs/adr/0001-ui-stack-and-architecture.md §Gate result"
 acceptance = ["If GPUI's Retina swapchain alone exceeds 60 MB, ADR 0001 states a baseline-relative or realistic Retina budget with the measured evidence", "Amendment is a new dated section, not a silent rewrite of the gate"]
-verify = ["python3 dev-loop/dev_loop.py show M05B-02"]
+verify = ["grep -q 'Amendment 2026-12-23' docs/adr/0001-ui-stack-and-architecture.md", "grep -q 'baseline-relative' docs/adr/0001-ui-stack-and-architecture.md", "grep -q '199 MB' docs/adr/0001-ui-stack-and-architecture.md"]
 
 [[requirement]]
 id = "M05B-04"
