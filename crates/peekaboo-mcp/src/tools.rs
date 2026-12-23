@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
+use crate::ocr::{Sidecars, run_ocr};
 use crate::protocol::ToolResult;
 
 /// Host-granted write permission. Disabled by default; no hidden background activity.
@@ -66,6 +67,46 @@ pub fn catalogue() -> Vec<ToolSpec> {
             input_schema: json!({
                 "type": "object",
                 "properties": { "profile": { "type": "string", "enum": ["lean", "default", "roomy"] } },
+                "additionalProperties": false
+            }),
+            writes: false,
+        },
+        ToolSpec {
+            name: "compare_images",
+            description: "Compare two images: metadata differences and a pixel diff when dimensions match (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "a": { "type": "string", "description": "First image path" },
+                    "b": { "type": "string", "description": "Second image path" }
+                },
+                "required": ["a", "b"],
+                "additionalProperties": false
+            }),
+            writes: false,
+        },
+        ToolSpec {
+            name: "pick_color",
+            description: "Sample one pixel as RGBA and #rrggbb through the tile cache pipeline (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Image file path" },
+                    "x": { "type": "integer", "minimum": 0, "description": "Pixel column" },
+                    "y": { "type": "integer", "minimum": 0, "description": "Pixel row" }
+                },
+                "required": ["path", "x", "y"],
+                "additionalProperties": false
+            }),
+            writes: false,
+        },
+        ToolSpec {
+            name: "ocr",
+            description: "Run the optional peekaboo-ocr sidecar on an image and return its JSON result. Fails clearly when the sidecar is not installed.",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "Image file path" } },
+                "required": ["path"],
                 "additionalProperties": false
             }),
             writes: false,
@@ -137,8 +178,20 @@ fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing or invalid string argument '{key}'"))
 }
 
+fn arg_u32(args: &Value, key: &str) -> Result<u32, String> {
+    args.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .ok_or_else(|| format!("missing or invalid integer argument '{key}'"))
+}
+
 /// Dispatch a `tools/call` to a core function. Unknown tools and argument errors fail fast.
-pub fn call(name: &str, arguments: Option<&Value>, permissions: &Permissions) -> ToolResult {
+pub fn call(
+    name: &str,
+    arguments: Option<&Value>,
+    permissions: &Permissions,
+    sidecars: &Sidecars,
+) -> ToolResult {
     let args = arguments.cloned().unwrap_or_else(|| json!({}));
     if !args.is_object() {
         return ToolResult::error("tool arguments must be an object");
@@ -197,6 +250,52 @@ pub fn call(name: &str, arguments: Option<&Value>, permissions: &Permissions) ->
                 None => ToolResult::error(format!(
                     "unknown profile '{profile_name}' (expected lean, default or roomy)"
                 )),
+            }
+        }
+        "compare_images" => {
+            let a = match arg_str(&args, "a") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let b = match arg_str(&args, "b") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::compare_images(
+                Path::new(a),
+                Path::new(b),
+                peekaboo_core::DecodeLimits::default(),
+            ) {
+                Ok(result) => ToolResult::json(serde_json::to_value(result).unwrap()),
+                Err(e) => ToolResult::error(e.to_string()),
+            }
+        }
+        "pick_color" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let x = match arg_u32(&args, "x") {
+                Ok(v) => v,
+                Err(e) => return ToolResult::error(e),
+            };
+            let y = match arg_u32(&args, "y") {
+                Ok(v) => v,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::pick_color(Path::new(path), x, y) {
+                Ok(sample) => ToolResult::json(serde_json::to_value(sample).unwrap()),
+                Err(e) => ToolResult::error(e.to_string()),
+            }
+        }
+        "ocr" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match run_ocr(sidecars, Path::new(path)) {
+                Ok(value) => ToolResult::json(value),
+                Err(e) => ToolResult::error(e),
             }
         }
         "thumbnail" => {
@@ -278,15 +377,31 @@ mod tests {
         dir
     }
 
+    fn read_only_call(name: &str, args: Option<&Value>) -> ToolResult {
+        call(name, args, &Permissions::new(false), &Sidecars::default())
+    }
+
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 6);
+        assert_eq!(specs.len(), 9);
         assert_eq!(specs.iter().filter(|s| s.writes).count(), 3);
+        let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
+        assert_eq!(
+            read_only,
+            vec![
+                "image_info",
+                "list_images",
+                "budget",
+                "compare_images",
+                "pick_color",
+                "ocr"
+            ]
+        );
         let write_names: Vec<_> = specs.iter().filter(|s| s.writes).map(|s| s.name).collect();
         assert_eq!(write_names, vec!["thumbnail", "convert", "rename"]);
         let list = tools_list();
-        assert_eq!(list["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(list["tools"].as_array().unwrap().len(), 9);
     }
 
     #[test]
@@ -298,19 +413,75 @@ mod tests {
             .unwrap();
         std::fs::write(dir.join("notes.txt"), b"ignore me").unwrap();
 
-        let perms = Permissions::new(false);
-        let info = call("image_info", Some(&json!({"path": png})), &perms);
+        let info = read_only_call("image_info", Some(&json!({"path": png})));
         assert!(!info.is_error);
         let v: Value = serde_json::from_str(&info.content[0].text).unwrap();
         assert_eq!(v["width"], 24);
         assert_eq!(v["height"], 16);
 
-        let listed = call("list_images", Some(&json!({"dir": dir})), &perms);
+        let listed = read_only_call("list_images", Some(&json!({"dir": dir})));
         assert!(!listed.is_error);
         let v: Value = serde_json::from_str(&listed.content[0].text).unwrap();
         assert_eq!(v["images"].as_array().unwrap().len(), 1);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn compare_images_and_pick_color_return_stable_json_fields() {
+        let dir = temp_dir("analysis");
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        let mut pixels = image::RgbaImage::from_pixel(20, 10, image::Rgba([10, 20, 30, 255]));
+        pixels.save(&a).unwrap();
+        pixels.put_pixel(4, 5, image::Rgba([200, 100, 50, 255]));
+        pixels.save(&b).unwrap();
+
+        let compared = read_only_call("compare_images", Some(&json!({"a": a, "b": b})));
+        assert!(!compared.is_error, "{}", compared.content[0].text);
+        let v: Value = serde_json::from_str(&compared.content[0].text).unwrap();
+        assert_eq!(v["same_dimensions"], true);
+        assert_eq!(v["identical"], false);
+        assert_eq!(v["pixels"]["changed_pixels"], 1);
+        assert_eq!(v["pixels"]["max_channel_delta"], 190);
+        assert_eq!(v["a"]["width"], 20);
+        assert_eq!(v["b"]["height"], 10);
+
+        let sampled = read_only_call("pick_color", Some(&json!({"path": b, "x": 4, "y": 5})));
+        assert!(!sampled.is_error, "{}", sampled.content[0].text);
+        let v: Value = serde_json::from_str(&sampled.content[0].text).unwrap();
+        assert_eq!(v["x"], 4);
+        assert_eq!(v["y"], 5);
+        assert_eq!(v["r"], 200);
+        assert_eq!(v["g"], 100);
+        assert_eq!(v["b"], 50);
+        assert_eq!(v["a"], 255);
+        assert_eq!(v["hex"], "#c86432");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ocr_fails_clearly_when_the_optional_sidecar_is_absent() {
+        let result = read_only_call("ocr", Some(&json!({"path": "photo.png"})));
+        assert!(result.is_error);
+        assert!(result.content[0].text.contains("peekaboo-ocr"));
+        assert!(result.content[0].text.contains("PEEKABOO_OCR_BIN"));
+
+        let configured = call(
+            "ocr",
+            Some(&json!({"path": "photo.png"})),
+            &Permissions::new(false),
+            &Sidecars {
+                ocr: Some(std::path::PathBuf::from("/nonexistent/peekaboo-ocr")),
+            },
+        );
+        assert!(configured.is_error);
+        assert!(
+            configured.content[0]
+                .text
+                .contains("not found or is not executable")
+        );
     }
 
     #[test]
@@ -322,11 +493,21 @@ mod tests {
             .unwrap();
         let args = json!({"path": png, "size": 16});
 
-        let denied = call("thumbnail", Some(&args), &Permissions::new(false));
+        let denied = call(
+            "thumbnail",
+            Some(&args),
+            &Permissions::new(false),
+            &Sidecars::default(),
+        );
         assert!(denied.is_error);
         assert!(denied.content[0].text.contains("--allow-writes"));
 
-        let allowed = call("thumbnail", Some(&args), &Permissions::new(true));
+        let allowed = call(
+            "thumbnail",
+            Some(&args),
+            &Permissions::new(true),
+            &Sidecars::default(),
+        );
         assert!(!allowed.is_error, "{}", allowed.content[0].text);
         let v: Value = serde_json::from_str(&allowed.content[0].text).unwrap();
         assert!(Path::new(v["path"].as_str().unwrap()).exists());
@@ -335,6 +516,7 @@ mod tests {
             "convert",
             Some(&json!({"path": png, "out": dir.join("b.png")})),
             &Permissions::new(false),
+            &Sidecars::default(),
         );
         assert!(denied_convert.is_error);
         assert!(denied_convert.content[0].text.contains("--allow-writes"));
@@ -342,6 +524,7 @@ mod tests {
             "rename",
             Some(&json!({"from": png, "to": dir.join("b.png")})),
             &Permissions::new(false),
+            &Sidecars::default(),
         );
         assert!(denied_rename.is_error);
         assert!(denied_rename.content[0].text.contains("--allow-writes"));
@@ -351,12 +534,14 @@ mod tests {
             "convert",
             Some(&json!({"path": png, "out": dir.join("b.jpg")})),
             &allowed,
+            &Sidecars::default(),
         );
         assert!(!converted.is_error, "{}", converted.content[0].text);
         let renamed = call(
             "rename",
             Some(&json!({"from": dir.join("b.jpg"), "to": dir.join("c.jpg")})),
             &allowed,
+            &Sidecars::default(),
         );
         assert!(!renamed.is_error, "{}", renamed.content[0].text);
         assert!(dir.join("c.jpg").exists());
@@ -366,12 +551,16 @@ mod tests {
 
     #[test]
     fn bad_arguments_and_unknown_tools_fail_fast() {
-        let perms = Permissions::new(false);
-        assert!(call("image_info", None, &perms).is_error);
-        assert!(call("budget", Some(&json!({"profile": "huge"})), &perms).is_error);
-        assert!(call("thumbnail", Some(&json!({"path": "x", "size": 0})), &perms).is_error);
-        assert!(call("convert", None, &perms).is_error);
-        let ok = call("budget", Some(&json!({"profile": "lean"})), &perms);
+        assert!(read_only_call("image_info", None).is_error);
+        assert!(read_only_call("budget", Some(&json!({"profile": "huge"}))).is_error);
+        assert!(read_only_call("thumbnail", Some(&json!({"path": "x", "size": 0}))).is_error);
+        assert!(read_only_call("convert", None).is_error);
+        assert!(read_only_call("compare_images", Some(&json!({"a": "only-one"}))).is_error);
+        assert!(read_only_call("pick_color", Some(&json!({"path": "x", "x": 1}))).is_error);
+        assert!(
+            read_only_call("pick_color", Some(&json!({"path": "x", "x": -1, "y": 0}))).is_error
+        );
+        let ok = read_only_call("budget", Some(&json!({"profile": "lean"})));
         let v: Value = serde_json::from_str(&ok.content[0].text).unwrap();
         assert_eq!(v["total_mb"], 96);
     }

@@ -1,5 +1,6 @@
 //! Headless core for Peekaboo. Must stay free of UI, windowing and networking crates.
 
+pub mod analysis;
 pub mod cache;
 pub mod decode;
 pub mod ops;
@@ -10,6 +11,7 @@ pub mod stream;
 pub mod thumb;
 pub mod viewport;
 
+pub use analysis::{ColorSample, CompareResult, PixelDiff, compare_images, pick_color};
 pub use cache::{
     DEFAULT_CACHE_QUOTA_BYTES, RawTileDecoder, RegionDecoder, TileCache, TileData, TileDecoder,
     TileGrid,

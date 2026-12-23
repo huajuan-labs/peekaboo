@@ -3,6 +3,7 @@
 //! One request per line on stdin, one response per line on stdout, flushed immediately. No
 //! threads, no background processes, no network; long operations fail fast.
 
+mod ocr;
 mod protocol;
 mod tools;
 
@@ -10,6 +11,7 @@ use std::io::{self, BufRead, Write};
 
 use serde_json::{Value, json};
 
+use ocr::Sidecars;
 use protocol::{
     INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, MCP_PROTOCOL_VERSION, METHOD_NOT_FOUND,
     PARSE_ERROR, Request, Response, ToolResult,
@@ -19,7 +21,7 @@ use tools::{Permissions, call, tools_list};
 const SERVER_NAME: &str = "peekaboo-mcp";
 
 /// Handle one parsed JSON-RPC request. Returns `None` for notifications (no `id`).
-fn dispatch(request: Request, permissions: &Permissions) -> Option<Response> {
+fn dispatch(request: Request, permissions: &Permissions, sidecars: &Sidecars) -> Option<Response> {
     let id = request.id.clone().unwrap_or(Value::Null);
     if request.jsonrpc != JSONRPC_VERSION {
         return Some(Response::err(
@@ -58,7 +60,8 @@ fn dispatch(request: Request, permissions: &Permissions) -> Option<Response> {
             let name = params.get("name").and_then(Value::as_str);
             match name {
                 Some(name) => {
-                    let result: ToolResult = call(name, params.get("arguments"), permissions);
+                    let result: ToolResult =
+                        call(name, params.get("arguments"), permissions, sidecars);
                     Response::ok(id.clone(), serde_json::to_value(result).unwrap())
                 }
                 None => Response::err(id.clone(), INVALID_PARAMS, "missing 'name' in tools/call"),
@@ -78,7 +81,7 @@ fn dispatch(request: Request, permissions: &Permissions) -> Option<Response> {
 }
 
 /// Handle one raw line: parse, dispatch, serialize. Never panics on malformed input.
-fn handle_line(line: &str, permissions: &Permissions) -> Option<String> {
+fn handle_line(line: &str, permissions: &Permissions, sidecars: &Sidecars) -> Option<String> {
     let parsed: Request = match serde_json::from_str(line) {
         Ok(req) => req,
         Err(e) => {
@@ -88,10 +91,10 @@ fn handle_line(line: &str, permissions: &Permissions) -> Option<String> {
             );
         }
     };
-    dispatch(parsed, permissions).map(|r| serde_json::to_string(&r).unwrap())
+    dispatch(parsed, permissions, sidecars).map(|r| serde_json::to_string(&r).unwrap())
 }
 
-fn serve(permissions: &Permissions) -> io::Result<()> {
+fn serve(permissions: &Permissions, sidecars: &Sidecars) -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
@@ -100,7 +103,7 @@ fn serve(permissions: &Permissions) -> io::Result<()> {
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(response) = handle_line(&line, permissions) {
+        if let Some(response) = handle_line(&line, permissions, sidecars) {
             writeln!(out, "{response}")?;
             out.flush()?;
         }
@@ -123,7 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    serve(&Permissions::new(allow_writes))?;
+    serve(&Permissions::new(allow_writes), &Sidecars::from_env())?;
     Ok(())
 }
 
@@ -141,7 +144,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
         )
         .unwrap();
-        let resp = dispatch(req, &perms()).unwrap();
+        let resp = dispatch(req, &perms(), &Sidecars::default()).unwrap();
         assert_eq!(resp.id, json!(1));
         assert_eq!(
             resp.result.as_ref().unwrap()["protocolVersion"],
@@ -156,7 +159,7 @@ mod tests {
         let note: Request =
             serde_json::from_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
                 .unwrap();
-        assert!(dispatch(note, &perms()).is_none());
+        assert!(dispatch(note, &perms(), &Sidecars::default()).is_none());
     }
 
     #[test]
@@ -164,14 +167,16 @@ mod tests {
         let list = handle_line(
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
             &perms(),
+            &Sidecars::default(),
         )
         .unwrap();
         let v: Value = serde_json::from_str(&list).unwrap();
-        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 9);
 
         let call = handle_line(
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget","arguments":{"profile":"roomy"}}}"#,
             &perms(),
+            &Sidecars::default(),
         )
         .unwrap();
         let v: Value = serde_json::from_str(&call).unwrap();
@@ -185,22 +190,32 @@ mod tests {
 
     #[test]
     fn malformed_and_unknown_requests_return_json_rpc_errors() {
-        let bad = handle_line("not json", &perms()).unwrap();
+        let bad = handle_line("not json", &perms(), &Sidecars::default()).unwrap();
         let v: Value = serde_json::from_str(&bad).unwrap();
         assert_eq!(v["error"]["code"], PARSE_ERROR);
 
-        let unknown = handle_line(r#"{"jsonrpc":"2.0","id":9,"method":"nope"}"#, &perms()).unwrap();
+        let unknown = handle_line(
+            r#"{"jsonrpc":"2.0","id":9,"method":"nope"}"#,
+            &perms(),
+            &Sidecars::default(),
+        )
+        .unwrap();
         let v: Value = serde_json::from_str(&unknown).unwrap();
         assert_eq!(v["error"]["code"], METHOD_NOT_FOUND);
 
-        let bad_version =
-            handle_line(r#"{"jsonrpc":"1.0","id":9,"method":"ping"}"#, &perms()).unwrap();
+        let bad_version = handle_line(
+            r#"{"jsonrpc":"1.0","id":9,"method":"ping"}"#,
+            &perms(),
+            &Sidecars::default(),
+        )
+        .unwrap();
         let v: Value = serde_json::from_str(&bad_version).unwrap();
         assert_eq!(v["error"]["code"], INVALID_REQUEST);
 
         let missing_name = handle_line(
             r#"{"jsonrpc":"2.0","id":9,"method":"tools/call"}"#,
             &perms(),
+            &Sidecars::default(),
         )
         .unwrap();
         let v: Value = serde_json::from_str(&missing_name).unwrap();
