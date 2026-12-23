@@ -19,7 +19,6 @@ param(
 
 $ErrorActionPreference = "Stop"
 trap {
-    Write-Output ("DEBUG line={0} pos={1} stack={2} msg={3}" -f $_.InvocationInfo.ScriptLineNumber, $_.InvocationInfo.PositionMessage, $_.ScriptStackTrace, $_.Exception.Message)
     Write-Error ("gui.ps1 line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message)
     exit 1
 }
@@ -154,14 +153,14 @@ if ($CacheDir -ne "") {
     $guiArgs = @("--cache-dir", $resolved)
 }
 
-$runs = @()
+$samples = @()
 for ($i = 0; $i -lt $Runs; $i++) {
-    $runs += Measure-Run -ArgList $guiArgs
+    $samples += Measure-Run -ArgList $guiArgs
 }
 
-$visible = @($runs | Where-Object { $null -ne $_.visible_ms } | ForEach-Object { [double]$_.visible_ms })
-$peaks = @($runs | ForEach-Object { [double]$_.peak_working_set_mb })
-$steadies = @($runs | ForEach-Object { [double]$_.steady_working_set_mb })
+$visible = @($samples | Where-Object { $null -ne $_.visible_ms } | ForEach-Object { [double]$_.visible_ms })
+$peaks = @($samples | ForEach-Object { [double]$_.peak_working_set_mb })
+$steadies = @($samples | ForEach-Object { [double]$_.steady_working_set_mb })
 $report = [ordered]@{
     platform = "$([Environment]::OSVersion.VersionString) ($([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture))"
     binary = $binaryPath
@@ -170,10 +169,10 @@ $report = [ordered]@{
     runs_count = $Runs
     visible_ms_median = Median -Values $visible
     visible_ms_min = if ($visible.Count -gt 0) { ($visible | Measure-Object -Minimum).Minimum } else { $null }
-    visible_ms_runs = @($runs | ForEach-Object { $_.visible_ms })
+    visible_ms_runs = @($samples | ForEach-Object { $_.visible_ms })
     peak_working_set_mb_median = Median -Values $peaks
     steady_working_set_mb_median = Median -Values $steadies
-    window_area_px2 = $runs[0].window_area_px2
+    window_area_px2 = $samples[0].window_area_px2
 }
 
 $json = $report | ConvertTo-Json -Depth 4

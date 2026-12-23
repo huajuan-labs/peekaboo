@@ -58,7 +58,7 @@ pwsh benches/gui.ps1 -Binary target/release/peekaboo-gui.exe -Runs 5 -Out target
 pwsh benches/gui.ps1 -Binary target/release/peekaboo-gui.exe -Runs 5 -CacheDir target/fixtures/prepared50mp -Out target/fixtures/gui-50mp.json
 ```
 
-The manual `GUI benchmark (Windows)` workflow (`.github/workflows/gui-bench.yml`) runs the same commands on `windows-latest` and uploads the JSON as an artifact.
+Windows GUI numbers are **not yet published**: run the commands above on the Windows machine to collect them. M1-14 stays open until both platforms have measured numbers.
 
 ### Version baseline
 
@@ -89,7 +89,7 @@ macOS 27.0.1, Apple M4, Retina 3024×1964 (scale 2.0), release build, commit `dc
 
 The GUI 50 MP working set is **3.0 MB over idle**: the shell opens the prepared tile directory through `core::PreparedImage` (overview at fit zoom, only visible tiles at 1:1) and never decodes the 50 MP JPEG. The 140.2 ms window-visible number clears the ≤ 150 ms gate that the M0.5b spike missed (183.1 ms).
 
-### v0.1.0+post-M3 — GUI baseline refresh on current HEAD (M1-14)
+### v0.1.0+post-M3 — GUI baseline refresh on current HEAD (M1-14, macOS)
 
 macOS 27.0.0, Apple M4, Retina (scale 2.0), release build, commit `d551d65`, 5 runs, 2026-12-23. Raw data: [docs/benchmarks/v0.1.0-post-m3.json](benchmarks/v0.1.0-post-m3.json). Same 50 MP synthetic JPEG fixture and prepared tile directory as the v0.1.0 baseline.
 
@@ -110,7 +110,7 @@ The 50 MP footprint regression is attributed to the M3-03 background histogram p
 
 ### Regression gates (ceilings)
 
-These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. The current HEAD records a miss on the GUI 50 MP `phys_footprint` ceiling (189.0 MB vs ≤ 160 MB) in [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14); all other gates pass.
+These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. The current HEAD records a miss on the GUI 50 MP `phys_footprint` ceiling (189.0 MB vs ≤ 160 MB) in [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14-macos); all other gates pass.
 
 | Surface | Metric | Gate |
 | --- | --- | --- |
@@ -223,7 +223,7 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 
 **Target misses (recorded, not adjusted):** the GPUI shell baseline on the reference Retina Mac already exceeds the idle-window target (102 MB bare 800×600 vs ≤ 40 MB) and the 50 MP peak target (139 MB steady / 189 MB peak with the framebuffer and no image, vs ≤ 150 MB). [ADR 0001](adr/0001-ui-stack-and-architecture.md) Amendment 2026-12-23 replaces the absolute 60 MB gate with a baseline-relative criterion: image working set ≤ 60 MB over the measured GPUI baseline, total ≤ 199 MB steady / ≤ 249 MB peak.
 
-On current HEAD `d551d65` (M1-14 refresh), idle `phys_footprint` is **108.0 MB** (still a miss on ≤ 40 MB, PASS on ≤ 140 MB), idle cold start **164.2 ms** (PASS < 200 ms), 50 MP cold start **219.6 ms** (**miss** on < 200 ms, PASS on ≤ 230 ms gate), and 50 MP `phys_footprint` **189.0 MB** (**miss** on ≤ 150 MB target and ≤ 160 MB gate; +81.0 MB over idle after the M3-03 background histogram pass). All three misses are reported in [README.md](../README.md) and [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14); none of the targets were adjusted.
+On current HEAD `d551d65` (M1-14 refresh), idle `phys_footprint` is **108.0 MB** (still a miss on ≤ 40 MB, PASS on ≤ 140 MB), idle cold start **164.2 ms** (PASS < 200 ms), 50 MP cold start **219.6 ms** (**miss** on < 200 ms, PASS on ≤ 230 ms gate), and 50 MP `phys_footprint` **189.0 MB** (**miss** on ≤ 150 MB target and ≤ 160 MB gate; +81.0 MB over idle after the M3-03 background histogram pass). All three misses are reported in [README.md](../README.md) and [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14-macos); none of the targets were adjusted. Windows GUI numbers are still pending local measurement with `benches/gui.ps1` (no CI runner is used for GUI numbers).
 
 **100k thumbnail scroll target:** met for the strip subsystem — the headless harness peaks at 23.59 MB RSS / 21.55 MiB footprint while sweeping 100k entries (cache bounded at 12.0 MiB, 202 entries). The full GPUI shell baseline is tracked separately in the version baselines; with a 100k folder the shell adds +7.5 MB RSS / +19 MB footprint over its idle baseline (measured with the display locked, see note above).
 
