@@ -48,7 +48,7 @@ Writes a downscaled PNG thumbnail and prints its path as JSON.
 - `--out` — output path, default `<input stem>_thumb.png` next to the input
 - `--allow-writes` — explicit opt-in required; without it `thumb` exits 1 with `Error: write operations require --allow-writes` on stderr and writes nothing. The input file is never overwritten (including via `--out` or a symlink).
 
-JPEG inputs are decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) — the most reduced scale whose frame still covers `--size` — and then downscaled, so a 50 MP JPEG is never decoded at full resolution (peak RSS 31.3 MB vs 168.5 MB for a full decode, see [BENCHMARKS.md](BENCHMARKS.md)). PNG still decodes at full size and then downscales; it remains the documented exception to hard rule 1 in [ARCHITECTURE.md](ARCHITECTURE.md) until its codec exposes scaled decoding.
+JPEG inputs are streamed through a 1 MiB window and decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) — the most reduced scale whose frame still covers `--size` — then downscaled, so a 50 MP JPEG is never decoded at full resolution and never loaded as one buffer (peak RSS 11.6 MB vs 168.5 MB for a full decode, see [BENCHMARKS.md](BENCHMARKS.md)). PNG still decodes at full size and then downscales; it remains the documented exception to hard rule 1 in [ARCHITECTURE.md](ARCHITECTURE.md) until its codec exposes scaled decoding.
 
 ```json
 {
