@@ -221,7 +221,7 @@ mod tests {
                 y,
                 width,
                 height,
-                rgba,
+                rgba: rgba.into(),
             })
         }
     }

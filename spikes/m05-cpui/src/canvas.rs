@@ -8,7 +8,7 @@ use crate::viewport::Viewport;
 pub const DEFAULT_CACHE_QUOTA_BYTES: usize = 32 * 1024 * 1024;
 
 pub struct Tile {
-    pub rgba: Vec<u8>,
+    pub rgba: memmap2::Mmap,
     pub tw: u32,
     pub th: u32,
     last_used: u64,
@@ -70,7 +70,9 @@ impl TileCache {
         }
         self.misses += 1;
         let path = manifest.tile_path(&self.cache_dir, key.0, key.1);
-        let rgba = std::fs::read(path)?;
+        let file = std::fs::File::open(&path)?;
+        // SAFETY: read-only mapping of an immutable tile file; never mutated.
+        let rgba = unsafe { memmap2::MmapOptions::new().map(&file)? };
         let x0 = key.0 * manifest.tile_size;
         let y0 = key.1 * manifest.tile_size;
         let tw = (manifest.image_w - x0).min(manifest.tile_size);

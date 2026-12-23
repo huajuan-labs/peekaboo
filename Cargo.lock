@@ -3279,6 +3279,7 @@ name = "peekaboo-core"
 version = "0.1.0"
 dependencies = [
  "image",
+ "memmap2",
  "serde",
  "serde_json",
  "zune-jpeg",

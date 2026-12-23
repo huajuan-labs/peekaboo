@@ -5,12 +5,19 @@
 //! it into the framebuffer) and evicted least-recently-used before the quota would be
 //! exceeded. Eviction never swaps and never leaves the quota.
 //!
-//! Nothing here touches the filesystem except [`RawTileDecoder`] (which reads the raw
-//! tile files produced by the offline preparation step), threads or any UI crate.
+//! Nothing here touches the filesystem except [`RawTileDecoder`] (which maps the raw
+//! tile files produced by the offline preparation step read-only), threads or any UI
+//! crate. Mapped tiles are clean file-backed pages: the OS may reclaim them at any
+//! time, so eviction only drops a mapping instead of freeing dirty heap buffers.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::io;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use memmap2::Mmap;
 
 use crate::render::TileRef;
 
@@ -69,15 +76,90 @@ impl TileGrid {
     }
 }
 
+/// Backing storage for decoded tile pixels.
+///
+/// Owned pixels live on the heap (decoders that synthesize tiles in memory);
+/// mapped pixels are a read-only `mmap` of a prepared tile file. Mapped pages are
+/// clean file-backed pages, so the OS can reclaim them at any time and they are not
+/// counted as private dirty memory in `phys_footprint`.
+#[derive(Clone)]
+pub enum TilePixels {
+    Owned(Vec<u8>),
+    Mapped(Arc<Mmap>),
+}
+
+impl TilePixels {
+    pub fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Mapped(map) => map,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.as_slice().is_empty()
+    }
+
+    /// True when the pixels are backed by a read-only file mapping.
+    pub fn is_mapped(&self) -> bool {
+        matches!(self, Self::Mapped(_))
+    }
+}
+
+impl Deref for TilePixels {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.as_slice()
+    }
+}
+
+impl fmt::Debug for TilePixels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = if self.is_mapped() { "Mapped" } else { "Owned" };
+        write!(f, "TilePixels::{kind}({} bytes)", self.len())
+    }
+}
+
+impl PartialEq for TilePixels {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for TilePixels {}
+
+impl From<Vec<u8>> for TilePixels {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Owned(bytes)
+    }
+}
+
 /// Decoded tile pixels positioned in image space.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct TileData {
     pub x: u32,
     pub y: u32,
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: TilePixels,
 }
+
+impl PartialEq for TileData {
+    fn eq(&self, other: &Self) -> bool {
+        self.x == other.x
+            && self.y == other.y
+            && self.width == other.width
+            && self.height == other.height
+            && self.rgba == other.rgba
+    }
+}
+
+impl Eq for TileData {}
 
 impl TileData {
     pub fn byte_len(&self) -> usize {
@@ -86,7 +168,13 @@ impl TileData {
 
     /// Borrow as a renderer tile.
     pub fn as_ref(&self) -> TileRef<'_> {
-        TileRef::new(self.x, self.y, self.width, self.height, &self.rgba)
+        TileRef::new(
+            self.x,
+            self.y,
+            self.width,
+            self.height,
+            self.rgba.as_slice(),
+        )
     }
 }
 
@@ -96,8 +184,11 @@ pub trait TileDecoder {
     fn decode_tile(&mut self, grid: &TileGrid, tx: u32, ty: u32) -> io::Result<TileData>;
 }
 
-/// Reads raw RGBA tile files written by the offline preparation step:
+/// Maps raw RGBA tile files written by the offline preparation step:
 /// `<dir>/tile_{tx}_{ty}.rgba`, 4 bytes per pixel, row-major.
+///
+/// Tiles are mapped read-only rather than read into heap buffers, so resident tile
+/// pages stay clean file-backed pages that the OS can reclaim under memory pressure.
 #[derive(Debug, Clone)]
 pub struct RawTileDecoder {
     dir: PathBuf,
@@ -128,15 +219,28 @@ impl TileDecoder for RawTileDecoder {
         let (x, y) = grid.tile_origin(tx, ty);
         let (width, height) = grid.tile_dims(tx, ty);
         let path = self.dir.join(format!("tile_{tx}_{ty}.rgba"));
-        let rgba = std::fs::read(&path)?;
         let expected = width as usize * height as usize * 4;
-        if rgba.len() != expected {
+        let file = std::fs::File::open(&path)?;
+        let file_len = file.metadata()?.len();
+        if file_len != expected as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{}: expected {expected} bytes for a {width}x{height} tile, got {file_len}",
+                    path.display()
+                ),
+            ));
+        }
+        // SAFETY: read-only mapping of a file this process owns; the length was
+        // validated above and the mapping is never exposed as mutable.
+        let mmap = unsafe { memmap2::MmapOptions::new().map(&file)? };
+        if mmap.len() != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
                     "{}: expected {expected} bytes for a {width}x{height} tile, got {}",
                     path.display(),
-                    rgba.len()
+                    mmap.len()
                 ),
             ));
         }
@@ -145,7 +249,7 @@ impl TileDecoder for RawTileDecoder {
             y,
             width,
             height,
-            rgba,
+            rgba: TilePixels::Mapped(Arc::new(mmap)),
         })
     }
 }
@@ -206,7 +310,7 @@ impl TileDecoder for RegionDecoder {
             y,
             width: w,
             height: h,
-            rgba,
+            rgba: TilePixels::Owned(rgba),
         })
     }
 }
@@ -623,6 +727,45 @@ mod tests {
         // Out-of-range tile is rejected before touching the filesystem.
         let err = decoder.decode_tile(&grid, 2, 0).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn raw_tile_decoder_maps_tiles_and_evicts_without_corruption() {
+        let dir = temp_dir("mapped");
+        let grid = TileGrid::new(8, 4, 4);
+        for tx in 0..2 {
+            let mut pixels = vec![0_u8; 4 * 4 * 4];
+            for (i, px) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                px[0] = (tx * 100 + i as u32) as u8;
+                px[3] = 255;
+            }
+            std::fs::write(dir.join(format!("tile_{tx}_0.rgba")), pixels).unwrap();
+        }
+
+        let mut decoder = RawTileDecoder::new(&dir);
+        let tile = decoder.decode_tile(&grid, 0, 0).unwrap();
+        assert!(tile.rgba.is_mapped());
+        assert_eq!(tile.rgba[0], 0);
+
+        // Room for one tile: the second load evicts the first mapping, and reloading
+        // the evicted tile returns the same pixels (no correctness regression).
+        let mut cache = TileCache::new(grid, RawTileDecoder::new(&dir), 4 * 4 * 4);
+        cache
+            .with_tile(0, 0, |t| {
+                assert!(t.rgba.is_mapped());
+                assert_eq!(t.rgba[0], 0);
+            })
+            .unwrap();
+        cache
+            .with_tile(1, 0, |t| assert_eq!(t.rgba[0], 100))
+            .unwrap();
+        assert_eq!(cache.evictions, 1);
+        cache.with_tile(0, 0, |t| assert_eq!(t.rgba[0], 0)).unwrap();
+        assert_eq!(cache.evictions, 2);
+        assert_eq!(cache.misses, 3);
+        assert_eq!(cache.hits, 0);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
