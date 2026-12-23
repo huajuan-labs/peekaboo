@@ -5,8 +5,10 @@ use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod watch;
+
 /// Additive schema version carried by every JSON success and error object.
-const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 1;
 
 /// Peekaboo: a tiny, memory-conscious image inspector.
 #[derive(Parser, Debug)]
@@ -129,6 +131,22 @@ enum Command {
         #[arg(long)]
         at: String,
     },
+    /// Watch a directory and emit a JSON event per new image (read-only, foreground).
+    Watch {
+        dir: PathBuf,
+        /// Poll interval in milliseconds
+        #[arg(long, default_value_t = 500)]
+        interval: u64,
+        /// Emit current images once and exit
+        #[arg(long)]
+        once: bool,
+        /// Exit after emitting this many image events
+        #[arg(long)]
+        max_events: Option<u64>,
+        /// Exit after this many milliseconds
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
     /// Write a downscaled PNG thumbnail (JPEG uses reduced-scale decoding).
     /// Requires --allow-writes; never overwrites the input file.
     Thumb {
@@ -151,7 +169,7 @@ enum Command {
     },
 }
 
-fn enumerate(dir: &Path) -> Result<Vec<peekaboo_core::ImageInfo>, Box<dyn Error>> {
+pub(crate) fn collect_images(dir: &Path) -> Result<Vec<peekaboo_core::ImageInfo>, Box<dyn Error>> {
     let entries = std::fs::read_dir(dir)?;
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -172,7 +190,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             emit(&info, pretty && !compact);
         }
         Command::List { dir } => {
-            let images = enumerate(&dir)?;
+            let images = collect_images(&dir)?;
             emit(&json!({ "images": images }), !compact);
         }
         Command::Compare { a, b } => {
@@ -184,6 +202,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             let (x, y) = parse_at(&at).map_err(|e| CliError::boxed("invalid_argument", e))?;
             let sample = peekaboo_core::pick_color(&path, x, y)?;
             emit(&sample, !compact);
+        }
+        Command::Watch {
+            dir,
+            interval,
+            once,
+            max_events,
+            timeout,
+        } => {
+            watch::watch(&dir, interval, once, max_events, timeout)?;
         }
         Command::Thumb {
             path,

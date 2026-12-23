@@ -15,7 +15,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 | Surface | Status |
 | --- | --- |
-| CLI (`peekaboo`) | M0/M2 — `info`, `list`, `compare`, `pick-color`, `thumb`, `budget`; see [CLI.md](CLI.md) |
+| CLI (`peekaboo`) | M0/M2 — `info`, `list`, `compare`, `pick-color`, `watch`, `thumb`, `budget`; see [CLI.md](CLI.md) |
 | MCP server (`peekaboo-mcp`, stdio) | M2 — 3 read-only + 3 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | planned, M1 |
 

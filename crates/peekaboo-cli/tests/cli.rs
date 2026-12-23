@@ -276,3 +276,81 @@ fn cli_list_compare_and_pick_color() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn cli_watch_emits_json_events_and_exits_cleanly() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-watch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    // --once: emit current images as events and exit (read-only).
+    let a = dir.join("a.png");
+    image::RgbImage::from_fn(16, 12, |_, _| image::Rgb([1, 2, 3]))
+        .save(&a)
+        .unwrap();
+    let once = Command::new(bin)
+        .args(["watch", dir.to_str().unwrap(), "--once"])
+        .output()
+        .unwrap();
+    assert!(once.status.success(), "{:?}", once.stderr);
+    let once_text = String::from_utf8_lossy(&once.stdout).into_owned();
+    let lines: Vec<&str> = once_text.lines().collect();
+    assert_eq!(lines.len(), 1);
+    let ev: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(ev["event"], "image");
+    assert_eq!(ev["schema_version"], 1);
+    assert_eq!(ev["image"]["width"], 16);
+    assert_eq!(ev["image"]["height"], 12);
+
+    // Poll mode: wait for the `ready` line, then add a new image; exit on --max-events.
+    use std::io::{BufRead, BufReader};
+    let mut child = Command::new(bin)
+        .args([
+            "watch",
+            dir.to_str().unwrap(),
+            "--interval",
+            "20",
+            "--max-events",
+            "1",
+            "--timeout",
+            "5000",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ready_line = String::new();
+    stdout.read_line(&mut ready_line).unwrap();
+    let ready: Value = serde_json::from_str(ready_line.trim()).unwrap();
+    assert_eq!(ready["event"], "ready");
+    assert_eq!(ready["existing"], 1);
+
+    let b = dir.join("b.png");
+    image::RgbImage::from_fn(8, 8, |_, _| image::Rgb([9, 9, 9]))
+        .save(&b)
+        .unwrap();
+    let mut image_line = String::new();
+    stdout.read_line(&mut image_line).unwrap();
+    let image_ev: Value = serde_json::from_str(image_line.trim()).unwrap();
+    assert_eq!(image_ev["event"], "image");
+    assert_eq!(image_ev["image"]["path"], b.display().to_string());
+    drop(stdout);
+    assert!(child.wait().unwrap().success());
+
+    // --timeout exits cleanly with no new images and no daemon left behind.
+    let timed = Command::new(bin)
+        .args(["watch", dir.to_str().unwrap(), "--timeout", "50"])
+        .output()
+        .unwrap();
+    assert!(timed.status.success(), "{:?}", timed.stderr);
+    let timed_text = String::from_utf8_lossy(&timed.stdout).into_owned();
+    let lines: Vec<&str> = timed_text.lines().collect();
+    assert_eq!(lines.len(), 1);
+    let ready: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(ready["event"], "ready");
+    assert_eq!(ready["existing"], 2);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
