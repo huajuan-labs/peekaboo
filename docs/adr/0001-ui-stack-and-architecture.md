@@ -1,7 +1,7 @@
 # ADR 0001 — UI stack and crate architecture
 
 - Date: 2026-12-23
-- Status: accepted; **M0.5 gate FAILED on macOS Retina (2026-12-23) — the shell switches to GPUI per the gate rule below**; footprint criterion amended 2026-12-23 (baseline-relative, see Amendment)
+- Status: accepted; **shell confirmed: GPUI (2026-12-23, after the CPUI M0.5 gate failed on macOS Retina and the M0.5b GPUI spike)**; footprint criterion amended 2026-12-23 and re-baselined 2026-12-23b (baseline-relative, see Amendments)
 
 中文摘要：UI 外壳选 **CPUI**（纯 CPU 渲染、即时模式）；图像画布自己写软件渲染，放在 `core` 里，外壳保持可替换。M0.5 用大图缩放实测验证，不达标就换 GPUI，`core` / `cli` / `mcp` 不受影响。
 
@@ -99,6 +99,13 @@ Note: GPUI's `img()` / `RenderImage` path currently costs two copies of our fram
 - Re-anchored numbers on the reference Mac (M4 Retina): same-build no-image baseline 239 MB peak / 215 MB steady; image working set ≤ 60 MB ⇒ total **≤ 299 MB peak / ≤ 275 MB steady** for the 50 MP 1:1 case.
 - Measured in M05B-05 (commit `7a5506a`, [m0.5-report.md](../spikes/m0.5-report.md) §M0.5b GPUI gate re-run): 50 MP at 1:1 **251 MB peak / 240 MB steady** ⇒ image working set **12 MB — PASS**; frame time p95 **4.14 ms — PASS**; window visible **183 ms vs ≤ 150 ms — FAIL**, still open (bare GPUI window 140.7 ms; ~40 ms is manifest + overview load before the window is shown).
 - When the per-frame upload path changes (e.g. a persistent texture instead of a new `RenderImage` each frame), re-baseline again in a new dated section.
+
+## Confirmation — 2026-12-23 (M05B-06)
+
+- **Shell confirmed: GPUI** (`gpui = "=0.2.2"` in the spike, `runtime_shaders`). CPUI stays gated out (66.0 MB swapchain IOSurfaces, 160–222 ms bare window, 253–318 ms full-screen app).
+- Basis: M05B-01/02 GPUI baseline and full-display footprint ([m0.5b-report.md](../spikes/m0.5b-report.md)), M05B-04 canvas / tile cache / viewport ported to the GPUI shell (`spikes/m05b-gpui`, `gpui_viewer`), M05B-05 gate re-run ([m0.5-report.md](../spikes/m0.5-report.md) §M0.5b GPUI gate re-run).
+- Result at confirmation: frame time p95 **4.14 ms PASS** (≤ 16 ms); image working set **12 MB PASS** (≤ 60 MB over the same-build baseline); 50 MP 1:1 total **251 MB peak / 240 MB steady** within the re-anchored budget; **window visible 183 ms FAIL** (≤ 150 ms) — the one open criterion, carried into M1 (bare GPUI full-display window 140.7 ms; ~40 ms is manifest + overview load before the window is shown).
+- Spike code stays under `spikes/` (own `[workspace]`, excluded from the main Cargo workspace); nothing from `spikes/` is linked into `core` / `cli` / `mcp` / `app`.
 
 ## Consequences
 

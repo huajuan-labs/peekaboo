@@ -34,7 +34,11 @@ A 50 MP JPEG (roughly 8688 × 5792). If no photo that large is available, upscal
 | process start → window visible | ≤ 150 ms |
 | builds on ubuntu-latest / windows-latest / macos-latest | green |
 
-Any failure means the shell switches to GPUI, per ADR 0001. `core`, `cli` and `mcp` are unaffected either way.
+Any failure means the shell switches to GPUI, per ADR 0001. `core`, `cli` and `mcp` are unaffected either way. The footprint criterion was later amended to baseline-relative (ADR 0001, 2026-12-23 / 2026-12-23b) because both shells exceed 60 MB on Retina swapchain surfaces alone.
+
+## Outcome (2026-12-23)
+
+The gate **failed on macOS Retina** (1:1 footprint 118.6 MiB, window visible 253–318 ms; pan p95 3.83 ms passed). Per ADR 0001 the shell switched to **GPUI**, which the M0.5b spike confirmed: baseline ([m0.5b-report](spikes/m0.5b-report.md)), canvas/tile-cache port, and the gate re-run ([m0.5-report §M0.5b GPUI gate re-run](spikes/m0.5-report.md#m05b-gpui-gate-re-run-m05b-05): frame p95 4.14 ms PASS, image working set 12 MB PASS, 1:1 251 MB peak / 240 MB steady, window visible 183 ms FAIL — open).
 
 ## Deliverable
 

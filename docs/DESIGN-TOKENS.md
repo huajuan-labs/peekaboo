@@ -162,7 +162,7 @@ The draft's main window is `title bar` → `main (canvas + sidebar)` → full-wi
 
 ## Proposed additions (not in the Ardot draft)
 
-The draft only draws resting states plus one active/selected state per surface. These are the minimum extras CPUI needs; treat them as proposals until confirmed.
+The draft only draws resting states plus one active/selected state per surface. These are the minimum extras the GPUI shell needs; treat them as proposals until confirmed.
 
 | Token | Proposed value | Why |
 | --- | --- | --- |

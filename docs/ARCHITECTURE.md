@@ -1,12 +1,12 @@
 # Architecture
 
-> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; decoding, tile cache, viewport math, software framebuffer and the GPU shell are not implemented yet. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)), so the shell switches to GPUI per [ADR 0001](adr/0001-ui-stack-and-architecture.md); M0.5b confirms the GPUI baseline. Every number below is a design target until measured.
+> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; decoding, tile cache, viewport math, software framebuffer and the GPU shell are not implemented yet. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)); the M0.5b GPUI spike completed ([report](spikes/m0.5b-report.md)) and **GPUI is the confirmed shell** per [ADR 0001](adr/0001-ui-stack-and-architecture.md). Open gap from the gate re-run: window visible 183 ms vs ≤ 150 ms. Every number below is a design target until measured.
 
 ## Stack
 
 | Layer | Choice | Why |
 | --- | --- | --- |
-| UI shell | **GPUI** (Zed) — fallback activated after the CPUI M0.5 gate failed on Retina | Shell stays thin and replaceable; M0.5b measures GPUI's own baseline before the canvas is ported |
+| UI shell | **GPUI** (Zed) — confirmed shell (ADR 0001) after the CPUI M0.5 gate failed on Retina | Shell stays thin and replaceable; the M0.5b spike ported the canvas to GPUI and re-ran the gate (`spikes/m05b-gpui`) |
 | Evaluated and gated out | CPUI 0.4.x (CPU-rendered, immediate mode) | Own Retina full-screen window costs 66 MB of IOSurfaces and 160–222 ms to appear; software renderer still met its 16 ms p95 target (3.83 ms) |
 | Image canvas | In-house software renderer in `core` (CPU framebuffer, tiled blit) | The canvas is the product; keeping it in `core` makes the shell replaceable |
 | Decoding | `image` (png + jpeg) as the M0 baseline; `zune-*` swap decided by benchmark in M2 | Avoids premature dependency churn |
@@ -24,7 +24,7 @@ crates/
   peekaboo-core/   lib   decoding, tile cache, quota manager, viewport math, software framebuffer
   peekaboo-cli/    bin   `peekaboo` — JSON CLI (info, thumb, budget, ...)
   peekaboo-mcp/    bin   `peekaboo-mcp` — thin MCP stdio adapter over core
-  peekaboo-app/    bin   `peekaboo-gui` — GPUI shell: window, toolbar, sidebar, shortcuts (pending M0.5b)
+  peekaboo-app/    bin   `peekaboo-gui` — GPUI shell: window, toolbar, sidebar, shortcuts (lands in M1)
   peekaboo-ai-*/   bin   optional sidecars, separate processes, downloaded on demand
 ```
 

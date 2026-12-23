@@ -18,9 +18,9 @@ Most image viewers trade your RAM and patience for features you never asked for:
 - **Agent-native** — a machine-readable CLI today, an MCP server next
 - **MIT licensed**, forever free for the core viewer
 
-## Stack (M0.5 gate failed on macOS Retina — shell switching to GPUI)
+## Stack (shell confirmed: GPUI)
 
-- **UI shell:** **GPUI** (Zed) — the fallback chosen by [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) after the CPUI 0.4.3 gate failed on 2026-12-23; confirmation pending the M0.5b GPUI spike
+- **UI shell:** **GPUI** (Zed) — the confirmed shell per [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md), after the CPUI 0.4.3 gate failed on macOS Retina and the M0.5b GPUI spike (baseline, full-display footprint, canvas port, gate re-run) completed. Open gap: window visible 183 ms vs ≤ 150 ms
 - **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable (3.83 ms p95 while panning a 50 MP image at 300 % on Retina)
 - **Evaluated and gated out:** CPUI 0.4.x — CPU-rendered, immediate mode; its own Retina full-screen window costs 66 MB of IOSurfaces and 160–222 ms to appear
 - **CLI / MCP:** pure Rust, JSON, no UI dependency
@@ -69,13 +69,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | Doc | What it covers |
 | --- | --- |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | stack, crate layout, frame pipeline, memory budget, hard rules |
-| [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md) | why CPUI, what was rejected, the gate criteria |
+| [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md) | UI stack decision: GPUI confirmed, CPUI gated out, gate criteria and amendments |
 | [docs/CLI.md](docs/CLI.md) | every subcommand, JSON fields, exit codes, planned commands |
 | [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md) | CLI/MCP contract, read-only default, planned MCP tools |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | toolchain, commands, layout, dependency rules, fixtures |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | how to measure on each OS, measured numbers vs targets |
 | [docs/SPIKE-M0.5.md](docs/SPIKE-M0.5.md) | the CPUI spike plan and its pass criteria |
-| [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | UI design tokens for the CPUI shell: color, type, spacing, sizes, a11y notes |
+| [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | UI design tokens for the GPUI shell: color, type, spacing, sizes, a11y notes |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | artifacts, signing, package managers, release checklist |
 | [dev-loop/README.md](dev-loop/README.md) | requirement backlog, iteration protocol, `dev_loop.py` commands |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | hard rules and PR workflow |
@@ -90,7 +90,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | --- | --- | --- |
 | M0 | Repo, CLI skeleton, benchmarks, CI | in progress (package-manager distribution left) |
 | M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switches to GPUI** |
-| M0.5b | GPUI baseline + canvas port, re-run the gate | next |
+| M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame p95 4.14 ms PASS, image working set 12 MB PASS, 1:1 251 MB peak / 240 MB steady, window visible 183 ms FAIL — open) |
 | M1 | GPUI shell + software tile renderer, quota manager, file association | planned |
 | M2 | CLI + MCP server (`open_image`, `ocr`, `compare`, `pick_color`) | planned |
 | M3 | Batch convert/rename, EXIF, color management | planned |
