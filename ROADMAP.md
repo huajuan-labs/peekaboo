@@ -34,7 +34,7 @@
 
 ## M1 — Viewer core
 
-- [ ] In-house software renderer in `core`: tiled blit, zoom / pan / rotate / fit / 1:1 (viewport math, framebuffer + tiled blit, LRU tile cache, streaming visible+neighbour display and dirty-rect repaint done)
+- [x] In-house software renderer in `core`: tiled blit, zoom / pan / rotate / fit / 1:1 (viewport math, framebuffer + tiled blit, LRU tile cache, streaming visible+neighbour display and dirty-rect repaint done)
 - [x] Tile decoder and LRU tile cache under a hard quota (`peekaboo-core::cache`)
 - [x] Streaming display: viewport + neighbour tiles only (`peekaboo-core::stream`)
 - [x] Quota manager enforcing the lean / default / roomy profiles (`peekaboo-core::quota`, `peekaboo budget --profile`)
@@ -43,6 +43,7 @@
 - [x] Thumbnail strip with scaled decoding for JPEG
 - [x] Keyboard and trackpad gestures
 - [x] File association on macOS, Windows and Linux
+- [ ] Publish GUI benchmark numbers (idle, cold start, 50 MP peak) on macOS and Windows (M1-14; macOS published, Windows pending)
 
 ## M2 — Agent-native
 

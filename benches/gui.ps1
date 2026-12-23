@@ -19,6 +19,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 trap {
+    Write-Output ("DEBUG line={0} pos={1} stack={2} msg={3}" -f $_.InvocationInfo.ScriptLineNumber, $_.InvocationInfo.PositionMessage, $_.ScriptStackTrace, $_.Exception.Message)
     Write-Error ("gui.ps1 line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message)
     exit 1
 }
