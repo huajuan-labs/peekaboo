@@ -50,7 +50,7 @@ cargo run --bin peekaboo --release -- budget
 }
 ```
 
-Supported formats today: PNG and JPEG. Full field reference and planned commands: [docs/CLI.md](docs/CLI.md).
+Supported formats today: PNG and JPEG. Full field reference: [docs/CLI.md](docs/CLI.md).
 
 Measured on macOS (release build, v0.1.0 baseline, commit `dcdbadb`): binaries `peekaboo` **2.87 MiB**, `peekaboo-mcp` **2.84 MiB**, `peekaboo-gui` **3.47 MiB**; `info` **2.91 MB / 4.56 ms**, `thumb` on a 50 MP JPEG **31.95 MB / 283.3 ms**, GUI window visible **140.2 ms** (50 MP footprint **144.0 MB**, +3.0 MB over idle). Frozen baseline: [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for gates, stretch targets and the optimization log.
 
@@ -72,7 +72,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | --- | --- |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | stack, crate layout, frame pipeline, memory budget, hard rules |
 | [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md) | UI stack decision: GPUI confirmed, CPUI gated out, gate criteria and amendments |
-| [docs/CLI.md](docs/CLI.md) | every subcommand, JSON fields, exit codes, planned commands |
+| [docs/CLI.md](docs/CLI.md) | every subcommand, JSON fields, exit codes |
 | [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md) | CLI/MCP contract, read-only default, planned MCP tools |
 | [`skills/peekaboo/SKILL.md`](skills/peekaboo/SKILL.md) | host-neutral agent skill for the JSON CLI and MCP stdio server |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | toolchain, commands, layout, dependency rules, fixtures |

@@ -2,7 +2,7 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0/M2/M3. Nine subcommands exist today, all emitting JSON on stdout with a `schema_version` field; `peekaboo view` is still planned.
+Status: M0/M1/M2/M3. Ten subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
 
 ## Conventions
 
@@ -168,24 +168,28 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
 }
 ```
 
+### `peekaboo view <PATH> [--profile lean|default|roomy]`
+
+Launches `peekaboo-gui` with `<PATH>` (an image file or folder) and waits for it to exit — **foreground only, no daemon or background process**. `<PATH>` must exist; the GUI binary is looked up next to `peekaboo` (`peekaboo-gui`, or `peekaboo-gui.exe` on Windows), or at the path in `PEEKABOO_GUI` (useful for custom installs and tests). `--profile` is validated by the CLI and forwarded to the GUI. The CLI captures the child's output so stdout stays JSON and stderr stays structured error JSON.
+
+Result: `{"gui": "<gui path>", "path": "<requested path>", "exit_code": 0, "schema_version": 1}`.
+
+Exit codes: `0` the GUI exited cleanly; `1` runtime error — `io_error` if `<PATH>` or the GUI binary does not exist, `invalid_argument` for an unknown `--profile`, `error` if the GUI exited non-zero (its stderr text is included in the error message); `2` usage/argument error from clap. The GUI itself is macOS-only in this build; on other platforms its binary prints a diagnostic and exits 1.
+
 ## Viewer shell (`peekaboo-gui`)
 
 ```text
-peekaboo-gui [--cache-dir DIR] [--folder DIR] [--profile lean|default|roomy]
+peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--profile lean|default|roomy]
 ```
 
+- `PATH` is an optional image file or folder from the OS file association; a file opens its parent folder's thumbnail strip and selects that file, a folder opens directly as the strip folder.
+
 - `--cache-dir DIR` opens a prepared tile directory (`manifest.json` + raw tiles + overview).
-- `--folder DIR` lists the `.jpg` / `.jpeg` / `.png` images in `DIR` (sorted) in the thumbnail strip. Opening a prepared image whose manifest records `source_file` automatically shows that image's folder and selects it. Click a thumbnail or press `←` / `→` to select; the strip is virtualised and decodes only the visible window (plus two-item overscan) on a background executor.
+- `--folder DIR` lists the `.jpg` / `.jpeg` / `.png` images in `DIR` (sorted) in the thumbnail strip. Opening a prepared image whose manifest records `source_file` automatically shows that image's folder and selects it. Click a thumbnail or press `[` / `]` (PageUp/PageDown) to select; drag, wheel/pinch or arrow keys pan/zoom the canvas. The strip is virtualised and decodes only the visible window (plus two-item overscan) on a background executor.
 - **Thumbnails** decode at 72 logical px (144 physical px on Retina) through `thumbnail_rgba` (scaled JPEG IDCT, full decode for PNG) and live in a byte-capped LRU of `thumbnail_cache_mb` (`lean` 8 / `default` 12 / `roomy` 24 MiB); GPU textures are dropped when cache entries are evicted. Corrupt or oversized files stay as placeholders and are not retried.
 - `--profile NAME` picks the memory budget profile; its `tile_cache_mb` is the tile-cache quota: `lean` 32 MiB, `default` (default) 48 MiB, `roomy` 96 MiB. The same value is available to embedders as `PreparedImage::open(dir, quota_bytes)` / `StreamRenderer::new(grid, decoder, quota_bytes)`; the core fallback is `DEFAULT_CACHE_QUOTA_BYTES` (32 MiB).
 - **Startup is lazy**: the first frame loads only the tiles visible at 1:1 (the loaded footprint), and the one-tile neighbour ring is prefetched from the first viewport change onward (the panning working set). `StreamRenderer::with_startup_prefetch(true)` restores eager ring prefetch for callers that want it.
 - **Dirty-rect repaint**: `PreparedImage::render_dirty` / `StreamRenderer::render_dirty` skip idle frames (no tile decode, no blit, no dirty rect) and repaint only the union of the old and new image rects on viewport changes; pending framebuffer damage is repaired locally. `peekaboo-gui` uploads only when a dirty rect exists, converts only the dirty rows to BGRA, and ignores commands that leave the viewport unchanged. GPUI 0.2.2 `RenderImage`s are immutable, so a changed frame still swaps in a fresh GPU texture.
-
-## Planned commands
-
-| Command | Purpose |
-| --- | --- |
-| `peekaboo view <PATH>` | open the GUI |
 
 ## Compatibility promises we intend to keep
 

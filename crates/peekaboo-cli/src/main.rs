@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod batch;
+mod view;
 mod watch;
 
 /// Additive schema version carried by every JSON success and error object.
@@ -176,6 +177,14 @@ enum Command {
         #[arg(long, default_value = "default")]
         profile: String,
     },
+    /// Launch the GUI shell with the given image or folder (foreground, no daemon).
+    View {
+        /// Image file or folder to open in peekaboo-gui
+        path: PathBuf,
+        /// Memory profile forwarded to peekaboo-gui
+        #[arg(long)]
+        profile: Option<String>,
+    },
 }
 
 pub(crate) fn collect_images(dir: &Path) -> Result<Vec<peekaboo_core::ImageInfo>, Box<dyn Error>> {
@@ -254,6 +263,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 )
             })?;
             emit(&peekaboo_core::Budget::for_profile(profile), !compact);
+        }
+        Command::View { path, profile } => {
+            if let Some(name) = &profile {
+                peekaboo_core::Profile::parse(name).ok_or_else(|| {
+                    CliError::boxed(
+                        "invalid_argument",
+                        format!("unknown profile '{name}' (expected lean, default or roomy)"),
+                    )
+                })?;
+            }
+            let result = view::run_view(&path, profile.as_deref())?;
+            emit(&result, !compact);
         }
     }
     Ok(())

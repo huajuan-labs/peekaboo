@@ -426,3 +426,84 @@ fn cli_batch_dry_run_and_opt_in_execution() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn view_rejects_missing_path_bad_profile_and_missing_gui() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-view-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("sample.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3]))
+        .save(&png)
+        .unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    assert_error_json(
+        &Command::new(bin)
+            .args(["view", dir.join("nope.png").to_str().unwrap()])
+            .output()
+            .unwrap(),
+        "io_error",
+    );
+    assert_error_json(
+        &Command::new(bin)
+            .args(["view", png.to_str().unwrap(), "--profile", "huge"])
+            .output()
+            .unwrap(),
+        "invalid_argument",
+    );
+    assert_error_json(
+        &Command::new(bin)
+            .env("PEEKABOO_GUI", dir.join("missing-gui"))
+            .args(["view", png.to_str().unwrap()])
+            .output()
+            .unwrap(),
+        "io_error",
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn view_launches_gui_with_path_and_profile() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("peekaboo-view-ok-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("sample.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3]))
+        .save(&png)
+        .unwrap();
+    let args_file = dir.join("args.txt");
+    let script = dir.join("fake-gui.sh");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n",
+            args_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let out = Command::new(bin)
+        .env("PEEKABOO_GUI", &script)
+        .args(["view", png.to_str().unwrap(), "--profile", "lean"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["exit_code"], 0);
+    assert_eq!(v["path"], png.to_string_lossy().as_ref());
+    assert_eq!(v["gui"], script.to_string_lossy().as_ref());
+
+    let received = std::fs::read_to_string(&args_file).unwrap();
+    let args: Vec<&str> = received.lines().collect();
+    assert_eq!(args, vec![png.to_str().unwrap(), "--profile", "lean"]);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
