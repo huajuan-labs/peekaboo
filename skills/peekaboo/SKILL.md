@@ -29,6 +29,9 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
 - **Budget** — enforced memory caps: `peekaboo budget [--profile lean|default|roomy]` / MCP `budget`.
 - **Opt-in writes** — convert to PNG/JPEG or rename: MCP `convert` / `rename` with
   `--allow-writes`. Never call these unless the user or host explicitly authorised a write.
+- **Optional AI packs (M4-04)** — `peekaboo pack list` is offline and read-only; `install` requires
+  `--allow-writes`, `run` requires an installed pack (or `--allow-download` for on-demand HTTPS
+  download with SHA-256 verification). Never install or download a pack without explicit authorisation.
 
 ## Core rules (read these before calling anything)
 
@@ -42,7 +45,8 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
    from the memory profile), so crafted headers and decompression bombs fail cleanly.
 4. **stdout is JSON, stderr is structured error JSON.** On failure stdout stays empty and stderr
    is `{"schema_version":1,"error":{"code":…,"message":…}}` with exit code 1 (codes:
-   `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `decode_error`, `error`). Every
+   `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `decode_error`, `pack_not_found`,
+   `pack_missing`, `pack_download_error`, `pack_error`, `error`). Every
    subcommand accepts `--json` (before or after the name) for compact output.
 5. **Stable field names + `schema_version: 1`.** Every JSON object carries `schema_version`; changes
    are additive within a minor version.
@@ -57,6 +61,8 @@ peekaboo pick-color a.jpg --at 5,7        # RGBA + #rrggbb
 peekaboo histogram a.jpg --buckets 32     # 32-bucket RGB + luma counts
 peekaboo budget --profile lean            # enforced caps: lean 96 / default 140 / roomy 256 MB
 peekaboo thumb photo.jpg --size 128 --allow-writes   # -> {"path": "photo_thumb.png"}
+peekaboo pack list                                   # offline, read-only
+peekaboo pack run ocr --request '{"op":"ocr"}'       # installed pack only
 ```
 
 - `thumb` options: `--size N` (longest edge, default 128), `--out PATH` (default
@@ -89,8 +95,8 @@ carry no `id` and get no response. Tool results are JSON text in `content[0].tex
 | `convert` | no | `path`, `out` (`.png` / `.jpg`) | `{"path": out, "format": "Png" \| "Jpeg"}` |
 | `rename` | no | `from`, `to` (must not exist) | `{"from": from, "to": to}` |
 
-More planned tools (`compare_images`, `pick_color`, `ocr`) are not implemented yet — do not assume
-they exist. Check `tools/list` at runtime.
+`compare_images`, `pick_color` and `ocr` are also available; check `tools/list` at runtime for the
+current set.
 
 ## Choosing between CLI and MCP
 
@@ -104,4 +110,5 @@ they exist. Check `tools/list` at runtime.
 - `docs/CLI.md` — command contract, JSON schemas, exit codes.
 - `docs/AGENT-NATIVE.md` — principles, tool list, protocol rules.
 - `docs/ARCHITECTURE.md` — memory budget and component caps.
+- `docs/PACKS.md` — opt-in sidecar pack lifecycle, manifest schema and offline guarantees.
 - `SECURITY.md` — threat model and opt-in write policy.

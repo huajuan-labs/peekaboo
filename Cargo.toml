@@ -5,12 +5,14 @@ members = [
     "crates/peekaboo-cli",
     "crates/peekaboo-mcp",
     "crates/peekaboo-app",
+    "crates/peekaboo-packs",
 ]
 default-members = [
     "crates/peekaboo-core",
     "crates/peekaboo-cli",
     "crates/peekaboo-mcp",
     "crates/peekaboo-app",
+    "crates/peekaboo-packs",
 ]
 exclude = ["spikes/*"]
 
@@ -28,6 +30,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 zune-jpeg = "0.5"
 memmap2 = "0.9"
 peekaboo-core = { path = "crates/peekaboo-core" }
+peekaboo-packs = { path = "crates/peekaboo-packs" }
 
 [profile.release]
 lto = "fat"

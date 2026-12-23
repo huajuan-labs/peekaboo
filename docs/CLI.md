@@ -2,14 +2,14 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0/M1/M2/M3. Twelve subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
+Status: M0/M1/M2/M3/M4. Thirteen subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
 
 ## Conventions
 
 - **stdout carries data only.** Every subcommand emits JSON by default; `--json` is accepted on any subcommand (before or after the name) and forces single-line compact JSON.
 - **Every JSON object carries `schema_version` (currently `1`).** Field names are stable; changes are additive within a minor version.
 - **stderr carries diagnostics as structured error JSON.** On a runtime failure the process prints `{"schema_version":1,"error":{"code":"<code>","message":"<text>"}}` to stderr and exits with code 1; stdout stays empty. Argument-parse errors from clap exit 2 with plain text.
-  - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `decode_error`, `error` (fallback).
+  - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_error`, `error` (fallback).
 - **No pixel data is decoded unless the command says so.** `info`, `list` and `budget` are header-only; `compare` and `pick-color` decode through `DecodeLimits` / the tile pipeline.
 - Exit codes: `0` success, `1` runtime error, `2` usage/argument error.
 
@@ -185,6 +185,26 @@ each tile after accumulation. Header and decode honour `DecodeLimits`. Result:
 Exit codes: `0` success, `1` `invalid_argument` for out-of-range options or `io_error` /
 `limit_error` / `decode_error` for the input, `2` usage error.
 
+### `peekaboo pack <list|install|run|remove>` (M4-04)
+
+Opt-in lifecycle for optional AI sidecar packs; see [PACKS.md](PACKS.md). The core
+viewer works fully offline with no packs installed, and no pack is downloaded or
+started unless explicitly requested. The pack store is `PEEKABOO_PACKS_DIR` (or the
+platform data dir) and the manifest is `PEEKABOO_PACKS_MANIFEST` (or `<root>/packs.json`).
+Every pack is an HTTPS single-file payload verified by SHA-256 before installation.
+
+| Subcommand | Result | Opt-in / errors |
+| --- | --- | --- |
+| `pack list [--manifest PATH]` | `{"root":…,"manifest":…,"packs":[{"name","version","installed","path","sha256","idle_secs","description"}],"schema_version":1}` | Read-only and offline; never creates the store or downloads |
+| `pack install <NAME> [--manifest PATH] --allow-writes` | `{"name","version","path","sha256","downloaded","schema_version":1}` | `write_denied` without `--allow-writes`; `pack_not_found` if undeclared; `pack_download_error` on fetch/digest failure |
+| `pack run <NAME> --request <JSON> [--manifest PATH] [--allow-download]` | `{"pack","version","downloaded","response":<sidecar JSON>,"schema_version":1}` | `invalid_argument` if `--request` is not a JSON object; `pack_missing` if declared but absent/tampered; `--allow-download` downloads on demand first; `pack_error` on sidecar/protocol failure |
+| `pack remove <NAME> [--manifest PATH] --allow-writes` | `{"name","removed":bool,"schema_version":1}` | `write_denied` without `--allow-writes`; `invalid_argument` for a bad name |
+
+A sidecar speaks one JSON object per line over stdin/stdout and is killed after
+`idle_secs` (default 30) without requests. The CLI is one-shot, so its sidecar exits
+immediately after the response; long-lived hosts use `peekaboo_packs::PackSupervisor`
+for reuse and idle reaping.
+
 ### `peekaboo view <PATH> [--profile lean|default|roomy]`
 
 Launches `peekaboo-gui` with `<PATH>` (an image file or folder) and waits for it to exit — **foreground only, no daemon or background process**. `<PATH>` must exist; the GUI binary is looked up next to `peekaboo` (`peekaboo-gui`, or `peekaboo-gui.exe` on Windows), or at the path in `PEEKABOO_GUI` (useful for custom installs and tests). `--profile` is validated by the CLI and forwarded to the GUI. The CLI captures the child's output so stdout stays JSON and stderr stays structured error JSON.
@@ -213,4 +233,4 @@ peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--profile lean|default|roo
 
 - Field names are stable; changes are additive within a minor version.
 - `schema_version` is present on every JSON object (CLI and MCP tool results) before 1.0.
-- Commands are read-only by default; the only write command is `thumb --allow-writes`, which never overwrites the input file. MCP write tools likewise require `--allow-writes`.
+- Commands are read-only by default; `thumb --allow-writes` never overwrites the input file, and pack downloads/mutations require `--allow-writes` / `--allow-download`. MCP write tools likewise require `--allow-writes`.

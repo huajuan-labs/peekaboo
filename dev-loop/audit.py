@@ -9,6 +9,8 @@ Runs offline with the Python standard library plus `cargo metadata` and
   * INF-02: every direct dependency is MIT or Apache-2.0, and no runtime, GC,
     WebView, JS engine or bundled model-weight crate reaches `core`.
   * INF-03: `dev-loop/backlog.toml` passes `dev_loop.py lint`.
+  * M4-04: the core viewer (core / app / mcp) never depends on `peekaboo-packs`,
+    and no Rust source sends telemetry or performs update checks.
 
 Exit 0 on success, 1 on any violation.
 """
@@ -172,6 +174,7 @@ def self_test() -> None:
     assert spdx_allows("MIT OR Apache-2.0 OR Zlib")
     assert not spdx_allows("GPL-3.0")
     assert not spdx_allows(None)
+    assert any(m in "send_telemetry()" for m in TELEMETRY_MARKERS)
     # Synthetic core graph containing a forbidden network crate must be rejected.
     fake_meta = {
         "packages": [
@@ -197,6 +200,49 @@ def self_test() -> None:
     print("ok  self-test: audit rejects forbidden deps and licences")
 
 
+TELEMETRY_MARKERS = (
+    "telemetry", "analytics", "posthog", "sentry", "mixpanel",
+    "check_for_update", "update_check", "send_event", "track_event",
+)
+VIEWER_CRATES = ("peekaboo-core", "peekaboo-app", "peekaboo-mcp")
+
+
+def check_m4_04(meta: dict) -> None:
+    """AI packs are opt-in sidecars: viewer crates never link them; no telemetry."""
+    pkgs = {p["id"]: p for p in meta["packages"]}
+    for viewer in VIEWER_CRATES:
+        pid = next(
+            (p["id"] for p in meta["packages"] if p["name"] == viewer and p["source"] is None),
+            None,
+        )
+        if pid is None:
+            fail(f"M4-04: workspace crate '{viewer}' not found")
+        for rid in reachable_from(pid, meta["resolve"]["nodes"]):
+            if pkgs[rid]["name"] == "peekaboo-packs":
+                fail(f"M4-04: '{viewer}' depends on peekaboo-packs (must stay offline)")
+    packs_pid = next(
+        (p["id"] for p in meta["packages"] if p["name"] == "peekaboo-packs" and p["source"] is None),
+        None,
+    )
+    if packs_pid is None:
+        fail("M4-04: workspace crate 'peekaboo-packs' not found")
+    for rid in reachable_from(packs_pid, meta["resolve"]["nodes"]):
+        name = pkgs[rid]["name"]
+        if name == "peekaboo-packs":
+            continue
+        pat = matches_any(name, CORE_BINARY_FORBIDDEN)
+        if pat:
+            fail(f"M4-04: peekaboo-packs links forbidden crate '{name}' (matched '{pat}')")
+
+    for path in (ROOT / "crates").glob("peekaboo-*/src/**/*.rs"):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("//", 1)[0]
+            for marker in TELEMETRY_MARKERS:
+                if marker in code.lower():
+                    fail(f"M4-04: telemetry/update-check marker '{marker}' in {path.relative_to(ROOT)}:{lineno}")
+    print("ok  M4-04: viewer crates offline, no telemetry or update checks, packs sidecar-free")
+
+
 def main() -> None:
     if "--self-test" in sys.argv:
         self_test()
@@ -205,6 +251,7 @@ def main() -> None:
     core_transitive = check_inf_01(meta)
     check_inf_02(meta, core_transitive)
     check_inf_03()
+    check_m4_04(meta)
     print("audit OK")
 
 

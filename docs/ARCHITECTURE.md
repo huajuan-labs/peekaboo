@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; `core` has viewport math, an RGBA framebuffer with tile/overview blitting, a bounded LRU tile cache (raw tile files mapped read-only via `mmap` so the OS can reclaim clean pages), a streaming renderer that keeps only visible tiles plus a neighbour ring resident and repaints only dirty rectangles (`peekaboo-core::{viewport, render, cache, stream}`), a prepared tile source (`prepared`), JPEG scaled-decode thumbnails and the virtualised strip model (`thumb`, `strip`) and the quota manager (`quota`). `peekaboo-app` now ships the macOS GPUI shell (window, toolbar, info sidebar, shortcuts, thumbnail strip) that paints the core framebuffer and forwards input. A decoder pipeline that turns arbitrary image files into tiles is not implemented yet; the shell opens prepared tile directories. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)); the M0.5b GPUI spike completed ([report](spikes/m0.5b-report.md)) and **GPUI is the confirmed shell** per [ADR 0001](adr/0001-ui-stack-and-architecture.md). The GPUI shell window becomes visible in 140.2 ms (within the ≤ 150 ms gate; the ≤ 100 ms stretch target remains open). Every number below is a design target until measured.
+> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app` / `packs`) is implemented; `core` has viewport math, an RGBA framebuffer with tile/overview blitting, a bounded LRU tile cache (raw tile files mapped read-only via `mmap` so the OS can reclaim clean pages), a streaming renderer that keeps only visible tiles plus a neighbour ring resident and repaints only dirty rectangles (`peekaboo-core::{viewport, render, cache, stream}`), a prepared tile source (`prepared`), JPEG scaled-decode thumbnails and the virtualised strip model (`thumb`, `strip`) and the quota manager (`quota`). `peekaboo-app` now ships the macOS GPUI shell (window, toolbar, info sidebar, shortcuts, thumbnail strip) that paints the core framebuffer and forwards input. A decoder pipeline that turns arbitrary image files into tiles is not implemented yet; the shell opens prepared tile directories. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)); the M0.5b GPUI spike completed ([report](spikes/m0.5b-report.md)) and **GPUI is the confirmed shell** per [ADR 0001](adr/0001-ui-stack-and-architecture.md). The GPUI shell window becomes visible in 140.2 ms (within the ≤ 150 ms gate; the ≤ 100 ms stretch target remains open). Every number below is a design target until measured.
 
 ## Stack
 
@@ -25,10 +25,11 @@ crates/
   peekaboo-cli/    bin   `peekaboo` — JSON CLI (info, thumb, budget, ...)
   peekaboo-mcp/    bin   `peekaboo-mcp` — thin MCP stdio adapter over core
   peekaboo-app/    bin   `peekaboo-gui` — GPUI shell: window, toolbar, sidebar, shortcuts (macOS)
+  peekaboo-packs/  lib   M4-04 opt-in sidecar lifecycle: manifest, HTTPS+SHA-256 store, idle-reaping supervisor
   peekaboo-ai-*/   bin   optional sidecars, separate processes, downloaded on demand
 ```
 
-Dependency direction is one-way: `app → core`, `cli → core`, `mcp → core`. Nothing in `core` may depend on a UI crate, a windowing crate or a network stack. `core` must stay testable headlessly.
+Dependency direction is one-way: `app → core`, `cli → core`, `mcp → core`, and `cli → packs`. Nothing in `core` may depend on a UI crate, a windowing crate or a network stack; `core`, `app` and `mcp` never depend on `peekaboo-packs` (verified by `dev-loop/audit.py`). `core` must stay testable headlessly.
 
 ## Frame pipeline
 
@@ -67,7 +68,7 @@ Idle target with no image loaded: ≤ 40 MB.
 4. **`core` must not depend on any UI or windowing crate.**
 5. **New dependencies must be justified in the PR** with their binary-size and memory impact. Prefer `zune-*` over general-purpose `image` features where benchmarks support it.
 6. **Any capability added to the GUI must have a CLI/JSON equivalent.**
-7. **AI features are opt-in sidecars.** The core viewer must work fully offline with no downloads.
+7. **AI features are opt-in sidecars.** The core viewer must work fully offline with no downloads; packs are declared in a local manifest, fetched on demand over HTTPS with SHA-256 verification, and killed after idle ([PACKS.md](PACKS.md)).
 8. **Write operations from agent interfaces are opt-in.** Default to read-only.
 
 ## Verification

@@ -670,3 +670,131 @@ fn histogram_emits_channels_buckets_stride_and_structured_errors() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn pack_commands_are_offline_opt_in_and_structured() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-pack-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let packs_dir = dir.join("packs");
+    let manifest = dir.join("packs.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Loopback on an unused port: refuses immediately with no external network needed.
+    let manifest_json = json!({
+        "schema_version": 1,
+        "packs": [{
+            "name": "echo",
+            "version": "0.1.0",
+            "url": "https://127.0.0.1:1/peekaboo-echo",
+            "sha256": "0".repeat(64),
+            "binary": "peekaboo-echo",
+            "idle_secs": 1
+        }]
+    });
+    std::fs::write(&manifest, manifest_json.to_string()).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let run = |args: &[&str]| {
+        Command::new(bin)
+            .args(args)
+            .env("PEEKABOO_PACKS_DIR", &packs_dir)
+            .env("PEEKABOO_PACKS_MANIFEST", &manifest)
+            .output()
+            .unwrap()
+    };
+
+    let list = run(&["pack", "list"]);
+    assert!(list.status.success(), "stderr: {:?}", list.stderr);
+    let v: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["packs"].as_array().unwrap().len(), 1);
+    assert_eq!(v["packs"][0]["name"], "echo");
+    assert_eq!(v["packs"][0]["installed"], false);
+    assert!(
+        !packs_dir.exists(),
+        "list must never create or download packs"
+    );
+
+    assert_error_json(&run(&["pack", "install", "echo"]), "write_denied");
+    assert_error_json(&run(&["pack", "remove", "echo"]), "write_denied");
+    assert_error_json(
+        &run(&["pack", "run", "echo", "--request", "{\"op\":\"ping\"}"]),
+        "pack_missing",
+    );
+    assert_error_json(
+        &run(&["pack", "run", "unknown", "--request", "{}"]),
+        "pack_not_found",
+    );
+    assert_error_json(
+        &run(&["pack", "run", "echo", "--request", "[1,2]"]),
+        "invalid_argument",
+    );
+    assert_error_json(
+        &run(&["pack", "install", "echo", "--allow-writes"]),
+        "pack_download_error",
+    );
+    assert_error_json(
+        &run(&["pack", "run", "echo", "--request", "{}", "--allow-download"]),
+        "pack_download_error",
+    );
+
+    // The core viewer works with no pack store and no manifest at all.
+    let offline_dir = dir.join("never-created");
+    let png = dir.join("sample.png");
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]))
+        .save(&png)
+        .unwrap();
+    let info = Command::new(bin)
+        .args(["info", png.to_str().unwrap()])
+        .env("PEEKABOO_PACKS_DIR", &offline_dir)
+        .env_remove("PEEKABOO_PACKS_MANIFEST")
+        .output()
+        .unwrap();
+    assert!(info.status.success(), "stderr: {:?}", info.stderr);
+    let info_json: Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(info_json["width"], 4);
+    assert!(!offline_dir.exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script =
+            "#!/bin/sh\nwhile IFS= read -r line; do printf '{\"echo\":%s}\\n' \"$line\"; done\n";
+        let pack_bin = packs_dir.join("echo/0.1.0/peekaboo-echo");
+        std::fs::create_dir_all(pack_bin.parent().unwrap()).unwrap();
+        std::fs::write(&pack_bin, script).unwrap();
+        let mut perms = std::fs::metadata(&pack_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&pack_bin, perms).unwrap();
+
+        let sha = peekaboo_packs::sha256_file(&pack_bin).unwrap();
+        let mut spec = manifest_json.clone();
+        spec["packs"][0]["sha256"] = json!(sha);
+        std::fs::write(&manifest, spec.to_string()).unwrap();
+
+        let listed: Value = serde_json::from_slice(&run(&["pack", "list"]).stdout).unwrap();
+        assert_eq!(listed["packs"][0]["installed"], true);
+
+        let called = run(&["pack", "run", "echo", "--request", "{\"op\":\"ping\"}"]);
+        assert!(called.status.success(), "stderr: {:?}", called.stderr);
+        let result: Value = serde_json::from_slice(&called.stdout).unwrap();
+        assert_eq!(result["schema_version"], 1);
+        assert_eq!(result["pack"], "echo");
+        assert_eq!(result["downloaded"], false);
+        assert_eq!(result["response"]["echo"]["op"], "ping");
+
+        let removed = run(&["pack", "remove", "echo", "--allow-writes"]);
+        assert!(removed.status.success(), "stderr: {:?}", removed.stderr);
+        let removed_json: Value = serde_json::from_slice(&removed.stdout).unwrap();
+        assert_eq!(removed_json["removed"], true);
+        let listed: Value = serde_json::from_slice(&run(&["pack", "list"]).stdout).unwrap();
+        assert_eq!(listed["packs"][0]["installed"], false);
+    }
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

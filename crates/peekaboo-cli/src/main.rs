@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod batch;
+mod pack;
 mod view;
 mod watch;
 
@@ -50,7 +51,7 @@ struct CliError {
 }
 
 impl CliError {
-    fn boxed(code: &'static str, message: impl Into<String>) -> Box<dyn Error> {
+    pub(crate) fn boxed(code: &'static str, message: impl Into<String>) -> Box<dyn Error> {
         Box::new(Self {
             code,
             message: message.into(),
@@ -189,6 +190,11 @@ enum Command {
         #[arg(long, default_value = "default")]
         profile: String,
     },
+    /// Manage optional AI sidecar packs (list / install / run / remove).
+    Pack {
+        #[command(subcommand)]
+        action: pack::PackCommand,
+    },
     /// Launch the GUI shell with the given image or folder (foreground, no daemon).
     View {
         /// Image file or folder to open in peekaboo-gui
@@ -312,6 +318,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 )
             })?;
             emit(&peekaboo_core::Budget::for_profile(profile), !compact);
+        }
+        Command::Pack { action } => {
+            pack::run_pack(action, compact)?;
         }
         Command::View { path, profile } => {
             if let Some(name) = &profile {

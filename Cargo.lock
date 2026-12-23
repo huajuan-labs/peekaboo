@@ -3270,6 +3270,7 @@ dependencies = [
  "clap",
  "image",
  "peekaboo-core",
+ "peekaboo-packs",
  "serde",
  "serde_json",
 ]
@@ -3291,6 +3292,14 @@ version = "0.1.0"
 dependencies = [
  "image",
  "peekaboo-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "peekaboo-packs"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
 ]

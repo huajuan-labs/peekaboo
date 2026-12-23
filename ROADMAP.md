@@ -68,7 +68,7 @@
 - [ ] Local OCR pack (RapidOCR / ONNX)
 - [ ] Upscale / denoise pack
 - [ ] Background removal pack
-- [ ] Idle shutdown, on-demand download, no telemetry
+- [x] Idle shutdown, on-demand download, no telemetry (M4-04): `peekaboo-packs` sidecar lifecycle + `peekaboo pack` CLI; core viewer stays offline
 
 ## Working the roadmap
 

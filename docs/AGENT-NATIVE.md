@@ -9,13 +9,13 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 3. **No pixel decode unless asked.** Metadata commands read headers only, so an agent can inspect thousands of files cheaply.
 4. **GUI parity.** Every capability added to the GUI must have a CLI/JSON equivalent.
 5. **No network in the core.** No telemetry, no update checks, no background service.
-6. **AI features are sidecars.** OCR, upscaling and similar packs are separate processes, downloaded on demand, killed after idle, never linked into the core binary.
+6. **AI features are sidecars.** OCR, upscaling and similar packs are separate processes, downloaded on demand, killed after idle, never linked into the core binary. See [PACKS.md](PACKS.md) for the M4-04 lifecycle (HTTPS + SHA-256, `--allow-writes` / `--allow-download`, no telemetry or update checks).
 
 ## Surfaces
 
 | Surface | Status |
 | --- | --- |
-| CLI (`peekaboo`) | M0/M1/M2/M3 — `info`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `watch`, `batch`, `thumb`, `budget`, `view`; see [CLI.md](CLI.md) |
+| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `watch`, `batch`, `thumb`, `budget`, `pack`, `view`; see [CLI.md](CLI.md) |
 | MCP server (`peekaboo-mcp`, stdio) | M2 — 3 read-only + 3 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | M1/M3 — macOS shell with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar |
 
@@ -44,7 +44,9 @@ result, never a silent no-op.
 (`PEEKABOO_OCR_BIN`, otherwise `PATH`) as `peekaboo-ocr <PATH>`, expects a JSON object on
 stdout, and returns `{"path": "...", "result": <sidecar object>}`. No sidecar is bundled; when
 it is absent the call returns a structured `is_error` naming `peekaboo-ocr` and
-`PEEKABOO_OCR_BIN`. The OCR pack itself ships later (M4).
+`PEEKABOO_OCR_BIN`. The OCR pack itself ships later (M4-01); the pack lifecycle
+(`peekaboo pack`, HTTPS + SHA-256 download on demand, idle shutdown) is implemented in
+M4-04 — [PACKS.md](PACKS.md).
 
 ## Agent skill
 
