@@ -1,5 +1,9 @@
 //! Headless core for Peekaboo. Must stay free of UI, windowing and networking crates.
 
+pub mod viewport;
+
+pub use viewport::{ImageRect, PixelRect, Rotation, Viewport};
+
 use image::ImageDecoder;
 use serde::Serialize;
 use std::error::Error;
