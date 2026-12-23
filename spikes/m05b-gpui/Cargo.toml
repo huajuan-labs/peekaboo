@@ -11,6 +11,8 @@ publish = false
 # runtime_shaders compiles shaders.metal through the Metal API at startup instead of
 # requiring Xcode's `metal` CLI at build time (only Command Line Tools are installed here).
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+# Only for building the raw RGBA framebuffer into a gpui RenderImage.
+image = { version = "0.25", default-features = false }
 
 [profile.release]
 lto = "thin"

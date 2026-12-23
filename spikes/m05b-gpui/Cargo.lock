@@ -2626,6 +2626,7 @@ name = "m05b-gpui"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "image",
 ]
 
 [[package]]

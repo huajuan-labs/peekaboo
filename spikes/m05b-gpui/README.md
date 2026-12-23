@@ -15,9 +15,13 @@ See [`docs/spikes/m0.5b-report.md`](../../docs/spikes/m0.5b-report.md) for measu
 
 ## What it does
 
-Opens a minimal 800×600 window with a centred label — no image, no assets — and stays open until
-killed. It is the baseline for time-to-window and idle footprint (M05B-01). Full-screen Retina
-framebuffer work is M05B-02.
+- `m05b-gpui` — opens a minimal 800×600 window with a centred label (no image, no assets) and
+  stays open until killed: baseline for time-to-window and idle footprint (M05B-01).
+- `gpui_fullscreen` — opens a titlebar-less full-display window (1512×982 pt = 3024×1964 px) and
+  draws a deterministic 3024×1842 RGBA software framebuffer through `img()` (`RenderImage`):
+  footprint breakdown of shell surfaces vs framebuffer (M05B-02). GPUI 0.2.2 has no borderless
+  full-screen window and `toggle_fullscreen()` does not enter macOS full screen here, so this is the
+  closest equivalent to CPUI's `Fullscreen::Borderless`.
 
 ## Reproduce
 
@@ -25,12 +29,20 @@ framebuffer work is M05B-02.
 cargo build --locked --release
 swiftc -O ../m05-cpui/tools/measure_window_visible.swift -o target/measure_window_visible
 
-# process start -> window visible (5 runs)
+# M05B-01: process start -> window visible (5 runs)
 ./target/measure_window_visible ./target/release/m05b-gpui
 
-# idle footprint
+# M05B-01: idle footprint
 ./target/release/m05b-gpui & pid=$!
 sleep 1.5
 footprint -p $pid
+kill $pid
+
+# M05B-02: full-display window with framebuffer
+./target/measure_window_visible ./target/release/gpui_fullscreen
+./target/release/gpui_fullscreen & pid=$!
+sleep 3
+footprint -p $pid
+vmmap --summary $pid
 kill $pid
 ```
