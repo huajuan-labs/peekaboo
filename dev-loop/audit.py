@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Reproducible hard-rule audit for Peekaboo (INF-01, INF-02, INF-03).
+
+Runs offline with the Python standard library plus `cargo metadata` and
+`dev_loop.py lint`. One command checks:
+
+  * INF-01: `peekaboo-core` has no UI, windowing or networking dependency
+    (direct or transitive in the normal dependency graph).
+  * INF-02: every direct dependency is MIT or Apache-2.0, and no runtime, GC,
+    WebView, JS engine or bundled model-weight crate reaches `core`.
+  * INF-03: `dev-loop/backlog.toml` passes `dev_loop.py lint`.
+
+Exit 0 on success, 1 on any violation.
+"""
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CORE_DIR = ROOT / "crates" / "peekaboo-core"
+
+# Crates that must never enter `core`: UI toolkits, windowing, GPU surfaces, networking.
+CORE_FORBIDDEN = (
+    "gpui", "winit", "tao", "gtk", "qt", "egui", "iced", "slint", "fltk",
+    "webview", "webkit", "wry", "cef", "wgpu", "metal", "cocoa", "appkit",
+    "x11", "wayland", "winapi", "windows-sys", "font-kit",
+    "tokio", "async-std", "reqwest", "hyper", "ureq", "curl", "rustls",
+    "openssl", "native-tls", "socket2", "tungstenite", "zbus", "ashpd",
+)
+
+# Crates that must not be linked into the core binary: runtimes, GC, WebView, JS, model weights.
+CORE_BINARY_FORBIDDEN = (
+    "v8", "deno", "boa", "quickjs", "rquickjs", "duktape", "jsparagus",
+    "wasmer", "wasmtime", "onnx", "ort", "tract", "burn",
+    "candle", "tch", "torch", "llama", "webview", "wry", "webkit", "cef",
+)
+
+ALLOWED_LICENSES = ("MIT", "Apache-2.0")
+
+
+def matches_any(name: str, patterns: tuple[str, ...]) -> str | None:
+    """Match a pattern against a crate name on `-`/`_` segment boundaries."""
+    segments = re.split(r"[-_]", name.lower())
+    for pat in patterns:
+        if pat in segments:
+            return pat
+    return None
+
+
+def fail(message: str) -> None:
+    print(f"FAIL: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def metadata() -> dict:
+    out = subprocess.check_output(
+        ["cargo", "metadata", "--format-version", "1", "--locked"],
+        cwd=ROOT,
+        text=True,
+    )
+    return json.loads(out)
+
+
+def reachable_from(pkg_id: str, nodes: list[dict]) -> set[str]:
+    """Return the set of package ids reachable via normal + build deps from `pkg_id`."""
+    by_id = {n["id"]: n for n in nodes}
+    seen: set[str] = set()
+    stack = [pkg_id]
+    while stack:
+        cur = stack.pop()
+        if cur in seen or cur not in by_id:
+            continue
+        seen.add(cur)
+        for dep in by_id[cur]["deps"]:
+            if dep.get("kind") in (None, "build"):
+                stack.append(dep["pkg"])
+    return seen
+
+
+def core_package_id(meta: dict) -> str:
+    for p in meta["packages"]:
+        if p["name"] == "peekaboo-core" and p["source"] is None:
+            return p["id"]
+    fail("peekaboo-core workspace package not found")
+
+
+def check_inf_01(meta: dict) -> list[str]:
+    """core must have no UI, windowing or networking dependency, direct or transitive."""
+    pkgs = {p["id"]: p for p in meta["packages"]}
+    core_id = core_package_id(meta)
+    reachable = reachable_from(core_id, meta["resolve"]["nodes"])
+
+    # Direct declaration check in crates/peekaboo-core/Cargo.toml (covers target-specific deps).
+    manifest = tomllib.loads((CORE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
+    direct: set[str] = set()
+    for key, val in manifest.items():
+        if key == "dependencies" or (key.startswith("target.") and key.endswith(".dependencies")):
+            if isinstance(val, dict):
+                direct.update(val)
+            elif isinstance(val, list):
+                for item in val:
+                    direct.update(item.get("dependencies", {}))
+    for name in sorted(direct):
+        if matches_any(name, CORE_FORBIDDEN):
+            fail(f"INF-01: core declares forbidden dependency '{name}'")
+
+    for pid in sorted(reachable):
+        name = pkgs[pid]["name"]
+        if name == "peekaboo-core":
+            continue
+        pat = matches_any(name, CORE_FORBIDDEN)
+        if pat:
+            fail(f"INF-01: core transitively depends on '{name}' (matched '{pat}')")
+    print(f"ok  INF-01: core has {len(reachable) - 1} normal deps, none UI/windowing/network")
+    return sorted(pkgs[p]["name"] for p in reachable if p != core_id)
+
+
+def spdx_allows(expr: str | None) -> bool:
+    """True when the SPDX expression offers MIT or Apache-2.0 as a choice."""
+    if not expr:
+        return False
+    tokens = set(re.split(r"[\s()]+", expr))
+    return any(lic in tokens for lic in ALLOWED_LICENSES)
+
+
+def check_inf_02(meta: dict, core_transitive: list[str]) -> None:
+    """Every direct dependency is MIT or Apache-2.0; no forbidden runtime in core."""
+    pkgs = {p["id"]: p for p in meta["packages"]}
+    workspace = {p["id"] for p in meta["packages"] if p["source"] is None}
+    by_name_normal: dict[str, str] = {}
+    for p in meta["packages"]:
+        if p["source"] is not None:
+            by_name_normal.setdefault(p["name"], p.get("license") or "")
+
+    direct_external: set[str] = set()
+    for p in meta["packages"]:
+        if p["id"] not in workspace:
+            continue
+        for dep in p["dependencies"]:
+            if dep.get("kind") is None and dep["name"] in by_name_normal:
+                direct_external.add(dep["name"])
+    for name in sorted(direct_external):
+        lic = by_name_normal[name]
+        if not spdx_allows(lic):
+            fail(f"INF-02: direct dependency '{name}' has licence {lic!r} (need MIT or Apache-2.0)")
+    print(f"ok  INF-02: {len(direct_external)} direct external deps all MIT / Apache-2.0")
+
+    for name in core_transitive:
+        pat = matches_any(name, CORE_BINARY_FORBIDDEN)
+        if pat:
+            fail(f"INF-02: core links forbidden crate '{name}' (matched '{pat}')")
+    print(f"ok  INF-02: no runtime / GC / WebView / JS / model-weight crate in core")
+
+
+def check_inf_03() -> None:
+    """The dev-loop backlog must pass lint (schema, ids, cycles, acceptance/verify)."""
+    subprocess.run([sys.executable, str(ROOT / "dev-loop" / "dev_loop.py"), "lint"], cwd=ROOT, check=True)
+    print("ok  INF-03: dev-loop backlog lint passes")
+
+
+def self_test() -> None:
+    """Prove the checks reject violations (no vacuous passes)."""
+    assert matches_any("gpui", CORE_FORBIDDEN) == "gpui"
+    assert matches_any("gpui-macros", CORE_FORBIDDEN) == "gpui"
+    assert matches_any("tokio-util", CORE_FORBIDDEN) == "tokio"
+    assert matches_any("wasm-bindgen-macro-support", CORE_BINARY_FORBIDDEN) is None
+    assert matches_any("ort", CORE_BINARY_FORBIDDEN) == "ort"
+    assert spdx_allows("MIT OR Apache-2.0")
+    assert spdx_allows("MIT OR Apache-2.0 OR Zlib")
+    assert not spdx_allows("GPL-3.0")
+    assert not spdx_allows(None)
+    # Synthetic core graph containing a forbidden network crate must be rejected.
+    fake_meta = {
+        "packages": [
+            {"id": "core", "name": "peekaboo-core", "source": None},
+            {"id": "reqwest", "name": "reqwest", "source": "registry"},
+        ],
+        "resolve": {"nodes": [
+            {"id": "core", "deps": [{"pkg": "reqwest"}]},
+            {"id": "reqwest", "deps": []},
+        ]},
+    }
+    before = sys.stderr
+    import io
+    sys.stderr = io.StringIO()
+    try:
+        check_inf_01(fake_meta)
+    except SystemExit as e:
+        assert e.code == 1
+    else:
+        raise AssertionError("check_inf_01 accepted a forbidden network crate")
+    finally:
+        sys.stderr = before
+    print("ok  self-test: audit rejects forbidden deps and licences")
+
+
+def main() -> None:
+    if "--self-test" in sys.argv:
+        self_test()
+        return
+    meta = metadata()
+    core_transitive = check_inf_01(meta)
+    check_inf_02(meta, core_transitive)
+    check_inf_03()
+    print("audit OK")
+
+
+if __name__ == "__main__":
+    main()

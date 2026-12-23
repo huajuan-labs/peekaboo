@@ -68,7 +68,7 @@ On Linux or Windows, convert any local image to PNG with your tool of choice.
 
 ## CI
 
-`.github/workflows/ci.yml` runs format check, clippy with `-D warnings`, tests and a release build on the three desktop platforms, for pushes to `main` and for pull requests. `.github/workflows/dev-loop.yml` validates the requirement backlog. `.github/workflows/release.yml` builds the packaged artifacts on `v*` tags and `workflow_dispatch` (see [DISTRIBUTION.md](DISTRIBUTION.md)).
+`.github/workflows/ci.yml` runs format check, packaging manifest validation, the hard-rule audit (`python3 dev-loop/audit.py` — core dependency rules, licence audit, backlog lint), clippy with `-D warnings`, tests and a release build on the three desktop platforms, for pushes to `main` and for pull requests. `.github/workflows/dev-loop.yml` validates the requirement backlog. `.github/workflows/release.yml` builds the packaged artifacts on `v*` tags and `workflow_dispatch` (see [DISTRIBUTION.md](DISTRIBUTION.md)).
 
 ## Dev loop
 
