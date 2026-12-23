@@ -1,0 +1,37 @@
+name: Spike M0.5 (CPUI)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'spikes/m05-cpui/**'
+      - '.github/workflows/spike-m05.yml'
+
+jobs:
+  build-and-unit-test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install Linux Wayland dev libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
+      - name: Format check
+        working-directory: spikes/m05-cpui
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        working-directory: spikes/m05-cpui
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Headless math / renderer / LRU tests
+        working-directory: spikes/m05-cpui
+        run: cargo test --locked
+      - name: Build release binaries
+        working-directory: spikes/m05-cpui
+        run: cargo build --locked --release --bins

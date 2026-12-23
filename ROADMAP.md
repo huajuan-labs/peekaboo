@@ -14,9 +14,9 @@
 
 ## M0.5 — UI stack spike (gate for M1)
 
-- [ ] CPUI shell: window, toolbar, canvas with custom drawing
-- [ ] Load a 50 MP JPEG full-screen on Retina, pan at 300 % zoom
-- [ ] Measure p95 frame time, footprint and time-to-window; publish the numbers
+- [x] CPUI shell: window, toolbar, canvas with custom drawing (spike at `spikes/m05-cpui`)
+- [ ] Load a 50 MP JPEG full-screen on Retina, pan at 300 % zoom (Windows 1920×1080 pre-check done; Retina run pending)
+- [ ] Measure p95 frame time, footprint and time-to-window; publish the numbers ([Windows pre-check report](docs/spikes/m0.5-report.md) published; macOS Retina numbers pending)
 - [ ] Pass / fail against [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md); switch the shell to GPUI if it fails
 
 ## M1 — Viewer core
