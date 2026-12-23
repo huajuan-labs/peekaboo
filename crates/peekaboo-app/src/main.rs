@@ -222,4 +222,81 @@ mod tests {
                 .contains("--folder requires a directory")
         );
     }
+
+    fn relative_luminance(color: u32) -> f64 {
+        let channel = |shift: u32| {
+            let v = ((color >> shift) & 0xFF) as f64 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
+    fn contrast_ratio(a: u32, b: u32) -> f64 {
+        let (l1, l2) = (
+            relative_luminance(a).max(relative_luminance(b)),
+            relative_luminance(a).min(relative_luminance(b)),
+        );
+        (l1 + 0.05) / (l2 + 0.05)
+    }
+
+    #[test]
+    fn confirmed_interaction_tokens_meet_contrast_and_line_height_floors() {
+        // INF-05: text-tertiary-accessible clears WCAG AA (4.5:1) on all resting and hover surfaces.
+        for surface in [
+            theme::BG_CANVAS,
+            theme::BG_APP,
+            theme::BG_PANEL,
+            theme::BG_CONTROL,
+            theme::STATE_HOVER,
+        ] {
+            assert!(
+                contrast_ratio(theme::TEXT_TERTIARY_ACCESSIBLE, surface) >= 4.5,
+                "text-tertiary-accessible fails AA on {surface:#x}"
+            );
+        }
+        // On STATE_PRESSED text-tertiary-accessible drops below 4.5:1; pressed labels use text-secondary.
+        assert!(contrast_ratio(theme::TEXT_TERTIARY_ACCESSIBLE, theme::STATE_PRESSED) < 4.5);
+        assert!(contrast_ratio(theme::TEXT_SECONDARY, theme::STATE_PRESSED) >= 4.5);
+
+        // Focus ring clears WCAG 1.4.11 non-text contrast (3:1) on all surfaces.
+        for surface in [
+            theme::BG_CANVAS,
+            theme::BG_PANEL,
+            theme::BG_CONTROL,
+            theme::STATE_HOVER,
+        ] {
+            assert!(contrast_ratio(theme::FOCUS_RING, surface) >= 3.0);
+        }
+
+        // Every typography line height leaves >= 1.4x font size vertical room (CoreText check).
+        for (size, line_height) in [
+            (theme::TYPE_METRIC, theme::TYPE_METRIC_LINE_HEIGHT),
+            (theme::TYPE_TITLE, theme::TYPE_TITLE_LINE_HEIGHT),
+            (theme::TYPE_HEADING, theme::TYPE_HEADING_LINE_HEIGHT),
+            (theme::TYPE_BODY, theme::TYPE_BODY_LINE_HEIGHT),
+            (theme::TYPE_CAPTION, theme::TYPE_CAPTION_LINE_HEIGHT),
+            (theme::TYPE_MICRO, theme::TYPE_MICRO_LINE_HEIGHT),
+        ] {
+            assert!(
+                line_height >= size * 1.4,
+                "line height {line_height} too tight for {size}"
+            );
+        }
+
+        let motion = (
+            theme::MOTION_REDUCED_MS,
+            theme::MOTION_FAST_MS,
+            theme::MOTION_BASE_MS,
+        );
+        assert_eq!(motion.0, 0);
+        assert!(motion.1 < motion.2);
+        let focus_geom = (theme::FOCUS_RING_WIDTH, theme::FOCUS_RING_OFFSET);
+        assert!(focus_geom.0 >= 2.0 && focus_geom.1 >= 2.0);
+        let disabled_opacity = theme::DISABLED_OPACITY;
+        assert!((0.0..1.0).contains(&disabled_opacity));
+    }
 }

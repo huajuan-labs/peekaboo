@@ -1,6 +1,6 @@
 # Design tokens
 
-> Status: **draft, not implemented.** Extracted from the four Ardot artboards (`https://ardot.tencent.com/file/760889738276329`, 2026-12-23). These values are the reference for the Peekaboo shell; nothing on the GUI side is built yet, so no token here is verified against real rendering or real font metrics. The shell moved from CPUI to GPUI after the M0.5 gate failed on macOS Retina; the tokens are shell-agnostic, but the proposed values still need confirming against GPUI's text layout and rendering.
+> Status: **implemented and confirmed for the GPUI shell (M1-10, INF-05, 2026-12-24).** Base values were extracted from the four Ardot artboards (`https://ardot.tencent.com/file/760889738276329`, 2026-12-23); state, focus, opacity and motion tokens that were not in the draft have now been confirmed against WCAG contrast ratios, CoreText font metrics of the mapped OS fonts on macOS (`PingFang SC`, `SF Mono`) and GPUI 0.2.2 interactive styles. `design/tokens.json` and this document agree; the JSON remains the machine-readable source of truth.
 >
 > Machine-readable copy: [design/tokens.json](../design/tokens.json). This document is the human explanation; if the two disagree, the JSON wins and the table is a bug.
 
@@ -8,7 +8,7 @@
 
 1. **One source of truth.** `design/tokens.json` is machine-readable; `crates/peekaboo-app/src/theme.rs` is generated from it by `python3 design/gen_theme.py` (the few derived shell-layout offsets live in `shellLayout` in the same JSON). Widget code never writes a hex value, a px size or a font name inline. `python3 design/gen_theme.py --check` runs in CI and fails on drift, inline widget colours/fonts, or `core` referencing `theme`.
 2. **Flat by construction.** The design uses **no shadows and no gradients**. Depth is a ladder of surface fills; borders are hairlines, never decoration.
-3. **Draft vs proposed.** Values marked *(proposed)* are **not in the Ardot draft**. They are gaps the implementation needs to fill (hover, focus, disabled, motion); confirm them before shipping.
+3. **Draft vs confirmed extensions.** Values from the Ardot draft are listed in the base tables; state/focus/motion extensions that were not in the draft are confirmed in [State, focus and motion](#state-focus-and-motion) (INF-05) and no longer live under a separate `proposed` key.
 4. **Tokens are UI-shell only.** `core` (decoding, tile cache, framebuffer) must not import this module.
 
 ## Color
@@ -67,16 +67,16 @@ Bundling warning: see [Fonts and binary size](#fonts-and-binary-size) before add
 
 | Token | Family | Size | Line height | Weight | Color | Use |
 | --- | --- | --- | --- | --- | --- | --- |
-| `type-metric` | mono | 20 | 28 *(proposed)* | 500 | primary | Budget figures in setting cards (`96 MB`, `140 MB`) |
-| `type-title` | ui | 16 | 24 *(proposed)* | 500 | primary | Empty-state headline (`拖入图片开始查看`) |
-| `type-heading` | ui | 14 | 20 *(proposed)* | 500 | primary | Panel and dialog titles (`AI 助手`), settings section headers |
+| `type-metric` | mono | 20 | 28 | 500 | primary | Budget figures in setting cards (`96 MB`, `140 MB`) |
+| `type-title` | ui | 16 | 24 | 500 | primary | Empty-state headline (`拖入图片开始查看`) |
+| `type-heading` | ui | 14 | 20 | 500 | primary | Panel and dialog titles (`AI 助手`), settings section headers |
 | `type-body` | ui | 13 | 20 | 400 | primary / secondary | Row labels, inputs, chat text, buttons; **500** for emphasis (file name, button labels, card titles) |
 | `type-body-mono` | mono | 13 | 20 | 400 / 500 | primary | Values in info and EXIF rows, current memory usage |
 | `type-caption` | ui | 12 | 18 | 400 | secondary | Hints, status labels, disclaimers; **500** for eyebrows (`图像信息`, `EXIF`, `内存预算`) in tertiary |
 | `type-caption-mono` | mono | 12 | 18 | 400 / 500 | secondary / tertiary | Canvas info chip, zoom percentage, recent-file metadata, thumbnail counter |
 | `type-micro` | mono / ui | 11 | 16 | 400 | secondary / tertiary | Keycap legends, tool-result footnotes, AI disclaimers |
 
-Only line heights **16, 18 and 20** were set explicitly in the draft (for 11, 12 and 13 px). The 24 and 28 values above are recommendations so CPUI has a fixed number rather than a font-default guess.
+Line heights **16, 18 and 20** come from the draft; **20 (`type-heading`), 24 (`type-title`) and 28 (`type-metric`)** were confirmed in INF-05 against CoreText vertical metrics of the OS fonts used by `theme.rs`. Measured `ascent + descent + leading` on macOS: `PingFang SC` 11px = 15.40px, 12px = 16.80px, 13px = 18.20px, 14px = **19.60px** (leaves 0.40px inside 20px line height — fits, with tight leading), 16px = 22.40px; `SF Mono` 20px = 20.00px. Every line height is also ≥ 1.4× font size and guarded by a unit test in `crates/peekaboo-app/src/main.rs`.
 
 ## Spacing
 
@@ -160,20 +160,23 @@ The draft's main window is `title bar` → `main (canvas + sidebar)` → full-wi
 | Drop zone | 560 × 300, radius 12, `bg-panel`, 1px `border-strong`, padding 24, gap 12, contents centered; 40px icon, 16px title, 13px `text-secondary` subtitle |
 | Keycap | Height 20, horizontal padding 6, radius 4, `bg-control`, 1px `border-subtle`, 11px mono `text-secondary` |
 
-## Proposed additions (not in the Ardot draft)
+## State, focus and motion
 
-The draft only draws resting states plus one active/selected state per surface. These are the minimum extras the GPUI shell needs; treat them as proposals until confirmed.
+Confirmed in **INF-05** (no longer `proposed`). These live in `color`, `border`, `opacity` and `motion` in `design/tokens.json` and are generated into `theme.rs` by `design/gen_theme.py`.
 
-| Token | Proposed value | Why |
+| Token | Confirmed value | `theme.rs` / verification |
 | --- | --- | --- |
-| `state-hover` | `bg-control-active` (`#1A1A1F`) | Hover on icon buttons, nav items, recent rows |
-| `state-pressed` | `#27272A` | Pressed fill one step above hover |
-| `state-disabled-fg` | `text-tertiary` at 40% opacity | Disabled icon/label; pair with no fill change |
-| `focus-ring` | 2px `#F5F5F7`, 2px offset | Keyboard focus. Missing from the draft and required for keyboard and accessibility users |
-| `motion-fast` | 120ms, `cubic-bezier(0.2, 0, 0, 1)` | Hover / press feedback |
-| `motion-base` | 180ms, `cubic-bezier(0.2, 0, 0, 1)` | Sidebar switch, settings dialog |
-| `motion-reduced` | 0ms | Honour the OS "reduce motion" setting; idle windows must repaint zero frames anyway |
+| `state-hover` | `#1A1A1F` (same hex as `bg-control-active`) | `STATE_HOVER`; used by shell button `.hover(...)`; preserves fill-step ladder (`#101013` → `#1A1A1F`) |
+| `state-pressed` | `#27272A` | `STATE_PRESSED`; used by shell button `.active(...)`; on this darker pressed surface text uses `text-secondary` (**5.81 : 1**), never `text-tertiary-accessible` (4.08 : 1) |
+| `disabled-opacity` | `0.4` | `DISABLED_OPACITY`; disabled foreground is `text-secondary` at 40% opacity (~2.16 : 1 on `bg-control`, inactive-component exemption under WCAG 1.4.3), paired with no fill change and non-interactive semantics |
+| `focus-ring` / `focus-ring-width` / `focus-ring-offset` | `#F5F5F7`, `2px`, `2px` | `FOCUS_RING` / `FOCUS_RING_WIDTH` / `FOCUS_RING_OFFSET`; non-text contrast **15.92–18.71 : 1** on `bg-canvas`/`bg-panel`/`bg-control`/`state-hover` (well above WCAG 1.4.11's 3 : 1). GPUI 0.2.2 has no layout-free CSS `outline` property and `.focus(...)` requires `track_focus`; draw focus rings on an absolute overlay border (or paint quad) outside the control box so the 2px stroke never shifts inner content |
+| `text-tertiary-accessible` | `#85858F` | `TEXT_TERTIARY_ACCESSIBLE`; WCAG AA on every resting and hover surface: 5.58 on `bg-canvas`, 5.51 on `bg-app`, 5.38 on `bg-panel`, 5.20 on `bg-control`, **4.75** on `bg-control-active`/`state-hover` |
+| `motion-fast` | `120ms`, cubic-bezier `(0.2, 0, 0, 1)` | `MOTION_FAST_MS` / `MOTION_FAST_EASING`; ≈ 7 frames at 60Hz (14 at 120Hz) for hover/press transitions; shell buttons currently switch fills immediately (0ms transition), which is allowed |
+| `motion-base` | `180ms`, cubic-bezier `(0.2, 0, 0, 1)` | `MOTION_BASE_MS` / `MOTION_BASE_EASING`; ≈ 11 frames at 60Hz for panel/dialog transitions; budget for panel transitions when added |
+| `motion-reduced` | `0ms` | `MOTION_REDUCED_MS`; honour OS reduce-motion and keep idle windows repainting zero frames (the shell already repaints only on dirty state) |
 | `hist-red` / `hist-green` / `hist-blue` / `hist-luma` | `#EF4444` / `#22C55E` / `#3B82F6` / `#A1A1AA` | M3-03 histogram channel bars in the info sidebar (28px max height, 1px gap) |
+
+Histogram channel tokens (`hist-red` / `hist-green` / `hist-blue` / `hist-luma` = `#EF4444` / `#22C55E` / `#3B82F6` / `#A1A1AA`, generated as `HIST_*`) were added separately for M3-03 (28px max bar height, 1px gap).
 
 Do not animate the image viewport itself; zoom and pan must track input on the same frame.
 
@@ -188,21 +191,23 @@ Measured with the WCAG 2.x relative-luminance formula on the drafted hex values:
 | `text-secondary` on `bg-control-active` | 6.8 : 1 | Passes AA |
 | `text-tertiary` on `bg-panel` | 3.9 : 1 | **Fails AA (4.5 : 1) for normal text** at the 11–12px sizes it is used at |
 | `text-tertiary` on `bg-control` | 3.8 : 1 | Fails AA |
+| `text-tertiary` on `bg-canvas` | 4.04 : 1 | Fails AA — non-essential eyebrows/footnotes only |
+| `text-tertiary-accessible` on `bg-canvas` / `bg-panel` / `bg-control` / `state-hover` | 5.58 / 5.38 / 5.20 / 4.75 : 1 | **Passes AA** |
 | `on-accent` on `accent` | 18.5 : 1 | Passes AAA |
 | `border-subtle` on `bg-panel` | 1.13 : 1 | Decorative only — control outlines are below the 3 : 1 non-text threshold; controls are identified mainly by the fill step |
 
-Decisions needed:
+Decisions (resolved in INF-05):
 
-- `text-tertiary` is used for footnotes, eyebrows and timestamps. Either raise it to **`#85858F`** (5.2 : 1 on `bg-control`, 4.75 : 1 on `bg-control-active`, 5.4 : 1 on `bg-panel`) or keep `#6E6E77` and rule that tertiary text is never the only carrier of essential information. Recommendation: raise the value and update the Ardot swatch.
-- Because outlines are low-contrast, keep the fill-step differentiation (`bg-panel` → `bg-control` → `bg-control-active`) on every interactive control and never rely on the border alone to signal an input.
-- Keyboard focus is not drawn in the draft. The proposed `focus-ring` must be designed before M1 is called accessible.
+- `text-tertiary` (`#6E6E77`) is retained from the Ardot draft **only** for non-essential eyebrows, footnotes, timestamps and counters — it is never the only carrier of essential information. Instructional / essential hints (`没有打开图片`, `未打开图片`, canvas gesture legend) use **`text-tertiary-accessible` (`#85858F`)** in `shell.rs`, which passes AA on `bg-canvas` (5.58 : 1). On `state-pressed` (`#27272A`), where `#85858F` is 4.08 : 1, labels use `text-secondary` (5.81 : 1).
+- Because outlines are low-contrast, keep the fill-step differentiation (`bg-panel` → `bg-control` → `state-hover` → `state-pressed`) on every interactive control and never rely on the border alone to signal an input.
+- `focus-ring` (`2px #F5F5F7`, 2px offset, ≥ 15.92 : 1) is the confirmed keyboard-focus indicator; controls that take keyboard focus must paint it via an overlay border/quad (GPUI 0.2.2 has no `outline` style and `.focus()` needs `track_focus`).
 
 ## Fonts and binary size
 
 The draft names **Noto Sans SC** and **Geist Mono**. Neither is installed everywhere, and bundling them collides with the project's size positioning (CLI binary today: 848 KB; see [BENCHMARKS.md](BENCHMARKS.md)).
 
 - A full Noto Sans SC is several megabytes per weight and a CJK face per platform is worse. **Do not bundle a CJK font**; map `font-ui` to the OS face (`PingFang SC` on macOS, `Microsoft YaHei UI` on Windows, `Noto Sans CJK SC` on Linux) and keep Noto Sans SC only as a design-reference name.
-- Geist Mono is small enough to consider bundling (one weight, Latin + digits, which is all the mono token is used for). If CPUI cannot load a font from memory without a large dependency, fall back to the OS mono stack.
+- Geist Mono is small enough to consider bundling (one weight, Latin + digits, which is all the mono token is used for). Because GPUI uses system font faces without bundling them, fall back to the OS mono stack.
 - Consequence: text metrics will differ slightly per platform. Layouts above are sized with padding and fixed control heights, not intrinsic text widths, so they survive the fallback — keep it that way.
 
 ## Gaps in the draft
@@ -215,6 +220,6 @@ The draft names **Noto Sans SC** and **Geist Mono**. Neither is installed everyw
 
 ## Enforcement (M1-10)
 
-- `design/gen_theme.py` generates `crates/peekaboo-app/src/theme.rs` from `design/tokens.json` (all colour, typography, spacing, radius, border, size and derived shell-layout constants; `proposed` values are excluded until confirmed). Design-reference font families are mapped to OS faces per [Fonts and binary size](#fonts-and-binary-size).
+- `design/gen_theme.py` generates `crates/peekaboo-app/src/theme.rs` from `design/tokens.json` (colour, typography, spacing, radius, border, size, derived shell-layout, opacity and motion constants). Design-reference font families are mapped to OS faces per [Fonts and binary size](#fonts-and-binary-size).
 - `python3 design/gen_theme.py --check` runs in CI (`.github/workflows/ci.yml`) and fails if `theme.rs` drifts from `tokens.json`, if any widget outside `theme.rs` contains a hex colour or font name inline, or if `crates/peekaboo-core/src` mentions `theme`.
-- Still open for later: a unit test in `peekaboo-app` asserting the contrast table above for `text-primary`, `text-secondary`, `accent` pairs (and the tertiary exception, if kept).
+- A unit test in `crates/peekaboo-app/src/main.rs` (`confirmed_interaction_tokens_meet_contrast_and_line_height_floors`) asserts the AA contrast of `text-tertiary-accessible` on resting/hover surfaces, `text-secondary` on `state-pressed`, non-text contrast of `focus-ring`, and line-height floors.

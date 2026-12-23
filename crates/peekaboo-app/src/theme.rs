@@ -3,8 +3,8 @@
 //! UI shell only — `peekaboo-core` must never import this module.
 #![allow(dead_code)]
 
-// Source: peekaboo-dark 0.1.0-draft (https://ardot.tencent.com/file/760889738276329)
-// Values under `proposed` are intentionally excluded until confirmed against real rendering.
+// Source: peekaboo-dark 0.1.0 (https://ardot.tencent.com/file/760889738276329)
+// All tokens (including state, focus and motion) are confirmed (INF-05).
 
 // Color (design/tokens.json §color)
 
@@ -27,6 +27,10 @@ pub const HIST_RED: u32 = 0xef4444;
 pub const HIST_GREEN: u32 = 0x22c55e;
 pub const HIST_BLUE: u32 = 0x3b82f6;
 pub const HIST_LUMA: u32 = 0xa1a1aa;
+pub const STATE_HOVER: u32 = 0x1a1a1f;
+pub const STATE_PRESSED: u32 = 0x27272a;
+pub const FOCUS_RING: u32 = 0xf5f5f7;
+pub const TEXT_TERTIARY_ACCESSIBLE: u32 = 0x85858f;
 
 // Typography (design/tokens.json §font, §typography)
 
@@ -97,6 +101,8 @@ pub const BORDER_WIDTH_SUBTLE: f32 = 1.0;
 pub const BORDER_WIDTH_STRONG: f32 = 1.0;
 pub const BORDER_WIDTH_SELECTED: f32 = 2.0;
 pub const BORDER_WIDTH_SELECTED_CARD: f32 = 1.5;
+pub const FOCUS_RING_WIDTH: f32 = 2.0;
+pub const FOCUS_RING_OFFSET: f32 = 2.0;
 
 // Layout and control sizes (design/tokens.json §size)
 
@@ -148,3 +154,15 @@ pub const ZOOM_VALUE_WIDTH: f32 = 44.0;
 pub const TRAFFIC_LIGHT_INSET: f32 = 78.0;
 pub const HISTOGRAM_BAR_HEIGHT: f32 = 28.0;
 pub const HISTOGRAM_BAR_GAP: f32 = 1.0;
+
+// Opacity (design/tokens.json §opacity)
+
+pub const DISABLED_OPACITY: f32 = 0.4;
+
+// Motion (design/tokens.json §motion)
+
+pub const MOTION_FAST_MS: u64 = 120;
+pub const MOTION_FAST_EASING: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
+pub const MOTION_BASE_MS: u64 = 180;
+pub const MOTION_BASE_EASING: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
+pub const MOTION_REDUCED_MS: u64 = 0;

@@ -558,7 +558,8 @@ impl ShellView {
             .cursor_pointer()
             .text_size(px(theme::TYPE_CAPTION))
             .text_color(rgb(theme::TEXT_SECONDARY))
-            .hover(|style| style.bg(rgb(theme::BG_CONTROL_ACTIVE)))
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
             .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
                 this.dispatch(command, window, cx);
             }))
@@ -588,7 +589,7 @@ impl ShellView {
                 .child(
                     div()
                         .text_size(px(theme::TYPE_BODY))
-                        .text_color(rgb(theme::TEXT_TERTIARY))
+                        .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
                         .child("没有打开图片 — 使用 --cache-dir 打开已准备的图片"),
                 )
                 .into_any_element(),
@@ -639,7 +640,7 @@ impl ShellView {
                 .bottom(px(theme::CANVAS_OVERLAY_INSET))
                 .left(px(theme::CANVAS_OVERLAY_INSET))
                 .text_size(px(theme::TYPE_CAPTION))
-                .text_color(rgb(theme::TEXT_TERTIARY))
+                .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
                 .child("拖拽平移 · 滚轮/捏合缩放 · 方向键平移 · [ ] 缩略图 · 空格 适应 · 1 实际大小 · R 旋转 · Esc 关闭"),
         )
     }
@@ -660,7 +661,7 @@ impl ShellView {
                 .into_any_element(),
             None => div()
                 .text_size(px(theme::TYPE_BODY))
-                .text_color(rgb(theme::TEXT_TERTIARY))
+                .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
                 .child("未打开图片")
                 .into_any_element(),
         };

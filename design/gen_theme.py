@@ -62,7 +62,7 @@ def generate(tokens: dict) -> str:
         "#![allow(dead_code)]",
         "",
         f"// Source: {tokens['name']} {tokens['version']} ({tokens['source']})",
-        "// Values under `proposed` are intentionally excluded until confirmed against real rendering.",
+        "// All tokens (including state, focus and motion) are confirmed (INF-05).",
         "",
     ]
 
@@ -131,6 +131,22 @@ def generate(tokens: dict) -> str:
     for key, value in tokens["shellLayout"].items():
         if not key.startswith("$"):
             const(ident(key), "f32", rust_f32(value))
+    lines.append("")
+
+    section("Opacity (design/tokens.json §opacity)")
+    for key, value in tokens.get("opacity", {}).items():
+        if not key.startswith("$"):
+            const(ident(key), "f32", rust_f32(value))
+    lines.append("")
+
+    section("Motion (design/tokens.json §motion)")
+    for key, spec in tokens.get("motion", {}).items():
+        if key.startswith("$"):
+            continue
+        const(f"{ident(key)}_MS", "u64", str(spec["ms"]))
+        if "easing" in spec:
+            values = ", ".join(rust_f32(v) for v in spec["easing"])
+            const(f"{ident(key)}_EASING", "[f32; 4]", f"[{values}]")
     lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
