@@ -85,6 +85,8 @@ pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 15 -ProgramArgs i
 | p95 frame time, panning at 300 % zoom | ≤ 16 ms |
 | 100k thumbnail scroll | < 80 MB |
 
+**Target misses (recorded, not adjusted):** the GPUI shell baseline on the reference Retina Mac already exceeds the idle-window target (102 MB bare 800×600 vs ≤ 40 MB) and the 50 MP peak target (139 MB steady / 189 MB peak with the framebuffer and no image, vs ≤ 150 MB). [ADR 0001](adr/0001-ui-stack-and-architecture.md) Amendment 2026-12-23 replaces the absolute 60 MB gate with a baseline-relative criterion: image working set ≤ 60 MB over the measured GPUI baseline, total ≤ 199 MB steady / ≤ 249 MB peak.
+
 ## Publishing numbers
 
 1. Record platform, commit, build profile and the exact command.

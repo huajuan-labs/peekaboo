@@ -23,6 +23,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ### Changed
 
 - M0.5 gate evaluated on macOS Retina: 300 % pan p95 3.83 ms (pass), 1:1 footprint 118.6 MiB and window-visible 253–318 ms (both fail — CPUI baseline costs), CI green. Per ADR 0001 the shell switches to GPUI; M0.5b GPUI baseline spike added to the roadmap and backlog.
+- ADR 0001 amended (2026-12-23): the 60 MB absolute footprint gate is replaced by a baseline-relative criterion — image working set ≤ 60 MB over the measured GPUI full-display baseline (139 MB steady / 189 MB peak), total ≤ 199 MB steady / ≤ 249 MB peak on the reference Mac; the ≤ 40 MB idle and ≤ 150 MB peak product targets are recorded as missed by the shell baseline.
 - `docs/adr/0001-ui-stack-and-architecture.md`, `docs/spikes/m0.5-report.md`, `ROADMAP.md`, `README.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `docs/BENCHMARKS.md` and `docs/DESIGN-TOKENS.md` updated for the gate outcome.
 
 ### Fixed

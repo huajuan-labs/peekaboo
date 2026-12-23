@@ -1,7 +1,7 @@
 # ADR 0001 — UI stack and crate architecture
 
 - Date: 2026-12-23
-- Status: accepted; **M0.5 gate FAILED on macOS Retina (2026-12-23) — the shell switches to GPUI per the gate rule below**
+- Status: accepted; **M0.5 gate FAILED on macOS Retina (2026-12-23) — the shell switches to GPUI per the gate rule below**; footprint criterion amended 2026-12-23 (baseline-relative, see Amendment)
 
 中文摘要：UI 外壳选 **CPUI**（纯 CPU 渲染、即时模式）；图像画布自己写软件渲染，放在 `core` 里，外壳保持可替换。M0.5 用大图缩放实测验证，不达标就换 GPUI，`core` / `cli` / `mcp` 不受影响。
 
@@ -65,6 +65,32 @@ Measured on macOS Retina (MacBook Pro Apple M4, 3024×1964, `scale_factor = 2.0`
 The two failures are CPUI 0.4.3 baseline costs on a Retina full-screen window, not renderer costs: CPUI owns **3 × 22.0 MB IOSurfaces** (66 MB) for its window backing — above the whole 60 MB budget before any image data — and even the image-less `hello_cpui` window takes 160–222 ms to appear on this machine.
 
 Per the gate rule above, **the shell switches to GPUI**. Before porting the canvas, milestone **M0.5b** runs a GPUI baseline spike on the same Retina Mac (window-visible time, full-screen footprint breakdown); if GPUI's own Retina swapchain also makes 60 MB unattainable, this ADR is amended with a baseline-relative footprint criterion. `core`, `cli` and `mcp` stay unaffected.
+
+## Amendment 2026-12-23 — footprint criterion is baseline-relative on Retina (M05B-03)
+
+- Status: accepted. Amends the **footprint criterion** of the Gate section only; the gate result above stands as recorded. Evidence: [m0.5-report.md](../spikes/m0.5-report.md) and [m0.5b-report.md](../spikes/m0.5b-report.md), same Mac (Apple M4, 3024×1964, `scale_factor = 2.0`).
+
+### Why
+
+The 60 MB absolute footprint criterion was set before either shell's Retina baseline had been measured. Both were then measured on the same machine, before any image data is loaded:
+
+| Component | CPUI 0.4.3 (M0.5) | GPUI 0.2.2 (M0.5b) |
+| --- | --- | --- |
+| Shell swapchain IOSurfaces, full Retina window | 66.0 MB (3 × 22.0 MB) | **68.9 MB** (≈ 3 × 23 MB) |
+| Bare window idle `phys_footprint` | 27 MB (800×600 `hello_cpui`) | **102 MB** (800×600 `m05b-gpui`) |
+| Full-display window + our 3024×1842 framebuffer, no image | 118.6 MiB static at 1:1 with 50 MP loaded (overview + 9 tiles) | **139 MB steady / 189 MB peak** (21.2 MB CPU framebuffer + 25.3 MB GPU texture + 68.9 MB IOSurface) |
+
+Both shells exceed 60 MB on shell surfaces alone (66.0 / 68.9 MB) before any image, tile or cache exists, and GPUI's non-swapchain baseline is far above CPUI's. An absolute 60 MB total is not reachable by changing our renderer — it is a property of the platform window stack.
+
+### Amended criterion (effective for the M05B-05 gate re-run and M1 shell confirmation)
+
+1. **Image working set — what we control: ≤ 60 MB.** `phys_footprint` with the 50 MP JPEG loaded at 1:1 minus the same build's no-image full-display baseline (measured 139 MB steady / 189 MB peak) must be **≤ 60 MB**. The original 60 MB stays as the budget for image data: overview, tiles, LRU cache, decode scratch.
+2. **Total on the reference Mac (M4 Retina): steady ≤ 199 MB, peak ≤ 249 MB** (= measured GPUI baseline 139 MB steady / 189 MB peak + the 60 MB image working set).
+3. **Idle window without an image is reported, not gated.** GPUI's bare 800×600 idle is 102 MB; the earlier ≤ 40 MB idle-window target is recorded as **missed** for the GPUI shell and remains visible as a miss in `docs/BENCHMARKS.md`, not silently changed.
+4. **Frame time and window-visible gates are unchanged:** p95 ≤ 16 ms panning at 300 % zoom; window visible ≤ 150 ms. Measured GPUI baselines: minimal 800×600 window 170.5 ms median, borderless full-display window 140.7 ms median (skips the full-screen transition).
+5. **Re-baseline when the baseline moves.** Baselines are measured with the same commit, build profile and method (`footprint -p` at 3 s, `vmmap --summary`, `measure_window_visible.swift`, 5 runs). If the GPUI version, the window path or the platform changes, re-measure and record the new baseline in a new dated amendment.
+
+Note: GPUI's `img()` / `RenderImage` path currently costs two copies of our framebuffer (21.2 MB CPU `Vec` + 25.3 MB GPU texture). Moving the port to direct texture upload or a shared surface lowers the baseline, and the relative budget tightens with it.
 
 ## Consequences
 
