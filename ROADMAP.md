@@ -7,6 +7,7 @@
 - [x] `peekaboo thumb` — downscaled thumbnail (JPEG reduced-scale IDCT decode; PNG still full decode + downscale)
 - [x] `peekaboo budget` — memory policy as machine-readable JSON
 - [x] CI: fmt, clippy, tests, release builds on ubuntu / windows / macos
+- [x] CI release artifacts: macOS universal `Peekaboo.app` `.zip`, Windows `.zip`, Linux `.tar.gz` + AppImage (glibc 2.28 baseline) with checksums
 - [x] Architecture and UI stack decision ([ADR 0001](docs/adr/0001-ui-stack-and-architecture.md))
 - [x] Workspace split: `core` / `cli` / `mcp` / `app` crates
 - [x] Reproducible memory benchmark scripts and first published numbers

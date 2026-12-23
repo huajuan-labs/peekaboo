@@ -1,14 +1,26 @@
 # Distribution
 
-Status: nothing is packaged yet. This page records the plan so that the first release is reproducible.
+Status: release artifacts are built by CI (`.github/workflows/release.yml`) on `v*` tags and `workflow_dispatch`; nothing is packaged by hand.
 
 ## Artifacts
 
 | Platform | Artifact | Notes |
 | --- | --- | --- |
-| macOS | `Peekaboo.app` inside a `.zip` (`.dmg` later) | ad-hoc signed at first; notarization optional |
-| Windows | `.zip` containing `peekaboo.exe` | unsigned at first; SmartScreen will warn |
-| Linux | `.tar.gz` and AppImage | glibc 2.28+; GTK 4.14+ if the shell requires it |
+| macOS | `Peekaboo-macos-universal.zip` (`Peekaboo.app`) | universal arm64 + x86_64; ad-hoc signed; contains `peekaboo-gui` (bundle executable), `peekaboo`, `peekaboo-mcp`; notarization optional |
+| Windows | `Peekaboo-windows-x86_64.zip` | contains `peekaboo.exe`, `peekaboo-mcp.exe`, `peekaboo-gui.exe` (stub on non-macOS); unsigned at first, SmartScreen will warn |
+| Linux | `Peekaboo-linux-x86_64.tar.gz` and `Peekaboo-linux-x86_64.AppImage` | built in a Debian 10 (glibc 2.28) container; CI verifies the highest `GLIBC_*` symbol version is ≤ 2.28; AppImage bundles `AppRun`, `.desktop` and icon |
+
+Each artifact upload includes a `SHA256SUMS-<platform>.txt` file.
+
+## CI packaging
+
+`.github/workflows/release.yml` has three jobs:
+
+- **macos** (`macos-14`): builds the workspace for `aarch64-apple-darwin` and `x86_64-apple-darwin`, `lipo`s `peekaboo`, `peekaboo-mcp` and `peekaboo-gui` into `Peekaboo.app/Contents/MacOS`, generates `Peekaboo.icns` from `packaging/linux/peekaboo.png`, fills `__VERSION__` in `packaging/macos/Info.plist` from `Cargo.toml`, ad-hoc signs (`codesign --force --deep --sign -`), verifies the signature and zips with `ditto`.
+- **linux** (`ubuntu-22.04` runner, `debian:10` container): installs the toolchain from the Debian archive, builds `--workspace`, fails if any binary needs a `GLIBC_*` symbol newer than 2.28, packages the `.tar.gz` and builds the AppImage with `appimagetool` (extracted, no FUSE needed) using `packaging/linux/{AppRun,peekaboo.desktop,peekaboo.png}`.
+- **windows** (`windows-latest`): builds `--workspace` and packages `peekaboo.exe` / `peekaboo-mcp.exe` / `peekaboo-gui.exe` into a `.zip`.
+
+All three upload their artifacts with `actions/upload-artifact@v4`; download them from the workflow run (or the tag's Actions page).
 
 ## Signing and notarization (optional, later)
 
@@ -25,7 +37,7 @@ Homebrew cask, winget, Scoop, AUR.
 1. Bump the version in `Cargo.toml`; update `CHANGELOG.md`.
 2. Run `cargo fmt --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo build --release`.
 3. Record benchmark numbers in [BENCHMARKS.md](BENCHMARKS.md).
-4. Tag `vX.Y.Z`; CI builds the three artifacts; publish checksums.
+4. Tag `vX.Y.Z`; `.github/workflows/release.yml` builds the three artifacts (with `SHA256SUMS-*.txt`); attach them to the release.
 5. Update the status line and roadmap table in `README.md`.
 
 ## Pre-1.0 policy

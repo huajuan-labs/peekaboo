@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Peekaboo
+Name[zh_CN]=秒看
+Comment=Streaming large-image viewer
+Exec=peekaboo-gui
+Icon=peekaboo
+Terminal=false
+Categories=Graphics;Viewer;

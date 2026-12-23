@@ -1,0 +1,154 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS universal (Peekaboo.app)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Build universal binaries
+        run: |
+          cargo build --release --workspace --target aarch64-apple-darwin
+          cargo build --release --workspace --target x86_64-apple-darwin
+          APP=dist/Peekaboo.app/Contents
+          mkdir -p "$APP/MacOS" "$APP/Resources"
+          for bin in peekaboo peekaboo-mcp peekaboo-gui; do
+            lipo -create -output "$APP/MacOS/$bin" \
+              "target/aarch64-apple-darwin/release/$bin" \
+              "target/x86_64-apple-darwin/release/$bin"
+          done
+          cp README.md LICENSE "$APP/Resources/"
+          VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
+          sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Info.plist"
+      - name: Icon
+        run: |
+          APP=dist/Peekaboo.app/Contents
+          ICONSET=dist/Peekaboo.iconset
+          mkdir -p "$ICONSET"
+          SRC=packaging/linux/peekaboo.png
+          sips -z 16 16 "$SRC" --out "$ICONSET/icon_16x16.png" >/dev/null
+          sips -z 32 32 "$SRC" --out "$ICONSET/icon_16x16@2x.png" >/dev/null
+          sips -z 32 32 "$SRC" --out "$ICONSET/icon_32x32.png" >/dev/null
+          sips -z 64 64 "$SRC" --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+          sips -z 128 128 "$SRC" --out "$ICONSET/icon_128x128.png" >/dev/null
+          sips -z 256 256 "$SRC" --out "$ICONSET/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256 "$SRC" --out "$ICONSET/icon_256x256.png" >/dev/null
+          sips -z 512 512 "$SRC" --out "$ICONSET/icon_256x256@2x.png" >/dev/null
+          sips -z 512 512 "$SRC" --out "$ICONSET/icon_512x512.png" >/dev/null
+          sips -z 1024 1024 "$SRC" --out "$ICONSET/icon_512x512@2x.png" >/dev/null
+          iconutil -c icns "$ICONSET" -o "$APP/Resources/Peekaboo.icns"
+      - name: Ad-hoc sign and package
+        run: |
+          codesign --force --deep --sign - dist/Peekaboo.app
+          codesign --verify --deep --strict dist/Peekaboo.app
+          ditto -c -k --keepParent dist/Peekaboo.app dist/Peekaboo-macos-universal.zip
+          cd dist && shasum -a 256 Peekaboo-macos-universal.zip > SHA256SUMS-macos-universal.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Peekaboo-macos-universal
+          path: |
+            dist/Peekaboo-macos-universal.zip
+            dist/SHA256SUMS-macos-universal.txt
+          if-no-files-found: error
+
+  linux:
+    name: Linux x86_64 (tar.gz + AppImage, glibc 2.28)
+    runs-on: ubuntu-22.04
+    container: debian:10
+    steps:
+      - name: Install build tools from the Debian archive
+        run: |
+          sed -i 's|deb.debian.org|archive.debian.org|g; s|security.debian.org|archive.debian.org|g; /buster-updates/d' /etc/apt/sources.list
+          apt-get -o Acquire::Check-Valid-Until=false update
+          apt-get install -y --no-install-recommends \
+            binutils ca-certificates curl file gcc git libc6-dev wget xz-utils
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+          sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build release binaries
+        run: |
+          . "$HOME/.cargo/env"
+          cargo build --release --workspace
+      - name: Verify glibc 2.28 baseline
+        run: |
+          ldd --version | head -1
+          for bin in peekaboo peekaboo-mcp peekaboo-gui; do
+            max="$(objdump -T "target/release/$bin" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -V | tail -1)"
+            echo "$bin highest GLIBC symbol: ${max:-none}"
+            if [ -n "$max" ]; then
+              test "$(printf '%s\n2.28\n' "$max" | sort -V | tail -1)" = "2.28"
+            fi
+          done
+      - name: Package tar.gz
+        run: |
+          mkdir -p dist/tar/Peekaboo-linux-x86_64
+          cp target/release/peekaboo target/release/peekaboo-mcp target/release/peekaboo-gui dist/tar/Peekaboo-linux-x86_64/
+          cp README.md LICENSE dist/tar/Peekaboo-linux-x86_64/
+          tar -C dist/tar -czf dist/Peekaboo-linux-x86_64.tar.gz Peekaboo-linux-x86_64
+      - name: Package AppImage
+        run: |
+          mkdir -p dist/AppDir/usr/bin
+          cp target/release/peekaboo target/release/peekaboo-mcp target/release/peekaboo-gui dist/AppDir/usr/bin/
+          cp packaging/linux/AppRun dist/AppDir/AppRun
+          cp packaging/linux/peekaboo.desktop dist/AppDir/peekaboo.desktop
+          cp packaging/linux/peekaboo.png dist/AppDir/peekaboo.png
+          chmod +x dist/AppDir/AppRun
+          curl -fsSL https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o dist/appimagetool.AppImage \
+            || curl -fsSL https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -o dist/appimagetool.AppImage
+          chmod +x dist/appimagetool.AppImage
+          cd dist
+          ./appimagetool.AppImage --appimage-extract >/dev/null
+          ARCH=x86_64 ./squashfs-root/AppRun AppDir Peekaboo-linux-x86_64.AppImage
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum Peekaboo-linux-x86_64.tar.gz Peekaboo-linux-x86_64.AppImage > SHA256SUMS-linux-x86_64.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Peekaboo-linux-x86_64
+          path: |
+            dist/Peekaboo-linux-x86_64.tar.gz
+            dist/Peekaboo-linux-x86_64.AppImage
+            dist/SHA256SUMS-linux-x86_64.txt
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64 (.zip)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binaries
+        run: cargo build --release --workspace
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Peekaboo | Out-Null
+          Copy-Item target/release/peekaboo.exe dist/Peekaboo/
+          Copy-Item target/release/peekaboo-mcp.exe dist/Peekaboo/
+          if (Test-Path target/release/peekaboo-gui.exe) { Copy-Item target/release/peekaboo-gui.exe dist/Peekaboo/ }
+          Copy-Item README.md, LICENSE dist/Peekaboo/
+          Compress-Archive -Path dist/Peekaboo -DestinationPath dist/Peekaboo-windows-x86_64.zip -Force
+          $hash = (Get-FileHash dist/Peekaboo-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  Peekaboo-windows-x86_64.zip" | Set-Content dist/SHA256SUMS-windows-x86_64.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Peekaboo-windows-x86_64
+          path: |
+            dist/Peekaboo-windows-x86_64.zip
+            dist/SHA256SUMS-windows-x86_64.txt
+          if-no-files-found: error
