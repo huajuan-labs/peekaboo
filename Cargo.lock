@@ -3288,7 +3288,10 @@ dependencies = [
 name = "peekaboo-mcp"
 version = "0.1.0"
 dependencies = [
+ "image",
  "peekaboo-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
