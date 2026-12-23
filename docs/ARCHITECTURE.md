@@ -39,19 +39,19 @@ Dependency direction is one-way: `app → core`, `cli → core`, `mcp → core`.
 
 Because of this split, swapping the shell touches window setup, widgets and event plumbing — nothing else. The M0.5 CPUI gate proved this: the renderer cleared the 16 ms p95 budget on Retina (3.83 ms) while the shell's own baseline failed two other gate criteria.
 
-## Memory budget (design targets, unverified)
+## Memory budget (enforced caps)
 
-| Component | Cap |
-| --- | --- |
-| Window + widget shell (shell TBD after M0.5b) | 32 MB |
-| Framebuffer (visible canvas, incl. resize target) | 12 MB |
-| Tile cache | 48 MB |
-| Decode buffers | 24 MB |
-| Thumbnail cache | 12 MB |
-| Misc (config, stacks, allocator slack) | 12 MB |
-| **Default profile total** | **140 MB** |
+| Component | Lean | Default | Roomy |
+| --- | --- | --- | --- |
+| Window + widget shell (GPUI) | 24 MB | 32 MB | 48 MB |
+| Framebuffer (visible canvas, incl. resize target) | 8 MB | 12 MB | 24 MB |
+| Tile cache | 32 MB | 48 MB | 96 MB |
+| Decode buffers | 16 MB | 24 MB | 48 MB |
+| Thumbnail cache | 8 MB | 12 MB | 24 MB |
+| Misc (config, stacks, allocator slack) | 8 MB | 12 MB | 16 MB |
+| **Total** | **96 MB** | **140 MB** | **256 MB** |
 
-Profiles: `lean` 96 MB, `default` 140 MB, `roomy` 256 MB. Every large allocation goes through the quota manager; exceeding a cap triggers LRU eviction, never swapping.
+Every large allocation is reserved through `peekaboo_core::QuotaManager` (`reserve(category, bytes)` returns an RAII guard; dropping it releases the bytes); exceeding a category cap or the profile total is refused with a `QuotaError`, so callers evict (LRU) or refuse — never swap. `peekaboo budget [--profile lean|default|roomy]` prints these enforced caps. The caps are policy; measured RSS/footprint is tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
 Idle target with no image loaded: ≤ 40 MB.
 

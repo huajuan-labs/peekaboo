@@ -52,9 +52,9 @@ Two known deviations from the contract, both scheduled:
 1. **Temporary implementation.** It decodes the full image and then downscales, which violates hard rule 1 in [ARCHITECTURE.md](ARCHITECTURE.md). M1 replaces it with scaled decoding.
 2. **Plain-text stdout.** It prints a bare path, not JSON. M2 makes every subcommand emit JSON.
 
-### `peekaboo budget`
+### `peekaboo budget [--profile lean|default|roomy]`
 
-Prints the memory policy as JSON. The values are design targets from [ARCHITECTURE.md](ARCHITECTURE.md); nothing enforces them yet.
+Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::QuotaManager`: every large allocation is reserved against its category cap and the profile total, and exceeding a cap triggers LRU eviction (never swapping). Profiles: `lean` 96 MB (default profile shown below: `default` 140 MB, `roomy` 256 MB). An unknown profile exits 1 with `Error:` on stderr.
 
 ```json
 {
@@ -66,7 +66,7 @@ Prints the memory policy as JSON. The values are design targets from [ARCHITECTU
   "thumbnail_cache_mb": 12,
   "misc_mb": 12,
   "total_mb": 140,
-  "note": "Design target, not yet enforced in this scaffold. …"
+  "note": "Enforced by peekaboo_core::QuotaManager: every large allocation is reserved against its category cap and the profile total; exceeding a cap triggers LRU eviction, never swapping."
 }
 ```
 

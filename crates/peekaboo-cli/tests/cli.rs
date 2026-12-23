@@ -31,6 +31,38 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     let budget_json: Value = serde_json::from_slice(&budget.stdout).unwrap();
     assert_eq!(budget_json["profile"], "default");
     assert_eq!(budget_json["total_mb"], 140);
+    assert!(
+        budget_json["note"]
+            .as_str()
+            .unwrap()
+            .contains("Enforced by peekaboo_core::QuotaManager"),
+        "budget must report enforced values, not design targets"
+    );
+
+    let lean = Command::new(bin)
+        .args(["budget", "--profile", "lean"])
+        .output()
+        .unwrap();
+    assert!(lean.status.success());
+    let lean_json: Value = serde_json::from_slice(&lean.stdout).unwrap();
+    assert_eq!(lean_json["profile"], "lean");
+    assert_eq!(lean_json["total_mb"], 96);
+
+    let roomy = Command::new(bin)
+        .args(["budget", "--profile", "roomy"])
+        .output()
+        .unwrap();
+    assert!(roomy.status.success());
+    let roomy_json: Value = serde_json::from_slice(&roomy.stdout).unwrap();
+    assert_eq!(roomy_json["profile"], "roomy");
+    assert_eq!(roomy_json["total_mb"], 256);
+
+    let bad_profile = Command::new(bin)
+        .args(["budget", "--profile", "huge"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_profile.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad_profile.stderr).starts_with("Error:"));
 
     let thumb = Command::new(bin)
         .args(["thumb", png.to_str().unwrap(), "--size", "32"])

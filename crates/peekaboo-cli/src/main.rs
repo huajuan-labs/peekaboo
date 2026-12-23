@@ -31,7 +31,11 @@ enum Command {
         out: Option<PathBuf>,
     },
     /// Print the memory budget policy as JSON.
-    Budget,
+    Budget {
+        /// Memory profile: lean (96 MB), default (140 MB) or roomy (256 MB)
+        #[arg(long, default_value = "default")]
+        profile: String,
+    },
 }
 
 fn emit<T: Serialize>(value: &T, pretty: bool) {
@@ -55,8 +59,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let out = peekaboo_core::write_thumbnail(&path, size, out.as_deref())?;
             println!("{}", out.display());
         }
-        Command::Budget => {
-            emit(&peekaboo_core::Budget::default(), true);
+        Command::Budget { profile } => {
+            let profile = peekaboo_core::Profile::parse(&profile).ok_or_else(|| {
+                format!("unknown profile '{profile}' (expected lean, default or roomy)")
+            })?;
+            emit(&peekaboo_core::Budget::for_profile(profile), true);
         }
     }
     Ok(())

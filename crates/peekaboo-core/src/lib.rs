@@ -1,6 +1,7 @@
 //! Headless core for Peekaboo. Must stay free of UI, windowing and networking crates.
 
 pub mod cache;
+pub mod quota;
 pub mod render;
 pub mod stream;
 pub mod viewport;
@@ -9,6 +10,7 @@ pub use cache::{
     DEFAULT_CACHE_QUOTA_BYTES, RawTileDecoder, RegionDecoder, TileCache, TileData, TileDecoder,
     TileGrid,
 };
+pub use quota::{Category, QuotaError, QuotaManager, Reservation};
 pub use render::{BACKGROUND_RGB, Framebuffer, TileRef, blit_overview, blit_tile};
 pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport};
@@ -29,7 +31,40 @@ pub struct ImageInfo {
     pub bytes: u64,
 }
 
-/// Memory budget policy in MB. Values are design targets until M1 enforces them.
+/// Memory profile: the set of caps the quota manager enforces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    /// 96 MB total.
+    Lean,
+    /// 140 MB total (default).
+    #[default]
+    Default,
+    /// 256 MB total.
+    Roomy,
+}
+
+impl Profile {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "lean" => Some(Profile::Lean),
+            "default" => Some(Profile::Default),
+            "roomy" => Some(Profile::Roomy),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Profile::Lean => "lean",
+            Profile::Default => "default",
+            Profile::Roomy => "roomy",
+        }
+    }
+}
+
+/// Memory budget policy in MB, enforced by [`QuotaManager`]. Field names are part of the
+/// public JSON contract of `peekaboo budget`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Budget {
     pub profile: &'static str,
@@ -43,19 +78,39 @@ pub struct Budget {
     pub note: &'static str,
 }
 
+impl Budget {
+    /// Caps for one profile. Components always sum to `total_mb`.
+    pub fn for_profile(profile: Profile) -> Self {
+        let (
+            ui_shell_mb,
+            framebuffer_mb,
+            tile_cache_mb,
+            decode_buffers_mb,
+            thumbnail_cache_mb,
+            misc_mb,
+            total_mb,
+        ) = match profile {
+            Profile::Lean => (24, 8, 32, 16, 8, 8, 96),
+            Profile::Default => (32, 12, 48, 24, 12, 12, 140),
+            Profile::Roomy => (48, 24, 96, 48, 24, 16, 256),
+        };
+        Self {
+            profile: profile.name(),
+            ui_shell_mb,
+            framebuffer_mb,
+            tile_cache_mb,
+            decode_buffers_mb,
+            thumbnail_cache_mb,
+            misc_mb,
+            total_mb,
+            note: "Enforced by peekaboo_core::QuotaManager: every large allocation is reserved against its category cap and the profile total; exceeding a cap triggers LRU eviction, never swapping.",
+        }
+    }
+}
+
 impl Default for Budget {
     fn default() -> Self {
-        Self {
-            profile: "default",
-            ui_shell_mb: 32,
-            framebuffer_mb: 12,
-            tile_cache_mb: 48,
-            decode_buffers_mb: 24,
-            thumbnail_cache_mb: 12,
-            misc_mb: 12,
-            total_mb: 140,
-            note: "Design target, not yet enforced in this scaffold. Profiles: lean 96 MB, default 140 MB, roomy 256 MB. Exceeding a quota triggers LRU eviction.",
-        }
+        Self::for_profile(Profile::Default)
     }
 }
 

@@ -22,15 +22,17 @@
 ## M0.5b — GPUI fallback spike (gate for M1 shell)
 
 - [x] GPUI baseline on the Retina Mac: minimal and full-screen window-visible time, footprint breakdown — minimal 170.5 ms / 102 MB; full-display + 3024×1842 framebuffer 139 MB steady, 189 MB peak (69 MB IOSurface, 21 MB framebuffer + 25 MB GPU texture); [report](docs/spikes/m0.5b-report.md)
-- [ ] If GPUI's Retina swapchain also exceeds 60 MB, amend ADR 0001 with a baseline-relative footprint criterion
+- [x] If GPUI's Retina swapchain also exceeds 60 MB, amend ADR 0001 with a baseline-relative footprint criterion (amendments 2026-12-23 / 2026-12-23b)
 - [x] Port the spike canvas / tile cache to GPUI; re-run 300 % pan p95, 1:1 footprint and window-visible time — render p95 4.14 ms PASS, image working set 12 MB PASS, 1:1 251 MB peak / 240 MB steady, window visible 183 ms FAIL (≤ 150 ms); [re-run](docs/spikes/m0.5-report.md#m05b-gpui-gate-re-run-m05b-05)
-- [ ] Confirm the GPUI shell in ADR 0001, README, ARCHITECTURE and DEVELOPMENT
+- [x] Confirm the GPUI shell in ADR 0001, README, ARCHITECTURE and DEVELOPMENT
 
 ## M1 — Viewer core
 
 - [ ] In-house software renderer in `core`: tiled blit, zoom / pan / rotate / fit / 1:1 (viewport math, framebuffer + tiled blit, LRU tile cache, streaming visible+neighbour display done; dirty-rect repaint next)
-- [ ] Tile decoder and LRU tile cache under a hard quota
-- [ ] Streaming display: viewport + neighbor tiles only, dirty-rect repaint
+- [x] Tile decoder and LRU tile cache under a hard quota (`peekaboo-core::cache`)
+- [x] Streaming display: viewport + neighbour tiles only (`peekaboo-core::stream`)
+- [x] Quota manager enforcing the lean / default / roomy profiles (`peekaboo-core::quota`, `peekaboo budget --profile`)
+- [ ] Dirty-rect repaint in the renderer
 - [ ] Thumbnail strip with scaled decoding for JPEG
 - [ ] Keyboard and trackpad gestures
 - [ ] File association on macOS, Windows and Linux
