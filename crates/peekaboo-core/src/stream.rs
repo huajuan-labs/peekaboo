@@ -73,6 +73,8 @@ pub struct StreamRenderer<D: TileDecoder> {
     grid: TileGrid,
     pub cache: TileCache<D>,
     neighbour_radius: u32,
+    startup_prefetch: bool,
+    warmed_up: bool,
     stats: StreamStats,
     last_frame: Option<FrameKey>,
 }
@@ -83,9 +85,25 @@ impl<D: TileDecoder> StreamRenderer<D> {
             grid,
             cache: TileCache::new(grid, decoder, quota_bytes),
             neighbour_radius: NEIGHBOUR_RADIUS,
+            startup_prefetch: false,
+            warmed_up: false,
             stats: StreamStats::default(),
             last_frame: None,
         }
+    }
+
+    /// Prefetches the neighbour ring on the very first frame (eager startup).
+    ///
+    /// Default is lazy: the first frame loads only visible tiles, so the 1:1 loaded
+    /// footprint is just the visible set; the neighbour ring is prefetched from the
+    /// first viewport change onward.
+    pub fn with_startup_prefetch(mut self, enabled: bool) -> Self {
+        self.startup_prefetch = enabled;
+        self
+    }
+
+    fn prefetch_ring(&self) -> bool {
+        self.startup_prefetch || self.warmed_up
     }
 
     fn image_dest_rect(
@@ -202,12 +220,14 @@ impl<D: TileDecoder> StreamRenderer<D> {
         };
 
         let keep = expand_tile_range(visible, &self.grid, self.neighbour_radius);
-        for ty in keep.1..=keep.3 {
-            for tx in keep.0..=keep.2 {
-                let is_visible =
-                    tx >= visible.0 && tx <= visible.2 && ty >= visible.1 && ty <= visible.3;
-                if !is_visible {
-                    let _ = self.cache.with_tile(tx, ty, |_| {});
+        if self.prefetch_ring() {
+            for ty in keep.1..=keep.3 {
+                for tx in keep.0..=keep.2 {
+                    let is_visible =
+                        tx >= visible.0 && tx <= visible.2 && ty >= visible.1 && ty <= visible.3;
+                    if !is_visible {
+                        let _ = self.cache.with_tile(tx, ty, |_| {});
+                    }
                 }
             }
         }
@@ -233,6 +253,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
 
         self.cache
             .retain_tiles(|tx, ty| tx >= keep.0 && tx <= keep.2 && ty >= keep.1 && ty <= keep.3);
+        self.warmed_up = true;
 
         let visible_tiles = ((visible.2 - visible.0 + 1) * (visible.3 - visible.1 + 1)) as usize;
         self.last_frame = Some(key);
@@ -324,13 +345,15 @@ impl<D: TileDecoder> StreamRenderer<D> {
         // Prefetch the neighbour ring first (best effort): decoding errors on tiles that
         // are not visible must not fail the frame, and drawing the visible tiles
         // afterwards re-touches them so the LRU keeps the visible set even under a tight
-        // quota.
-        for ty in keep.1..=keep.3 {
-            for tx in keep.0..=keep.2 {
-                let is_visible =
-                    tx >= visible.0 && tx <= visible.2 && ty >= visible.1 && ty <= visible.3;
-                if !is_visible {
-                    let _ = self.cache.with_tile(tx, ty, |_| {});
+        // quota. Skipped on the very first frame unless eager startup was requested.
+        if self.prefetch_ring() {
+            for ty in keep.1..=keep.3 {
+                for tx in keep.0..=keep.2 {
+                    let is_visible =
+                        tx >= visible.0 && tx <= visible.2 && ty >= visible.1 && ty <= visible.3;
+                    if !is_visible {
+                        let _ = self.cache.with_tile(tx, ty, |_| {});
+                    }
                 }
             }
         }
@@ -348,6 +371,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
         // Only visible tiles plus neighbours stay resident.
         self.cache
             .retain_tiles(|tx, ty| tx >= keep.0 && tx <= keep.2 && ty >= keep.1 && ty <= keep.3);
+        self.warmed_up = true;
 
         let visible_tiles = ((visible.2 - visible.0 + 1) * (visible.3 - visible.1 + 1)) as usize;
         self.last_frame = Some(key);
@@ -499,13 +523,19 @@ mod tests {
         vp.zoom = 3.0;
         let mut fb = Framebuffer::new(fb_w, fb_h);
 
+        // Lazy startup: the first frame loads only the visible tiles.
         let stats = renderer.render(&mut fb, &vp, scale, None).unwrap();
 
         // Visible: image area 504 x 327 px around the centre -> tiles (7..8, 5).
         assert_eq!(stats.visible_tiles, 2);
         assert_eq!(stats.drawn_tiles, 2);
         assert!(!stats.overview_used);
-        // Ring: (6..9, 4..6) -> 12 tiles, all resident, nothing else.
+        assert_eq!(stats.resident_tiles, 2);
+        assert_eq!(decoded_log.borrow().len(), 2);
+        assert!(renderer.cache.contains(7, 5) && renderer.cache.contains(8, 5));
+
+        // From the next frame on the one-tile ring is prefetched: (6..9, 4..6) = 12 tiles.
+        let stats = renderer.render(&mut fb, &vp, scale, None).unwrap();
         assert_eq!(stats.resident_tiles, 12);
         let keep = expand_tile_range((7, 5, 8, 5), &grid, 1);
         let keys = renderer.cache.resident_keys();
@@ -516,7 +546,6 @@ mod tests {
                 "resident tile ({tx}, {ty}) outside visible+neighbours"
             );
         }
-        assert!(renderer.cache.contains(7, 5) && renderer.cache.contains(8, 5));
 
         // Never a full-frame decode: 12 tiles decoded (visible + ring), not 204.
         let decoded = decoded_log.borrow();
@@ -528,6 +557,24 @@ mod tests {
                 .all(|&(tx, ty)| tx >= keep.0 && tx <= keep.2 && ty >= keep.1 && ty <= keep.3)
         );
         assert!(renderer.cache.used_bytes() <= renderer.cache.quota_bytes());
+    }
+
+    #[test]
+    fn eager_startup_prefetches_the_neighbour_ring_on_the_first_frame() {
+        let grid = TileGrid::new(8688, 5792, 512);
+        let decoder = CountingDecoder::new();
+        let decoded_log = decoder.log();
+        let mut renderer =
+            StreamRenderer::new(grid, decoder, crate::cache::DEFAULT_CACHE_QUOTA_BYTES)
+                .with_startup_prefetch(true);
+        let mut vp = Viewport::new(8688, 5792);
+        vp.zoom = 3.0;
+        let mut fb = Framebuffer::new(3024, 1964);
+
+        let stats = renderer.render(&mut fb, &vp, 2.0, None).unwrap();
+        assert_eq!(stats.visible_tiles, 2);
+        assert_eq!(stats.resident_tiles, 12);
+        assert_eq!(decoded_log.borrow().len(), 12);
     }
 
     /// After panning far away, the old tiles are released: only the new visible tiles and
