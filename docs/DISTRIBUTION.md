@@ -1,6 +1,6 @@
 # Distribution
 
-Status: release artifacts are built by CI (`.github/workflows/release.yml`) on `v*` tags and `workflow_dispatch`; nothing is packaged by hand.
+Status: `v0.1.0` is the first tagged release (2026-12-23). Release artifacts are built by CI (`.github/workflows/release.yml`) on `v*` tags and `workflow_dispatch`; nothing is packaged by hand.
 
 ## Artifacts
 
@@ -20,7 +20,7 @@ Each artifact upload includes a `SHA256SUMS-<platform>.txt` file.
 - **linux** (`ubuntu-22.04` runner, `debian:10` container): installs the toolchain from the Debian archive, builds `--workspace`, fails if any binary needs a `GLIBC_*` symbol newer than 2.28, packages the `.tar.gz` and builds the AppImage with `appimagetool` (extracted, no FUSE needed) using `packaging/linux/{AppRun,peekaboo.desktop,peekaboo.png}`.
 - **windows** (`windows-latest`): builds `--workspace` and packages `peekaboo.exe` / `peekaboo-mcp.exe` / `peekaboo-gui.exe` into a `.zip`.
 
-All three upload their artifacts with `actions/upload-artifact@v4`; download them from the workflow run (or the tag's Actions page).
+All three upload their artifacts with `actions/upload-artifact@v4`. On `v*` tags a fourth `publish` job downloads all artifacts and creates the GitHub Release with `gh release create`, attaching the three archives and their `SHA256SUMS-*.txt` files. On `workflow_dispatch` runs the artifacts are only on the workflow run page.
 
 ## Signing and notarization (optional, later)
 

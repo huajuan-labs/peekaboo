@@ -8,7 +8,7 @@
 >
 > 2026-12-23 (M0.5b GPUI gate re-run): frame time p95 **4.14 ms** (PASS ≤ 16 ms), image working set **12 MB** over the same-build baseline (PASS ≤ 60 MB), 50 MP 1:1 total **251 MB peak / 240 MB steady**, window visible **183 ms** (**FAIL** ≤ 150 ms; bare GPUI window 140.7 ms). [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) is amended to a baseline-relative criterion (image working set ≤ 60 MB; total ≤ 299 MB peak / ≤ 275 MB steady on this Mac). Our software renderer cleared the frame-time gate at 3.83 ms p95 (CPUI) and 4.14 ms p95 (GPUI). See [the M0.5 report](docs/spikes/m0.5-report.md) and [the M0.5b report](docs/spikes/m0.5b-report.md).
 >
-> 2026-12-23 (**v0.1.0 baseline**, commit `dcdbadb`, release): GUI window visible **140.2 ms** (now PASS ≤ 150 ms; 50 MP **165.6 ms**), idle `phys_footprint` **141.0 MB**, 50 MP **144.0 MB** (**+3.0 MB over idle**), binaries 2.87 / 2.84 / 3.47 MiB; CLI `info` **2.91 MB / 4.56 ms**, `thumb` 50 MP **31.95 MB / 283.3 ms**, MCP round-trip **2.59 MB / 5.02 ms**. Frozen data: [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json); regression gates, stretch targets and the per-version optimization log live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Post-v0.1.0: `aa72859` streams JPEG thumbnails through a 1 MiB window, cutting 50 MP `thumb` peak RSS to **11.62 MB** (−63.6 %) at the same wall time.
+> 2026-12-23 (**v0.1.0 baseline**, commit `dcdbadb`, release): GUI window visible **140.2 ms** (now PASS ≤ 150 ms; 50 MP **165.6 ms**), idle `phys_footprint` **141.0 MB**, 50 MP **144.0 MB** (**+3.0 MB over idle**), binaries 2.87 / 2.84 / 3.47 MiB; CLI `info` **2.91 MB / 4.56 ms**, `thumb` 50 MP **31.95 MB / 283.3 ms**, MCP round-trip **2.59 MB / 5.02 ms**. Frozen data: [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json); regression gates, stretch targets and the per-version optimization log live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). The v0.1.0 tag also includes `aa72859`, which streams JPEG thumbnails through a 1 MiB window and cuts 50 MP `thumb` peak RSS to **11.62 MB** (−63.6 %) at the same wall time.
 
 ## Why
 
@@ -91,7 +91,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| M0 | Repo, CLI skeleton, benchmarks, CI | in progress (package-manager distribution left) |
+| M0 | Repo, CLI skeleton, benchmarks, CI | in progress — **v0.1.0 tagged** with CI-built macOS/Windows/Linux artifacts; package-manager distribution left |
 | M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switches to GPUI** |
 | M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame p95 4.14 ms PASS, image working set 12 MB PASS, 1:1 251 MB peak / 240 MB steady, window visible 183 ms FAIL — open) |
 | M1 | GPUI shell + software tile renderer, quota manager, file association | in progress |
