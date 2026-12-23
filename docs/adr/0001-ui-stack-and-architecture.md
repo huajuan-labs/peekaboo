@@ -1,7 +1,7 @@
 # ADR 0001 — UI stack and crate architecture
 
 - Date: 2026-12-23
-- Status: accepted, gated by the M0.5 spike
+- Status: accepted; **M0.5 gate FAILED on macOS Retina (2026-12-23) — the shell switches to GPUI per the gate rule below**
 
 中文摘要：UI 外壳选 **CPUI**（纯 CPU 渲染、即时模式）；图像画布自己写软件渲染，放在 `core` 里，外壳保持可替换。M0.5 用大图缩放实测验证，不达标就换 GPUI，`core` / `cli` / `mcp` 不受影响。
 
@@ -51,9 +51,24 @@ Pass criteria, measured on macOS (Retina) with a 50 MP JPEG in a full-screen win
 
 If any criterion fails, the shell switches to GPUI. `core`, `cli` and `mcp` are unaffected.
 
+## Gate result — 2026-12-23
+
+Measured on macOS Retina (MacBook Pro Apple M4, 3024×1964, `scale_factor = 2.0`, full-screen canvas 3024×1842) with the synthetic 50 MP JPEG, 5 runs per scenario. Full data: [docs/spikes/m0.5-report.md](../spikes/m0.5-report.md).
+
+| Criterion | Threshold | Result | Verdict |
+| --- | --- | --- | --- |
+| p95 frame time, pan 300 % | ≤ 16 ms | software render p95 **3.83 ms**; paint p95 3.84 ms; frame interval p95 8.45 ms | PASS |
+| Footprint at 1:1 | ≤ 60 MB | `phys_footprint` **118.6 MiB** static (151.2 MiB after pan); max RSS 188.1 MiB | **FAIL** |
+| Window visible after launch | ≤ 150 ms | 50 MP app **253–318 ms** median; bare `hello_cpui` baseline **172.9 ms** median | **FAIL** |
+| CI builds on ubuntu / windows / macos | green | `Spike M0.5 (CPUI)` success on all three (`6c285da`) | PASS |
+
+The two failures are CPUI 0.4.3 baseline costs on a Retina full-screen window, not renderer costs: CPUI owns **3 × 22.0 MB IOSurfaces** (66 MB) for its window backing — above the whole 60 MB budget before any image data — and even the image-less `hello_cpui` window takes 160–222 ms to appear on this machine.
+
+Per the gate rule above, **the shell switches to GPUI**. Before porting the canvas, milestone **M0.5b** runs a GPUI baseline spike on the same Retina Mac (window-visible time, full-screen footprint breakdown); if GPUI's own Retina swapchain also makes 60 MB unattainable, this ADR is amended with a baseline-relative footprint criterion. `core`, `cli` and `mcp` stay unaffected.
+
 ## Consequences
 
 - We accept a young dependency (0.4.x). Mitigations: pin the exact version, keep the shell thin, and keep `core` framework-free.
 - CPU rendering means our own framebuffer pipeline must be efficient: tiled decode, cached downscaled levels, and dirty-rect repaint instead of full redraws.
 - No plugin or AI-generated UI runtime in the core binary. AI features remain opt-in sidecar processes.
-- Until the spike runs, every memory and timing number in the docs is a design target, not a measurement.
+- Until the spike runs, every memory and timing number in the docs is a design target, not a measurement. (The M0.5 spike has now run; see the gate result above and the spike report.)

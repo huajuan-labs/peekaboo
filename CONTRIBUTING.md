@@ -19,14 +19,18 @@ AI-generated code is welcome. Memory regressions are not — benchmarks will cat
 
 ## Workflow
 
+Every requirement is tracked in [`dev-loop/backlog.toml`](dev-loop/backlog.toml); the protocol is in [`dev-loop/README.md`](dev-loop/README.md).
+
 ```bash
+python3 dev-loop/dev_loop.py next
 cargo fmt --all
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
+python3 dev-loop/dev_loop.py done <ID> --commit <sha> --note "..."
 ```
 
-These are exactly what CI runs on ubuntu, windows and macos.
+The cargo commands are exactly what CI runs on ubuntu, windows and macos.
 
 ## Before opening a PR
 

@@ -1,6 +1,6 @@
 # Design tokens
 
-> Status: **draft, not implemented.** Extracted from the four Ardot artboards (`https://ardot.tencent.com/file/760889738276329`, 2026-12-23). These values are the reference for the CPUI shell; nothing on the GUI side is built yet, so no token here is verified against real rendering or real font metrics.
+> Status: **draft, not implemented.** Extracted from the four Ardot artboards (`https://ardot.tencent.com/file/760889738276329`, 2026-12-23). These values are the reference for the Peekaboo shell; nothing on the GUI side is built yet, so no token here is verified against real rendering or real font metrics. The shell moved from CPUI to GPUI after the M0.5 gate failed on macOS Retina; the tokens are shell-agnostic, but the proposed values still need confirming against GPUI's text layout and rendering.
 >
 > Machine-readable copy: [design/tokens.json](../design/tokens.json). This document is the human explanation; if the two disagree, the JSON wins and the table is a bug.
 

@@ -60,10 +60,13 @@ pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 15 -ProgramArgs i
 | 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release | `info` on synthetic 1024×1024 PNG, peak RSS | median 8.46 MB (min 8.27 MB), 15 runs |
 | 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release | `budget` peak RSS | median 8.26 MB (min 6.04 MB), 15 runs |
 | 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release | `info` wall time (see interference note) | median 44.6 ms (min 41.0 ms, max 4055.1 ms), 15 runs |
+| 2026-12-23 | 135067e | macOS 27.0.1, Apple M4, Retina 3024×1964 (scale 2.0), full-screen spike | 50 MP JPEG pan at 300 %, p95 frame time | render p95 median **3.83 ms** (3.62–4.37), paint p95 3.84 ms, frame interval p95 8.45 ms, 5 runs |
+| 2026-12-23 | 135067e | macOS 27.0.1, Apple M4, Retina, full-screen spike | 50 MP JPEG at 1:1, footprint | `phys_footprint` median **118.6 MiB** static (151.2 MiB after pan), max RSS 188.1 MiB, 5 runs |
+| 2026-12-23 | 135067e | macOS 27.0.1, Apple M4, Retina, full-screen spike | process start → window visible | 50 MP app 253.3 ms median at 300 %, 318.2 ms static 1:1; bare `hello_cpui` baseline 172.9 ms, 5 runs |
 
 **Windows measurement caveat:** Huorong (`HipsDaemon`) on the JPJ machine intermittently holds process execution for ~4.0 s on random launches — reproduced on a 3-line `println!` hello-world binary too. Peak working set is unaffected (8.41–8.54 MB across runs), but wall-time medians and maxima on this machine include security-software scheduling stalls and must not be read as pure startup cost. Linux `mem.sh` has not yet produced published numbers here; Windows numbers above do not satisfy the macOS Retina GUI gate.
 
-These cover the CLI only. **No GUI number exists yet** — the shell decision in [ADR 0001](adr/0001-ui-stack-and-architecture.md) is still gated on the M0.5 spike.
+**M0.5 GUI spike numbers** are from the CPUI shell evaluation and measure the shell + our spike renderer; full tables, breakdown and verdict are in [docs/spikes/m0.5-report.md](spikes/m0.5-report.md). The gate failed on footprint and time-to-window (both CPUI baseline costs on Retina), so the shell switches to GPUI; M0.5b publishes GPUI numbers. CLI numbers are listed above.
 
 ## Targets (not measured)
 

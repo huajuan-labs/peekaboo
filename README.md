@@ -5,6 +5,8 @@
 中文：一个极省资源、零广告零弹窗的开源看图工具，目标是成为 AI agent 时代的图像入口。
 
 > Status: **early scaffold**. The numbers below are design targets, not yet achieved. We publish reproducible benchmarks as soon as each milestone lands.
+>
+> 2026-12-23: the M0.5 CPUI gate **failed on macOS Retina** (1:1 footprint 118.6 MiB vs 60 MB budget, window visible 253–318 ms vs 150 ms); the shell switches to GPUI and a GPUI baseline spike (M0.5b) is next. Our software renderer cleared the frame-time gate at 3.83 ms p95. See [the spike report](docs/spikes/m0.5-report.md).
 
 ## Why
 
@@ -16,11 +18,11 @@ Most image viewers trade your RAM and patience for features you never asked for:
 - **Agent-native** — a machine-readable CLI today, an MCP server next
 - **MIT licensed**, forever free for the core viewer
 
-## Stack (decided, pending the M0.5 spike)
+## Stack (M0.5 gate failed on macOS Retina — shell switching to GPUI)
 
-- **UI shell:** [CPUI](https://github.com/DEEIX-AI/cpui) 0.4.x — CPU-rendered, immediate mode, no GPU dependency
-- **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable
-- **Fallback shell:** GPUI, only if the spike gate fails
+- **UI shell:** **GPUI** (Zed) — the fallback chosen by [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) after the CPUI 0.4.3 gate failed on 2026-12-23; confirmation pending the M0.5b GPUI spike
+- **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable (3.83 ms p95 while panning a 50 MP image at 300 % on Retina)
+- **Evaluated and gated out:** CPUI 0.4.x — CPU-rendered, immediate mode; its own Retina full-screen window costs 66 MB of IOSurfaces and 160–222 ms to appear
 - **CLI / MCP:** pure Rust, JSON, no UI dependency
 
 Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md).
@@ -75,22 +77,26 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | [docs/SPIKE-M0.5.md](docs/SPIKE-M0.5.md) | the CPUI spike plan and its pass criteria |
 | [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | UI design tokens for the CPUI shell: color, type, spacing, sizes, a11y notes |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | artifacts, signing, package managers, release checklist |
+| [dev-loop/README.md](dev-loop/README.md) | requirement backlog, iteration protocol, `dev_loop.py` commands |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | hard rules and PR workflow |
 | [SECURITY.md](SECURITY.md) | reporting, threat model |
 | [CHANGELOG.md](CHANGELOG.md) | what changed |
 
-中文索引：架构 → `docs/ARCHITECTURE.md`；选型决策 → `docs/adr/0001-…`；命令行 → `docs/CLI.md`；agent 契约 → `docs/AGENT-NATIVE.md`；开发 → `docs/DEVELOPMENT.md`；基准 → `docs/BENCHMARKS.md`；M0.5 验证 → `docs/SPIKE-M0.5.md`；设计 token → `docs/DESIGN-TOKENS.md`；分发 → `docs/DISTRIBUTION.md`。
+中文索引：架构 → `docs/ARCHITECTURE.md`；选型决策 → `docs/adr/0001-…`；命令行 → `docs/CLI.md`；agent 契约 → `docs/AGENT-NATIVE.md`；开发 → `docs/DEVELOPMENT.md`；基准 → `docs/BENCHMARKS.md`；M0.5 验证 → `docs/SPIKE-M0.5.md`；设计 token → `docs/DESIGN-TOKENS.md`；分发 → `docs/DISTRIBUTION.md`；需求循环 → `dev-loop/`。
 
 ## Roadmap
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| M0 | Repo, CLI skeleton, benchmarks, CI | in progress |
-| M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | planned |
-| M1 | CPUI shell + software tile renderer, quota manager, file association | planned |
+| M0 | Repo, CLI skeleton, benchmarks, CI | in progress (package-manager distribution left) |
+| M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switches to GPUI** |
+| M0.5b | GPUI baseline + canvas port, re-run the gate | next |
+| M1 | GPUI shell + software tile renderer, quota manager, file association | planned |
 | M2 | CLI + MCP server (`open_image`, `ocr`, `compare`, `pick_color`) | planned |
 | M3 | Batch convert/rename, EXIF, color management | planned |
 | M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | planned |
+
+Every roadmap item is tracked with acceptance criteria and verification commands in [`dev-loop/backlog.toml`](dev-loop/backlog.toml); `python3 dev-loop/dev_loop.py next` picks the next one.
 
 ## Contributing
 

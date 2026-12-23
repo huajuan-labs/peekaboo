@@ -1,14 +1,14 @@
 # Architecture
 
-> Status: decided on 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; decoding, tile cache, viewport math, software framebuffer and the CPUI shell are not implemented yet. Every number below is a design target until measured.
+> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; decoding, tile cache, viewport math, software framebuffer and the GPU shell are not implemented yet. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)), so the shell switches to GPUI per [ADR 0001](adr/0001-ui-stack-and-architecture.md); M0.5b confirms the GPUI baseline. Every number below is a design target until measured.
 
 ## Stack
 
 | Layer | Choice | Why |
 | --- | --- | --- |
-| UI shell | CPUI 0.4.x (CPU-rendered, immediate mode, Apache-2.0) | 28 MB idle window, 3 MB hello binary, ~100 ms to window, native window / IME / clipboard / dialogs / accessibility, verified on macOS 13+, Windows 10, Linux glibc 2.28 |
+| UI shell | **GPUI** (Zed) — fallback activated after the CPUI M0.5 gate failed on Retina | Shell stays thin and replaceable; M0.5b measures GPUI's own baseline before the canvas is ported |
+| Evaluated and gated out | CPUI 0.4.x (CPU-rendered, immediate mode) | Own Retina full-screen window costs 66 MB of IOSurfaces and 160–222 ms to appear; software renderer still met its 16 ms p95 target (3.83 ms) |
 | Image canvas | In-house software renderer in `core` (CPU framebuffer, tiled blit) | The canvas is the product; keeping it in `core` makes the shell replaceable |
-| Fallback shell | GPUI (Zed) | Only if the M0.5 gate fails |
 | Decoding | `image` (png + jpeg) as the M0 baseline; `zune-*` swap decided by benchmark in M2 | Avoids premature dependency churn |
 | CLI / MCP | Pure Rust, JSON, MCP over stdio, no UI dependency | Agent-native contract |
 | Concurrency | std threads + bounded channels; no async runtime | Fewer moving parts, predictable memory |
@@ -24,7 +24,7 @@ crates/
   peekaboo-core/   lib   decoding, tile cache, quota manager, viewport math, software framebuffer
   peekaboo-cli/    bin   `peekaboo` — JSON CLI (info, thumb, budget, ...)
   peekaboo-mcp/    bin   `peekaboo-mcp` — thin MCP stdio adapter over core
-  peekaboo-app/    bin   `peekaboo-gui` — CPUI shell: window, toolbar, sidebar, shortcuts
+  peekaboo-app/    bin   `peekaboo-gui` — GPUI shell: window, toolbar, sidebar, shortcuts (pending M0.5b)
   peekaboo-ai-*/   bin   optional sidecars, separate processes, downloaded on demand
 ```
 
@@ -37,13 +37,13 @@ Dependency direction is one-way: `app → core`, `cli → core`, `mcp → core`.
 3. `core` renders the visible tiles into a CPU framebuffer sized to the canvas, repainting dirty regions only.
 4. The shell paints that framebuffer and forwards input events back to `core`.
 
-Because of this split, swapping CPUI for GPUI later touches window setup, widgets and event plumbing — nothing else.
+Because of this split, swapping the shell touches window setup, widgets and event plumbing — nothing else. The M0.5 CPUI gate proved this: the renderer cleared the 16 ms p95 budget on Retina (3.83 ms) while the shell's own baseline failed two other gate criteria.
 
 ## Memory budget (design targets, unverified)
 
 | Component | Cap |
 | --- | --- |
-| Window + widget shell (CPUI) | 32 MB |
+| Window + widget shell (shell TBD after M0.5b) | 32 MB |
 | Framebuffer (visible canvas, incl. resize target) | 12 MB |
 | Tile cache | 48 MB |
 | Decode buffers | 24 MB |

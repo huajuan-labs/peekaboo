@@ -6,6 +6,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
+- M0.5 CPUI spike: `spikes/m05-cpui/` (pinned `cpui = 0.4.3`), tile preparation, 32 MiB LRU cache, `Frame::pixels` canvas, 300 % pan benchmark and cross-platform CI workflow.
+- macOS window-visible measurement tool `spikes/m05-cpui/tools/measure_window_visible.swift` (CGWindowList, 2 ms poll).
+- **dev loop:** `dev-loop/backlog.toml` with all requirements (ids, acceptance, verify commands, dependencies), `dev-loop/dev_loop.py` (`lint` / `status` / `list` / `show` / `next` / `start` / `verify` / `done` / `reopen`) and `dev-loop/README.md` iteration protocol; CI workflow `.github/workflows/dev-loop.yml`.
 - Repository scaffold: README, MIT license, CI on ubuntu / windows / macos, issue templates.
 - `peekaboo info` — header-only inspection with JSON output.
 - `peekaboo thumb` — downscaled thumbnail (temporary full-decode implementation).
@@ -15,6 +18,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Design tokens for the CPUI shell ([docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md), `design/tokens.json`), extracted from the Ardot UI draft.
 - Cargo workspace split into `peekaboo-core`, `peekaboo-cli`, `peekaboo-mcp` and `peekaboo-app`, keeping the `peekaboo` binary and JSON contract unchanged.
 - Reproducible benchmark scripts (`benches/mem.ps1`, `benches/mem.sh`, `benches/gen_fixture.py`) and Windows CLI measurements.
+
+### Changed
+
+- M0.5 gate evaluated on macOS Retina: 300 % pan p95 3.83 ms (pass), 1:1 footprint 118.6 MiB and window-visible 253–318 ms (both fail — CPUI baseline costs), CI green. Per ADR 0001 the shell switches to GPUI; M0.5b GPUI baseline spike added to the roadmap and backlog.
+- `docs/adr/0001-ui-stack-and-architecture.md`, `docs/spikes/m0.5-report.md`, `ROADMAP.md`, `README.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `docs/BENCHMARKS.md` and `docs/DESIGN-TOKENS.md` updated for the gate outcome.
 
 ### Fixed
 

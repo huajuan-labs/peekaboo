@@ -3,7 +3,7 @@
 ## Toolchain
 
 - Rust stable, edition 2024. Developed against 1.94.1.
-- CPUI (the planned UI shell) states Rust 1.89+ as its minimum.
+- The UI shell is **GPUI** (the fallback selected after the CPUI M0.5 gate failed on macOS Retina; confirmation pending the M0.5b baseline spike).
 - The CLI needs no system dependencies today. The GUI shell will add platform prerequisites; they are recorded in [SPIKE-M0.5.md](SPIKE-M0.5.md) when the spike runs.
 
 ## Everyday commands
@@ -26,7 +26,8 @@ Today the project is a Cargo workspace (see [ARCHITECTURE.md](ARCHITECTURE.md)):
 crates/peekaboo-core   lib          header inspection, thumbnails, memory budget policy (UI-free)
 crates/peekaboo-cli    bin peekaboo info, thumb, budget
 crates/peekaboo-mcp    bin peekaboo-mcp  workspace boundary only; MCP stdio protocol lands in M2
-crates/peekaboo-app    bin peekaboo-gui  shell boundary only; CPUI stays in spikes/m05-cpui until M0.5 passes on macOS Retina
+crates/peekaboo-app    bin peekaboo-gui  shell boundary only; GPUI shell lands after M0.5b confirms the baseline
+dev-loop/              requirement backlog (backlog.toml), dev_loop.py and iteration protocol
 docs/                  architecture, ADRs, references
 benches/               mem.ps1 / mem.sh peak-RSS scripts and gen_fixture.py
 spikes/                throwaway UI stack spikes, excluded from the main workspace
@@ -66,7 +67,21 @@ On Linux or Windows, convert any local image to PNG with your tool of choice.
 
 ## CI
 
-`.github/workflows/ci.yml` runs format check, clippy with `-D warnings`, tests and a release build on the three desktop platforms, for pushes to `main` and for pull requests.
+`.github/workflows/ci.yml` runs format check, clippy with `-D warnings`, tests and a release build on the three desktop platforms, for pushes to `main` and for pull requests. `.github/workflows/dev-loop.yml` validates the requirement backlog.
+
+## Dev loop
+
+Work is tracked in [`dev-loop/backlog.toml`](../dev-loop/backlog.toml):
+
+```bash
+python3 dev-loop/dev_loop.py next
+python3 dev-loop/dev_loop.py start <ID>
+# ... implement ...
+python3 dev-loop/dev_loop.py verify <ID>
+python3 dev-loop/dev_loop.py done <ID> --commit <sha> --note "..."
+```
+
+The protocol and field reference are in [`dev-loop/README.md`](../dev-loop/README.md). Python 3.11+ only (standard library `tomllib`).
 
 ## Conventions
 

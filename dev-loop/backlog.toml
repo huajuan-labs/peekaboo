@@ -1,0 +1,895 @@
+# Peekaboo requirement backlog — the machine-readable source of truth for the dev loop.
+#
+# Every requirement in ROADMAP.md, the ADRs, docs/*.md and the spike follow-ups is
+# recorded here with an id, acceptance criteria and verification commands.
+# Human-readable protocol: dev-loop/README.md
+# Validate:  python3 dev-loop/dev_loop.py lint
+# Next task: python3 dev-loop/dev_loop.py next
+
+[meta]
+schema = 1
+updated = "2026-12-23"
+milestones = ["M0", "M0.5", "M0.5b", "M1", "M2", "M3", "M4", "INF"]
+priorities = ["P0", "P1", "P2"]
+statuses = ["open", "in_progress", "done"]
+
+# ---------------------------------------------------------------------------
+# M0 — Foundation
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "M0-01"
+title = "Repository scaffold, MIT license, README"
+milestone = "M0"
+area = "docs"
+priority = "P1"
+status = "done"
+source = "ROADMAP.md §M0"
+acceptance = ["LICENSE is MIT", "README states status, stack and how to run the CLI"]
+verify = ["test -f LICENSE", "test -f README.md"]
+
+[[requirement]]
+id = "M0-02"
+title = "peekaboo info — header-only inspection with JSON output"
+milestone = "M0"
+area = "cli"
+priority = "P0"
+status = "done"
+source = "ROADMAP.md §M0; docs/CLI.md"
+acceptance = ["No pixel data is decoded", "stdout is JSON with path, format, width, height, color_type, bytes", "Unsupported format exits 1 with Error: on stderr"]
+verify = ["cargo test -p peekaboo-core", "cargo run --quiet --bin peekaboo -- info docs/../Cargo.toml --pretty || true"]
+
+[[requirement]]
+id = "M0-03"
+title = "peekaboo thumb — downscaled thumbnail (temporary full-decode implementation)"
+milestone = "M0"
+area = "cli"
+priority = "P1"
+status = "done"
+source = "ROADMAP.md §M0; docs/CLI.md"
+acceptance = ["Writes a PNG thumbnail with longest edge = --size", "Known deviation: full decode + plain-text stdout, both replaced by M1-07 / M2-04"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M0-04"
+title = "peekaboo budget — memory policy as machine-readable JSON"
+milestone = "M0"
+area = "cli"
+priority = "P1"
+status = "done"
+source = "ROADMAP.md §M0; docs/CLI.md"
+acceptance = ["Prints the default profile caps as JSON", "Values are labelled design targets until M1-06 enforces them"]
+verify = ["cargo run --quiet --bin peekaboo -- budget"]
+
+[[requirement]]
+id = "M0-05"
+title = "CI: fmt, clippy, tests, release builds on ubuntu / windows / macos"
+milestone = "M0"
+area = "infra"
+priority = "P0"
+status = "done"
+source = "ROADMAP.md §M0; .github/workflows/ci.yml"
+acceptance = ["cargo fmt --all -- --check, cargo clippy --all-targets -- -D warnings, cargo test, cargo build --release run on all three runners for pushes to main and PRs"]
+verify = ["cargo fmt --all -- --check", "cargo clippy --all-targets -- -D warnings", "cargo test"]
+
+[[requirement]]
+id = "M0-06"
+title = "Architecture and UI stack decision (ADR 0001)"
+milestone = "M0"
+area = "docs"
+priority = "P0"
+status = "done"
+source = "ROADMAP.md §M0; docs/adr/0001-ui-stack-and-architecture.md"
+acceptance = ["ADR records candidates, decision, rejected alternatives and gate criteria", "Gate result appended after the M0.5 spike ran (failed on macOS Retina, shell switched to GPUI)"]
+verify = ["test -f docs/adr/0001-ui-stack-and-architecture.md"]
+
+[[requirement]]
+id = "M0-07"
+title = "Workspace split: core / cli / mcp / app crates"
+milestone = "M0"
+area = "infra"
+priority = "P0"
+status = "done"
+source = "ROADMAP.md §M0; docs/ARCHITECTURE.md"
+acceptance = ["crates/peekaboo-{core,cli,mcp,app} exist", "Dependency direction is one-way: app/cli/mcp -> core", "peekaboo binary and JSON contract unchanged"]
+verify = ["cargo build --workspace", "cargo test --workspace"]
+
+[[requirement]]
+id = "M0-08"
+title = "Reproducible memory benchmark scripts and first published numbers"
+milestone = "M0"
+area = "bench"
+priority = "P1"
+status = "done"
+source = "ROADMAP.md §M0; docs/BENCHMARKS.md; benches/"
+acceptance = ["benches/mem.ps1, benches/mem.sh, benches/gen_fixture.py exist", "CLI binary size and peak RSS numbers published with platform and commit"]
+verify = ["test -f benches/mem.sh", "test -f benches/mem.ps1", "test -f benches/gen_fixture.py"]
+
+[[requirement]]
+id = "M0-09"
+title = "Package-manager distribution (winget, Scoop, brew cask, AUR)"
+milestone = "M0"
+area = "dist"
+priority = "P1"
+status = "open"
+depends_on = ["DIST-02"]
+source = "ROADMAP.md §M0; docs/DISTRIBUTION.md"
+acceptance = ["Install manifests submitted for winget, Scoop, Homebrew cask and AUR", "Each manifest installs the tagged release artifact and verifies its checksum"]
+verify = ["python3 dev-loop/dev_loop.py show DIST-02"]
+
+# ---------------------------------------------------------------------------
+# Distribution, benchmarks, infrastructure
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "DIST-01"
+title = "Release artifacts for macOS, Windows and Linux"
+milestone = "M0"
+area = "dist"
+priority = "P1"
+status = "open"
+depends_on = ["M0-07"]
+source = "docs/DISTRIBUTION.md §Artifacts"
+acceptance = ["macOS: Peekaboo.app inside a .zip", "Windows: .zip containing peekaboo.exe", "Linux: .tar.gz and AppImage (glibc 2.28+)", "Artifacts are produced by CI, not by hand"]
+verify = ["cargo build --release --workspace"]
+
+[[requirement]]
+id = "DIST-02"
+title = "First tagged release v0.1.0 with published checksums"
+milestone = "M0"
+area = "dist"
+priority = "P1"
+status = "open"
+depends_on = ["DIST-01"]
+source = "docs/DISTRIBUTION.md §Release checklist"
+acceptance = ["Version bumped in Cargo.toml and CHANGELOG.md updated", "Release checklist in docs/DISTRIBUTION.md executed in order", "Tag vX.Y.Z, checksums published, README status line and roadmap table updated"]
+verify = ["grep -n '^version' Cargo.toml", "grep -n 'Unreleased' CHANGELOG.md"]
+
+[[requirement]]
+id = "DIST-03"
+title = "macOS signing: ad-hoc first, Developer ID + notarization optional"
+milestone = "M0"
+area = "dist"
+priority = "P2"
+status = "open"
+depends_on = ["DIST-01"]
+source = "docs/DISTRIBUTION.md §Signing"
+acceptance = ["App bundle is ad-hoc signed at minimum", "Notarization path documented with the exact notarytool steps once a Developer ID exists"]
+verify = ["python3 dev-loop/dev_loop.py show DIST-01"]
+
+[[requirement]]
+id = "DIST-04"
+title = "Windows code signing decision (unsigned first, SmartScreen warning accepted)"
+milestone = "M0"
+area = "dist"
+priority = "P2"
+status = "open"
+depends_on = ["DIST-01"]
+source = "docs/DISTRIBUTION.md §Signing"
+acceptance = ["Unsigned release ships with documented SmartScreen workaround", "Certificate purchase revisited only when non-technical users are the audience"]
+verify = ["python3 dev-loop/dev_loop.py show DIST-01"]
+
+[[requirement]]
+id = "BENCH-01"
+title = "Assert RSS ceilings for memory benchmarks in CI"
+milestone = "INF"
+area = "bench"
+priority = "P1"
+status = "open"
+depends_on = ["M0-08"]
+source = "docs/ARCHITECTURE.md §Verification"
+acceptance = ["A CI job runs benches/mem.sh (or equivalent) and fails when a CLI peak-RSS ceiling is exceeded", "Ceilings are stated per command in docs/BENCHMARKS.md"]
+verify = ["test -f benches/mem.sh"]
+
+[[requirement]]
+id = "BENCH-02"
+title = "Publish Linux CLI numbers from benches/mem.sh"
+milestone = "INF"
+area = "bench"
+priority = "P2"
+status = "open"
+depends_on = ["M0-08"]
+source = "docs/BENCHMARKS.md §Measured so far"
+acceptance = ["Linux row added to the measured table with platform, commit, build profile and exact command", "Windows Huorong interference caveat stays attached to Windows rows only"]
+verify = ["python3 dev-loop/dev_loop.py show M0-08"]
+
+[[requirement]]
+id = "BENCH-03"
+title = "Re-measure macOS CLI numbers on the current commit"
+milestone = "INF"
+area = "bench"
+priority = "P2"
+status = "open"
+depends_on = ["M0-08"]
+source = "docs/BENCHMARKS.md §Measured so far"
+acceptance = ["macOS rows re-measured after the workspace split (current rows are from commit 1cd9872)", "Binary size and info peak RSS refreshed"]
+verify = ["cargo build --release --bin peekaboo"]
+
+[[requirement]]
+id = "INF-01"
+title = "Enforce in CI that core has no UI, windowing or networking dependency"
+milestone = "INF"
+area = "infra"
+priority = "P1"
+status = "open"
+depends_on = ["M0-07"]
+source = "docs/ARCHITECTURE.md §Hard rules; CONTRIBUTING.md rule 4"
+acceptance = ["A check fails if crates/peekaboo-core/Cargo.toml gains a UI, windowing or network crate", "Check runs in CI on every push"]
+verify = ["cargo tree -p peekaboo-core -e normal"]
+
+[[requirement]]
+id = "INF-02"
+title = "Dependency licence and weight audit (MIT / Apache-2.0 only)"
+milestone = "INF"
+area = "infra"
+priority = "P1"
+status = "open"
+depends_on = ["M0-07"]
+source = "docs/DEVELOPMENT.md §Dependencies; CONTRIBUTING.md rule 5"
+acceptance = ["Every direct dependency is MIT or Apache-2.0", "No runtime, GC, WebView, JS engine or bundled model weights in the core binary", "Audit is reproducible with one command and runs in CI"]
+verify = ["cargo tree --workspace -e normal"]
+
+[[requirement]]
+id = "INF-03"
+title = "Validate the dev-loop backlog in CI"
+milestone = "INF"
+area = "infra"
+priority = "P1"
+status = "open"
+source = "dev-loop/README.md"
+acceptance = ["python3 dev-loop/dev_loop.py lint runs in CI and fails on schema errors, unknown ids, dependency cycles or missing acceptance criteria"]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "INF-04"
+title = "Keep README status line, roadmap table and ROADMAP.md in sync with measurements"
+milestone = "INF"
+area = "docs"
+priority = "P2"
+status = "open"
+source = "docs/BENCHMARKS.md §Publishing numbers; README.md"
+acceptance = ["When a measurement contradicts a target, README says so instead of the target being adjusted", "ROADMAP.md checkboxes and dev-loop statuses agree"]
+verify = ["python3 dev-loop/dev_loop.py status"]
+
+[[requirement]]
+id = "INF-05"
+title = "Confirm the proposed design-token values before shipping the shell"
+milestone = "INF"
+area = "docs"
+priority = "P2"
+status = "open"
+depends_on = ["M1-10"]
+source = "docs/DESIGN-TOKENS.md §How to use"
+acceptance = ["Hover, focus, disabled and motion values marked (proposed) are confirmed against real rendering and font metrics", "design/tokens.json and docs/DESIGN-TOKENS.md agree"]
+verify = ["test -f design/tokens.json"]
+
+# ---------------------------------------------------------------------------
+# M0.5 — CPUI spike (gate for M1) — FAILED on macOS Retina
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "M05-01"
+title = "CPUI shell spike: window, toolbar, canvas with custom drawing"
+milestone = "M0.5"
+area = "app"
+priority = "P0"
+status = "done"
+source = "ROADMAP.md §M0.5; spikes/m05-cpui"
+acceptance = ["cpui pinned to =0.4.3", "Frame::pixels custom drawing in custom_area works", "Drag / wheel / arrow keys / F1 fit / F2 300% / Esc quit wired to tested Viewport math"]
+verify = ["cargo test --locked --manifest-path spikes/m05-cpui/Cargo.toml"]
+
+[[requirement]]
+id = "M05-02"
+title = "Load a 50 MP JPEG full-screen on Retina and pan at 300 % zoom"
+milestone = "M0.5"
+area = "app"
+priority = "P0"
+status = "done"
+depends_on = ["M05-01"]
+source = "ROADMAP.md §M0.5"
+acceptance = ["Offline --prepare produces 204 tiles + overview + manifest", "GUI process pans a 50 MP image at 300 % on a Retina full-screen canvas"]
+verify = ["cargo build --locked --release --bins --manifest-path spikes/m05-cpui/Cargo.toml"]
+
+[[requirement]]
+id = "M05-03"
+title = "Measure p95 frame time, footprint and time-to-window; publish the numbers"
+milestone = "M0.5"
+area = "bench"
+priority = "P0"
+status = "done"
+depends_on = ["M05-02"]
+source = "ROADMAP.md §M0.5; docs/spikes/m0.5-report.md"
+acceptance = ["5 runs per scenario on macOS Retina and on the Windows pre-check", "Report states environment, CPUI version, commands and verdict", "External window-visible measurement tool committed under spikes/m05-cpui/tools"]
+verify = ["test -f docs/spikes/m0.5-report.md", "test -f spikes/m05-cpui/tools/measure_window_visible.swift"]
+
+[[requirement]]
+id = "M05-04"
+title = "Pass / fail against ADR 0001 and act on the outcome"
+milestone = "M0.5"
+area = "docs"
+priority = "P0"
+status = "done"
+depends_on = ["M05-03"]
+source = "ROADMAP.md §M0.5; docs/adr/0001-ui-stack-and-architecture.md"
+acceptance = ["Gate evaluated on macOS Retina: 300 % pan p95 3.83 ms PASS, 1:1 footprint 118.6 MiB FAIL, window visible 253-318 ms FAIL, CI PASS", "ADR 0001 status updated: shell switches to GPUI", "M0.5b created for the GPUI fallback spike"]
+verify = ["grep -n 'gate FAILED' docs/adr/0001-ui-stack-and-architecture.md"]
+
+[[requirement]]
+id = "M05-05"
+title = "Spike follow-up: validate with a real 50 MP camera JPEG"
+milestone = "M0.5"
+area = "bench"
+priority = "P1"
+status = "open"
+source = "docs/spikes/m0.5-report.md §Remaining follow-ups"
+acceptance = ["A real photographic 50 MP JPEG is prepared and panned at 300 % and 1:1", "Numbers compared against the synthetic scene and any difference explained"]
+verify = ["python3 dev-loop/dev_loop.py show M05-03"]
+
+[[requirement]]
+id = "M05-06"
+title = "Spike follow-up: mmap read-only tile files instead of heap reads"
+milestone = "M0.5"
+area = "core"
+priority = "P1"
+status = "open"
+source = "docs/spikes/m0.5-report.md §Remaining follow-ups"
+acceptance = ["Tiles are mapped read-only; mapped clean pages are not counted as private dirty memory", "LRU eviction is replaced by OS reclaim without a correctness regression", "Measured footprint delta recorded in docs/BENCHMARKS.md"]
+verify = ["python3 dev-loop/dev_loop.py show M05-03"]
+
+[[requirement]]
+id = "M05-07"
+title = "Spike follow-up: dirty-rect / partial repaint"
+milestone = "M0.5"
+area = "core"
+priority = "P1"
+status = "open"
+source = "docs/spikes/m0.5-report.md §Remaining follow-ups"
+acceptance = ["Only changed framebuffer regions are re-rendered and uploaded", "Unchanged frames upload nothing", "Pan p95 does not regress"]
+verify = ["python3 dev-loop/dev_loop.py show M05-03"]
+
+[[requirement]]
+id = "M05-08"
+title = "Spike follow-up: lazy / smaller startup tile quota"
+milestone = "M0.5"
+area = "core"
+priority = "P2"
+status = "open"
+source = "docs/spikes/m0.5-report.md §Remaining follow-ups"
+acceptance = ["1:1 loaded footprint is measured separately from panning working set", "Startup quota is configurable and documented"]
+verify = ["python3 dev-loop/dev_loop.py show M05-03"]
+
+[[requirement]]
+id = "M05-09"
+title = "Delete generated spike assets after review (target/, bench-assets/)"
+milestone = "M0.5"
+area = "infra"
+priority = "P2"
+status = "open"
+depends_on = ["M05-05"]
+source = "docs/spikes/m0.5-report.md §Remaining follow-ups"
+acceptance = ["spikes/m05-cpui/target and target/bench-assets removed after the numbers are reviewed", "Regeneration commands documented so the runs stay reproducible"]
+verify = ["python3 dev-loop/dev_loop.py show M05-03"]
+
+# ---------------------------------------------------------------------------
+# M0.5b — GPUI fallback spike (new gate for the M1 shell)
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "M05B-01"
+title = "GPUI baseline on the Retina Mac: minimal window visible time and idle footprint"
+milestone = "M0.5b"
+area = "app"
+priority = "P0"
+status = "open"
+depends_on = ["M05-04"]
+source = "docs/spikes/m0.5-report.md §M0.5b; ROADMAP.md §M0.5b"
+acceptance = ["Minimal GPUI window built and run on the Retina Mac", "Process start to window visible measured externally with tools/measure_window_visible.swift (5 runs)", "Idle phys_footprint recorded with footprint -p"]
+verify = ["python3 dev-loop/dev_loop.py show M05-04"]
+
+[[requirement]]
+id = "M05B-02"
+title = "GPUI full-screen Retina window with our 3024x1842 framebuffer: footprint breakdown"
+milestone = "M0.5b"
+area = "app"
+priority = "P0"
+status = "open"
+depends_on = ["M05B-01"]
+source = "docs/spikes/m0.5-report.md §M0.5b"
+acceptance = ["Peak phys_footprint measured for a full-screen Retina window showing our software framebuffer", "vmmap breakdown separates shell surfaces from our framebuffer and tiles", "Result compared with the CPUI baseline (66 MB IOSurface + 160-222 ms hello window)"]
+verify = ["python3 dev-loop/dev_loop.py show M05B-01"]
+
+[[requirement]]
+id = "M05B-03"
+title = "Amend ADR 0001 with a baseline-relative footprint criterion if 60 MB is unattainable"
+milestone = "M0.5b"
+area = "docs"
+priority = "P1"
+status = "open"
+depends_on = ["M05B-02"]
+source = "docs/adr/0001-ui-stack-and-architecture.md §Gate result"
+acceptance = ["If GPUI's Retina swapchain alone exceeds 60 MB, ADR 0001 states a baseline-relative or realistic Retina budget with the measured evidence", "Amendment is a new dated section, not a silent rewrite of the gate"]
+verify = ["python3 dev-loop/dev_loop.py show M05B-02"]
+
+[[requirement]]
+id = "M05B-04"
+title = "Port the spike canvas and tile cache to the GPUI shell"
+milestone = "M0.5b"
+area = "app"
+priority = "P0"
+status = "open"
+depends_on = ["M05B-02"]
+source = "docs/spikes/m0.5-report.md §M0.5b"
+acceptance = ["Tile cache, viewport math and software framebuffer render through the GPUI shell", "The three fixed rendering bugs (fit zoom, 1 px seams, eviction-before-draw) stay covered by tests"]
+verify = ["python3 dev-loop/dev_loop.py show M05B-02"]
+
+[[requirement]]
+id = "M05B-05"
+title = "Re-run the gate measurements on GPUI: 300 % pan p95, 1:1 footprint, window visible"
+milestone = "M0.5b"
+area = "bench"
+priority = "P0"
+status = "open"
+depends_on = ["M05B-04"]
+source = "docs/spikes/m0.5-report.md §M0.5b; docs/adr/0001-ui-stack-and-architecture.md §Gate"
+acceptance = ["Same scenarios and tools as the CPUI run (5 runs each, Retina full-screen, synthetic 50 MP)", "Report section appended to docs/spikes/m0.5-report.md with pass / fail per criterion"]
+verify = ["python3 dev-loop/dev_loop.py show M05B-04"]
+
+[[requirement]]
+id = "M05B-06"
+title = "Confirm the shell in ADR 0001, README, ARCHITECTURE, DEVELOPMENT and SPIKE docs"
+milestone = "M0.5b"
+area = "docs"
+priority = "P1"
+status = "open"
+depends_on = ["M05B-05"]
+source = "ROADMAP.md §M0.5b"
+acceptance = ["All docs name the confirmed shell and no longer say CPUI is pending", "Spike code stays under spikes/ and out of the main workspace"]
+verify = ["python3 dev-loop/dev_loop.py show M05B-05"]
+
+# ---------------------------------------------------------------------------
+# M1 — Viewer core
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "M1-01"
+title = "In-house software renderer in core: viewport math (zoom / pan / rotate / fit / 1:1)"
+milestone = "M1"
+area = "core"
+priority = "P0"
+status = "open"
+depends_on = ["M05B-06"]
+source = "ROADMAP.md §M1; docs/ARCHITECTURE.md §Frame pipeline"
+acceptance = ["Viewport transform is pure math in core and unit-tested headlessly", "Fit, 1:1, rotate and fractional pan produce no seams or holes (regression tests from the spike carry over)"]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M1-02"
+title = "Tiled blit into a CPU framebuffer in core"
+milestone = "M1"
+area = "core"
+priority = "P0"
+status = "open"
+depends_on = ["M1-01"]
+source = "ROADMAP.md §M1"
+acceptance = ["Visible tiles are blitted into a framebuffer sized to the canvas", "core stays UI-free and headlessly testable"]
+verify = ["cargo test -p peekaboo-core", "cargo clippy -p peekaboo-core --all-targets -- -D warnings"]
+
+[[requirement]]
+id = "M1-03"
+title = "Tile decoder and LRU tile cache under a hard quota"
+milestone = "M1"
+area = "core"
+priority = "P0"
+status = "open"
+depends_on = ["M1-02"]
+source = "ROADMAP.md §M1; docs/ARCHITECTURE.md §Memory budget"
+acceptance = ["Cache never exceeds its quota; eviction is LRU, never swapping", "Load-draw-release ordering prevents eviction holes (spike regression test)"]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M1-04"
+title = "Streaming display: viewport + neighbour tiles only"
+milestone = "M1"
+area = "core"
+priority = "P0"
+status = "open"
+depends_on = ["M1-03"]
+source = "ROADMAP.md §M1; docs/ARCHITECTURE.md §Hard rules 1-2"
+acceptance = ["A 50 MP image never triggers a full-frame decode in the viewer process", "Only visible tiles plus neighbours are resident"]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M1-05"
+title = "Dirty-rect repaint in the renderer"
+milestone = "M1"
+area = "core"
+priority = "P1"
+status = "open"
+depends_on = ["M1-02", "M05-07"]
+source = "ROADMAP.md §M1; docs/ARCHITECTURE.md §Frame pipeline"
+acceptance = ["Only dirty regions are re-rendered and re-uploaded", "Idle frames do no work"]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M1-06"
+title = "Quota manager enforcing the lean / default / roomy profiles"
+milestone = "M1"
+area = "core"
+priority = "P0"
+status = "open"
+depends_on = ["M1-03"]
+source = "docs/ARCHITECTURE.md §Memory budget; docs/CLI.md §budget"
+acceptance = ["Every large allocation is accounted against a profile cap", "peekaboo budget reports enforced values instead of design targets"]
+verify = ["cargo test -p peekaboo-core", "cargo run --quiet --bin peekaboo -- budget"]
+
+[[requirement]]
+id = "M1-07"
+title = "Replace thumb full decode with scaled decoding"
+milestone = "M1"
+area = "cli"
+priority = "P0"
+status = "open"
+depends_on = ["M1-03"]
+source = "docs/CLI.md §thumb; CONTRIBUTING.md rule 1"
+acceptance = ["thumb decodes at a reduced scale (JPEG scaled decode) instead of the full image", "Peak RSS for a 50 MP thumbnail is published in docs/BENCHMARKS.md"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M1-08"
+title = "Thumbnail strip with scaled decoding for JPEG"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-07", "M1-09"]
+source = "ROADMAP.md §M1"
+acceptance = ["Thumbnail strip scrolls a large folder within the thumbnail cache cap", "100k-thumbnail scroll target (< 80 MB) measured or explicitly revised"]
+verify = ["python3 dev-loop/dev_loop.py show M1-07"]
+
+[[requirement]]
+id = "M1-09"
+title = "peekaboo-gui shell: window, toolbar, sidebar, shortcuts"
+milestone = "M1"
+area = "app"
+priority = "P0"
+status = "open"
+depends_on = ["M1-02", "M05B-06"]
+source = "ROADMAP.md §M1; docs/ARCHITECTURE.md §Crate layout"
+acceptance = ["Shell only paints the core framebuffer and forwards input", "No decoding, caching or viewport logic lives in the shell"]
+verify = ["cargo build -p peekaboo-app", "cargo clippy -p peekaboo-app --all-targets -- -D warnings"]
+
+[[requirement]]
+id = "M1-10"
+title = "Theme module generated from design/tokens.json"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-09"]
+source = "docs/DESIGN-TOKENS.md §How to use"
+acceptance = ["crates/peekaboo-app/src/theme.rs is generated from or kept in sync with design/tokens.json", "No widget writes a hex value, px size or font name inline", "core does not import the theme module"]
+verify = ["test -f design/tokens.json"]
+
+[[requirement]]
+id = "M1-11"
+title = "Keyboard and trackpad gestures"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-01", "M1-09"]
+source = "ROADMAP.md §M1"
+acceptance = ["Drag, wheel-at-pointer, pinch and arrow keys map to tested Viewport operations", "Shortcuts are discoverable in the UI"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M1-12"
+title = "File association on macOS, Windows and Linux"
+milestone = "M1"
+area = "dist"
+priority = "P1"
+status = "open"
+depends_on = ["M1-09", "DIST-01"]
+source = "ROADMAP.md §M1"
+acceptance = ["Opening an image from the OS launches peekaboo-gui with that path", "Associations are declared in the app bundle / installer manifests"]
+verify = ["python3 dev-loop/dev_loop.py show M1-09"]
+
+[[requirement]]
+id = "M1-13"
+title = "peekaboo view <PATH> CLI command that opens the GUI"
+milestone = "M1"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M1-09"]
+source = "docs/CLI.md §Planned commands"
+acceptance = ["view launches the GUI with the given path", "Documented in docs/CLI.md with exit codes"]
+verify = ["python3 dev-loop/dev_loop.py show M1-09"]
+
+[[requirement]]
+id = "M1-14"
+title = "Publish GUI benchmark numbers (idle, cold start, 50 MP peak)"
+milestone = "M1"
+area = "bench"
+priority = "P1"
+status = "open"
+depends_on = ["M1-09", "M1-03"]
+source = "docs/BENCHMARKS.md §Targets"
+acceptance = ["Idle window, cold start to first frame and 50 MP peak measured on macOS and Windows", "Targets that are missed are reported as missed, not adjusted"]
+verify = ["python3 dev-loop/dev_loop.py show M1-09"]
+
+[[requirement]]
+id = "M1-15"
+title = "Decoder allocation limits: reject oversized or crafted images instead of allocating"
+milestone = "M1"
+area = "core"
+priority = "P1"
+status = "open"
+depends_on = ["M1-03"]
+source = "SECURITY.md §Threat model"
+acceptance = ["Decoders honour explicit allocation limits for dimensions and buffers", "Decompression bombs and malformed headers fail with a clear error instead of allocating", "Tests cover oversized dimensions and truncated headers"]
+verify = ["cargo test -p peekaboo-core"]
+
+# ---------------------------------------------------------------------------
+# M2 — Agent-native
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "M2-01"
+title = "MCP server (peekaboo-mcp, stdio) exposing image tools"
+milestone = "M2"
+area = "mcp"
+priority = "P0"
+status = "open"
+depends_on = ["M1-03"]
+source = "ROADMAP.md §M2; docs/AGENT-NATIVE.md §Surfaces"
+acceptance = ["MCP over stdio, thin adapter over core", "No protocol code leaks into core", "No hidden background processes; long operations report progress or fail fast"]
+verify = ["cargo build -p peekaboo-mcp", "cargo test -p peekaboo-mcp"]
+
+[[requirement]]
+id = "M2-02"
+title = "MCP read-only tools: image_info, list_images, thumbnail, compare_images, pick_color, ocr"
+milestone = "M2"
+area = "mcp"
+priority = "P0"
+status = "open"
+depends_on = ["M2-01"]
+source = "docs/AGENT-NATIVE.md §Planned MCP tools"
+acceptance = ["Each tool returns JSON with stable field names", "ocr requires the optional OCR sidecar and fails clearly when it is absent"]
+verify = ["cargo test -p peekaboo-mcp"]
+
+[[requirement]]
+id = "M2-03"
+title = "MCP write tools (convert, rename) disabled unless the host grants them"
+milestone = "M2"
+area = "mcp"
+priority = "P0"
+status = "open"
+depends_on = ["M2-01"]
+source = "docs/AGENT-NATIVE.md §Protocol rules; ROADMAP.md §M2"
+acceptance = ["Write tools are off by default", "Enabling requires an explicit host grant", "A denied write returns a structured error, not a silent no-op"]
+verify = ["cargo test -p peekaboo-mcp"]
+
+[[requirement]]
+id = "M2-04"
+title = "--json for every CLI subcommand (including thumb)"
+milestone = "M2"
+area = "cli"
+priority = "P0"
+status = "open"
+depends_on = ["M0-03"]
+source = "ROADMAP.md §M2; docs/CLI.md §thumb"
+acceptance = ["Every subcommand emits JSON on stdout; thumb no longer prints a bare path", "Diagnostics stay on stderr"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M2-05"
+title = "Structured error JSON and stable exit codes"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M2-04"]
+source = "docs/CLI.md §Conventions; docs/AGENT-NATIVE.md §What agents must not rely on yet"
+acceptance = ["Failures emit structured error JSON", "Exit codes documented: 0 success, 1 error"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M2-06"
+title = "Add a schema version field to CLI and MCP output before 1.0"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M2-04"]
+source = "docs/CLI.md §Compatibility promises"
+acceptance = ["Output carries a schema version", "Field names are stable; changes are additive within a minor version"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M2-07"
+title = "peekaboo list <DIR> — enumerate images with header-only metadata"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M2-04"]
+source = "docs/CLI.md §Planned commands"
+acceptance = ["Directory enumeration without pixel decode", "JSON array of image metadata"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M2-08"
+title = "peekaboo compare <A> <B> — metadata and structural diff"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M2-04"]
+source = "docs/CLI.md §Planned commands"
+acceptance = ["Reports metadata differences and a structural diff as JSON", "Read-only"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M2-09"
+title = "peekaboo pick-color <PATH> --at X,Y — sample a pixel"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M2-04"]
+source = "docs/CLI.md §Planned commands"
+acceptance = ["Samples one pixel through the tile pipeline, not a full decode", "JSON output with colour values"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M2-10"
+title = "peekaboo watch <DIR> — watch-folder workflow for screenshot-to-agent pipelines"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M2-04"]
+source = "ROADMAP.md §M2; docs/CLI.md §Planned commands"
+acceptance = ["Emits a JSON event per new image", "Read-only by default", "Exits cleanly on signal; no background daemon left behind"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M2-11"
+title = "Read-only by default with explicit opt-in for any write operation"
+milestone = "M2"
+area = "cli"
+priority = "P0"
+status = "open"
+depends_on = ["M2-04"]
+source = "ROADMAP.md §M2; SECURITY.md"
+acceptance = ["No command writes to the input file unless it is explicitly a write command", "Write commands require an opt-in flag or host grant"]
+verify = ["cargo test --workspace"]
+
+[[requirement]]
+id = "M2-12"
+title = "Decoder swap to zune-* if benchmarks justify it"
+milestone = "M2"
+area = "core"
+priority = "P2"
+status = "open"
+depends_on = ["M1-03"]
+source = "ROADMAP.md §M2; docs/ARCHITECTURE.md §Stack"
+acceptance = ["Benchmarks compare image vs zune-* on decode time and peak RSS", "Swap happens only if the measured gain justifies a new dependency"]
+verify = ["python3 dev-loop/dev_loop.py show M1-03"]
+
+# ---------------------------------------------------------------------------
+# M3 — Prosumer workflow
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "M3-01"
+title = "Batch convert / rename / resize / watermark"
+milestone = "M3"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M2-11", "M1-03"]
+source = "ROADMAP.md §M3"
+acceptance = ["Batch operations are JSON-driven and opt-in writes", "Dry-run mode reports planned changes without writing"]
+verify = ["python3 dev-loop/dev_loop.py show M2-11"]
+
+[[requirement]]
+id = "M3-02"
+title = "EXIF viewer"
+milestone = "M3"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-09"]
+source = "ROADMAP.md §M3"
+acceptance = ["EXIF metadata is shown in the GUI and exposed as JSON in the CLI"]
+verify = ["python3 dev-loop/dev_loop.py show M1-09"]
+
+[[requirement]]
+id = "M3-03"
+title = "Histogram"
+milestone = "M3"
+area = "app"
+priority = "P2"
+status = "open"
+depends_on = ["M1-02", "M1-09"]
+source = "ROADMAP.md §M3"
+acceptance = ["Histogram is computed from tiles within the quota", "Available in GUI and as CLI JSON"]
+verify = ["python3 dev-loop/dev_loop.py show M1-02"]
+
+[[requirement]]
+id = "M3-04"
+title = "Color management (ICC, HDR tone mapping)"
+milestone = "M3"
+area = "core"
+priority = "P2"
+status = "open"
+depends_on = ["M1-02"]
+source = "ROADMAP.md §M3"
+acceptance = ["ICC profiles are honoured for display", "HDR tone mapping path documented and measured"]
+verify = ["python3 dev-loop/dev_loop.py show M1-02"]
+
+[[requirement]]
+id = "M3-05"
+title = "RAW / HEIC / AVIF / JPEG XL codecs as optional plugins or platform decoders"
+milestone = "M3"
+area = "core"
+priority = "P2"
+status = "open"
+depends_on = ["M1-03"]
+source = "ROADMAP.md §M3; docs/CLI.md §info"
+acceptance = ["Each codec is optional and does not grow the core binary by default", "Platform decoders are preferred where they exist", "Unsupported formats still fail cleanly"]
+verify = ["python3 dev-loop/dev_loop.py show M1-03"]
+
+# ---------------------------------------------------------------------------
+# M4 — Optional AI packs (sidecar processes)
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "M4-01"
+title = "Local OCR pack (RapidOCR / ONNX)"
+milestone = "M4"
+area = "app"
+priority = "P2"
+status = "open"
+depends_on = ["M2-02", "M4-04"]
+source = "ROADMAP.md §M4"
+acceptance = ["Runs as a separate sidecar process, never linked into the core binary", "Works fully offline once downloaded"]
+verify = ["python3 dev-loop/dev_loop.py show M2-02"]
+
+[[requirement]]
+id = "M4-02"
+title = "Upscale / denoise pack"
+milestone = "M4"
+area = "app"
+priority = "P2"
+status = "open"
+depends_on = ["M4-04"]
+source = "ROADMAP.md §M4"
+acceptance = ["Sidecar process", "Output written only on explicit request"]
+verify = ["python3 dev-loop/dev_loop.py show M4-04"]
+
+[[requirement]]
+id = "M4-03"
+title = "Background removal pack"
+milestone = "M4"
+area = "app"
+priority = "P2"
+status = "open"
+depends_on = ["M4-04"]
+source = "ROADMAP.md §M4"
+acceptance = ["Sidecar process", "Output written only on explicit request"]
+verify = ["python3 dev-loop/dev_loop.py show M4-04"]
+
+[[requirement]]
+id = "M4-04"
+title = "Pack lifecycle: on-demand download, idle shutdown, no telemetry"
+milestone = "M4"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-09"]
+source = "ROADMAP.md §M4; docs/ARCHITECTURE.md §Hard rules 7"
+acceptance = ["Packs download on demand and exit after idle", "The core viewer works fully offline with no packs installed", "No telemetry or update checks in the core binary"]
+verify = ["python3 dev-loop/dev_loop.py show M1-09"]
