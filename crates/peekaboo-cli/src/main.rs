@@ -30,6 +30,7 @@ enum Command {
         pretty: bool,
     },
     /// Write a downscaled PNG thumbnail (JPEG uses reduced-scale decoding).
+    /// Requires --allow-writes; never overwrites the input file.
     Thumb {
         path: PathBuf,
         /// Longest edge of the thumbnail, in pixels
@@ -38,6 +39,9 @@ enum Command {
         /// Output path (defaults to <input>_thumb.png)
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Explicit opt-in: permit writing a thumbnail file
+        #[arg(long)]
+        allow_writes: bool,
     },
     /// Print the memory budget policy as JSON.
     Budget {
@@ -64,7 +68,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let info = peekaboo_core::inspect(&path)?;
             emit(&info, pretty && !cli.json);
         }
-        Command::Thumb { path, size, out } => {
+        Command::Thumb {
+            path,
+            size,
+            out,
+            allow_writes,
+        } => {
+            if !allow_writes {
+                return Err("write operations require --allow-writes".into());
+            }
             let out = peekaboo_core::write_thumbnail(&path, size, out.as_deref())?;
             emit(
                 &ThumbOutput {

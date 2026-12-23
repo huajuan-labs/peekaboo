@@ -56,8 +56,24 @@ pub fn write_thumbnail_with_limits(
         _ => decode_limited(input, limits)?.thumbnail(size, size),
     };
     let out = out.map_or_else(|| default_thumb_path(input), Path::to_path_buf);
+    // Never overwrite the source image, even if --out points at it (directly or via a symlink).
+    if same_file(input, &out)? {
+        return Err(format!("refusing to overwrite the input file '{}'", input.display()).into());
+    }
     thumb.save(&out)?;
     Ok(out)
+}
+
+/// True when `out` resolves to the same existing file as `input`.
+fn same_file(input: &Path, out: &Path) -> Result<bool, Box<dyn Error>> {
+    let input = std::fs::canonicalize(input)?;
+    let out = if out.exists() {
+        std::fs::canonicalize(out)?
+    } else {
+        let parent = out.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::canonicalize(parent)?.join(out.file_name().unwrap_or_default())
+    };
+    Ok(input == out)
 }
 
 /// Picks the most reduced JPEG IDCT scale whose scaled frame still covers `size` on its
@@ -248,6 +264,23 @@ mod tests {
         let out = dir.join("ok_thumb.png");
         assert!(write_thumbnail_with_limits(&jpeg, 128, Some(&out), enough).is_ok());
         assert!(out.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Acceptance: no write operation may clobber the input file, even when --out targets it.
+    #[test]
+    fn thumbnail_refuses_to_overwrite_the_input_file() {
+        let dir = temp_dir("no-clobber");
+        let png = dir.join("sample.png");
+        image::RgbImage::from_fn(32, 24, |_, _| image::Rgb([7, 8, 9]))
+            .save(&png)
+            .unwrap();
+        let before = std::fs::read(&png).unwrap();
+
+        let err = write_thumbnail(&png, 16, Some(&png)).unwrap_err();
+        assert!(err.to_string().contains("refusing to overwrite"));
+        assert_eq!(std::fs::read(&png).unwrap(), before);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

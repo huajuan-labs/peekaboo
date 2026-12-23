@@ -5,7 +5,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 ## Principles
 
 1. **Machine-readable first.** Data goes to stdout as JSON; diagnostics go to stderr.
-2. **Read-only by default.** Any write operation requires an explicit opt-in from the host or the user.
+2. **Read-only by default.** Any write operation requires an explicit opt-in (`--allow-writes` on the CLI and MCP server), never overwrites the input file, and a denied write returns a structured error rather than a silent no-op.
 3. **No pixel decode unless asked.** Metadata commands read headers only, so an agent can inspect thousands of files cheaply.
 4. **GUI parity.** Every capability added to the GUI must have a CLI/JSON equivalent.
 5. **No network in the core.** No telemetry, no update checks, no background service.

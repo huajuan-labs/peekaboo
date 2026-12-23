@@ -40,12 +40,13 @@ Reads only the image header — width, height, colour type, format, file size �
 
 Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Any other format fails with an unsupported-format error until codecs land in M3.
 
-### `peekaboo thumb <PATH> [--size N] [--out PATH]`
+### `peekaboo thumb <PATH> [--size N] [--out PATH] --allow-writes`
 
 Writes a downscaled PNG thumbnail and prints its path as JSON.
 
 - `--size` — longest edge in pixels, default `128`
 - `--out` — output path, default `<input stem>_thumb.png` next to the input
+- `--allow-writes` — explicit opt-in required; without it `thumb` exits 1 with `Error: write operations require --allow-writes` on stderr and writes nothing. The input file is never overwritten (including via `--out` or a symlink).
 
 JPEG inputs are decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) — the most reduced scale whose frame still covers `--size` — and then downscaled, so a 50 MP JPEG is never decoded at full resolution (peak RSS 31.3 MB vs 168.5 MB for a full decode, see [BENCHMARKS.md](BENCHMARKS.md)). PNG still decodes at full size and then downscales; it remains the documented exception to hard rule 1 in [ARCHITECTURE.md](ARCHITECTURE.md) until its codec exposes scaled decoding.
 
@@ -87,4 +88,4 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
 
 - Field names are stable; changes are additive within a minor version.
 - A `schema` version field will be added before 1.0 (not present yet).
-- Commands never write to the input file unless the command is explicitly a write command.
+- Commands are read-only by default; the only write command is `thumb --allow-writes`, which never overwrites the input file. MCP write tools likewise require `--allow-writes`.

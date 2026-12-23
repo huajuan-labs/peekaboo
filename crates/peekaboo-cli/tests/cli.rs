@@ -65,7 +65,13 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     assert!(String::from_utf8_lossy(&bad_profile.stderr).starts_with("Error:"));
 
     let thumb = Command::new(bin)
-        .args(["thumb", png.to_str().unwrap(), "--size", "32"])
+        .args([
+            "thumb",
+            png.to_str().unwrap(),
+            "--size",
+            "32",
+            "--allow-writes",
+        ])
         .output()
         .unwrap();
     assert!(thumb.status.success());
@@ -88,6 +94,7 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
             "32",
             "--out",
             jpeg_out.to_str().unwrap(),
+            "--allow-writes",
         ])
         .output()
         .unwrap();
@@ -111,8 +118,22 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
         vec!["info", "--json", png.to_str().unwrap()],
         vec!["--json", "budget"],
         vec!["budget", "--json", "--profile", "lean"],
-        vec!["--json", "thumb", png.to_str().unwrap(), "--size", "24"],
-        vec!["thumb", "--json", png.to_str().unwrap(), "--size", "24"],
+        vec![
+            "--json",
+            "thumb",
+            png.to_str().unwrap(),
+            "--size",
+            "24",
+            "--allow-writes",
+        ],
+        vec![
+            "thumb",
+            "--json",
+            png.to_str().unwrap(),
+            "--size",
+            "24",
+            "--allow-writes",
+        ],
     ] {
         let out = Command::new(bin).args(&args).output().unwrap();
         assert!(out.status.success(), "args {args:?}: {:?}", out.stderr);
@@ -125,6 +146,31 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
                 .contains('\n')
         );
     }
+
+    // Write commands are opt-in: without --allow-writes no file is written.
+    let denied = Command::new(bin)
+        .args(["thumb", png.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-writes"));
+    assert!(denied.stdout.is_empty());
+
+    // Never overwrite the input file, even with --allow-writes and --out pointing at it.
+    let before = std::fs::read(&png).unwrap();
+    let overwrite = Command::new(bin)
+        .args([
+            "thumb",
+            png.to_str().unwrap(),
+            "--out",
+            png.to_str().unwrap(),
+            "--allow-writes",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(overwrite.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&overwrite.stderr).contains("refusing to overwrite"));
+    assert_eq!(std::fs::read(&png).unwrap(), before);
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
