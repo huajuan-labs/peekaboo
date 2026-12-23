@@ -727,11 +727,17 @@ title = "Thumbnail strip with scaled decoding for JPEG"
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
+session = "mac-main"
+claimed_at = "2026-12-23"
+verified_at = "2026-12-23"
+verified_head = "5518f9b"
+done_at = "2026-12-23"
+notes = "Core thumb::thumbnail_rgba + strip::ThumbnailStrip/ThumbnailCache (entry-only scan, visible_range, byte-capped LRU, entry keys); GUI --folder strip virtualised with background scaled-JPEG decodes, GPU texture pruning, click/arrow selection; 100k scroll harness median 23.59 MB RSS / 21.55 MiB footprint (<80 MB), cache peak 12.0 MiB / 202 entries"
 depends_on = ["M1-07", "M1-09"]
 source = "ROADMAP.md §M1"
 acceptance = ["Thumbnail strip scrolls a large folder within the thumbnail cache cap", "100k-thumbnail scroll target (< 80 MB) measured or explicitly revised"]
-verify = ["python3 dev-loop/dev_loop.py show M1-07"]
+verify = ["cargo test --workspace", "cargo clippy --all-targets -- -D warnings"]
 
 [[requirement]]
 id = "M1-09"
