@@ -114,8 +114,8 @@ priority = "P1"
 status = "open"
 depends_on = ["DIST-02"]
 source = "ROADMAP.md §M0; docs/DISTRIBUTION.md"
-acceptance = ["Install manifests submitted for winget, Scoop, Homebrew cask and AUR", "Each manifest installs the tagged release artifact and verifies its checksum"]
-verify = ["python3 dev-loop/dev_loop.py show DIST-02"]
+acceptance = ["Install manifests live in the repo for winget, Scoop, Homebrew cask and AUR (upstream submission deferred until after 1.0)", "Each manifest installs the tagged release artifact and verifies its checksum; packaging/validate.py enforces it in CI"]
+verify = ["python3 packaging/validate.py"]
 
 # ---------------------------------------------------------------------------
 # Distribution, benchmarks, infrastructure
