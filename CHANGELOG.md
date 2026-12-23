@@ -6,6 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
+- Windows code signing decision and SmartScreen workaround (DIST-04): unsigned releases stay the default until non-technical users are the audience; SHA-256 verification, "More info → Run anyway", `Unblock-File`, and an optional `signtool` path documented in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#windows-unsigned-first-and-smartscreen-workaround-dist-04).
 - Optional macOS Developer ID + notarization path (DIST-03): `packaging/macos/notarize.sh` and exact `notarytool` / `stapler` / `spctl` steps in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#macos-developer-id--notarization-dist-03); the CI ad-hoc signature remains the default.
 - CLI peak-RSS ceiling gate (BENCH-01): `benches/ceilings.json` + `benches/check_ceilings.py` run `mem.sh` / `mem.ps1` on `info` and `budget` and fail when a median peak RSS exceeds its per-platform ceiling; wired into the `memory-ceiling` CI job, with the ceilings documented in [docs/BENCHMARKS.md](docs/BENCHMARKS.md#ci-enforcement).
 - Package-manager manifests for `v0.1.0` — Homebrew cask (`packaging/homebrew/Casks/peekaboo.rb`), Scoop (`packaging/scoop/peekaboo.json`), winget (`packaging/winget/manifests/w/wuding129/Peekaboo/0.1.0/`) and AUR (`packaging/aur/PKGBUILD`, `peekaboo-bin`), all pointing at the CI-built release artifacts with their published SHA-256 checksums mirrored in `packaging/releases.json`. `python3 packaging/validate.py` verifies every manifest offline and runs in CI.

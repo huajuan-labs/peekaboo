@@ -67,6 +67,31 @@ DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
 ```
 The `.github/workflows/release.yml` ad-hoc path stays the default; notarization is a manual/opt-in step and no signing secrets are required to cut a release.
 
+### Windows: unsigned first and SmartScreen workaround (DIST-04)
+
+**Decision.** `v0.1.0` and the pre-1.0 releases ship unsigned from CI. The current audience is developers and technical users who can verify a SHA-256 and dismiss a SmartScreen warning; buying a code signing certificate is deferred until non-technical users become the audience. At that point an **EV** certificate is preferred because it establishes SmartScreen reputation immediately, whereas an OV certificate must accumulate downloads before the warning clears. No certificate or signing secret is required to build a release.
+
+**User workaround (documented and accepted for now).** After downloading `Peekaboo-windows-x86_64.zip` from the GitHub Release:
+
+1. Verify the archive against `SHA256SUMS-windows-x86_64.txt`:
+   ```powershell
+   Get-FileHash .\Peekaboo-windows-x86_64.zip -Algorithm SHA256
+   ```
+2. Extract the zip and run `peekaboo.exe`. When Windows Defender SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway**.
+3. If a download left a Mark-of-the-Web zone identifier and the warning repeats, remove it from the verified files only:
+   ```powershell
+   Unblock-File -Path .\Peekaboo\peekaboo.exe
+   ```
+4. In managed environments, IT can allowlist the verified binaries via AppLocker / Defender Application Control instead of purchasing a certificate.
+
+**Optional future signing path.** Once a `.pfx` certificate is available, sign all three executables before zipping:
+```powershell
+signtool sign /f cert.pfx /p "$env:CERT_PASSWORD" `
+  /tr http://timestamp.digicert.com /td sha256 /fd sha256 `
+  dist/Peekaboo/peekaboo.exe dist/Peekaboo/peekaboo-mcp.exe dist/Peekaboo/peekaboo-gui.exe
+```
+Signing changes the archive bytes — regenerate `dist/SHA256SUMS-windows-x86_64.txt` and update `packaging/releases.json`, the Scoop manifest `hash` and the winget `InstallerSha256` together (validated by `python3 packaging/validate.py`). `.github/workflows/release.yml` stays unsigned by default; signing is a manual/opt-in step.
+
 ## Package managers
 
 Manifests for the tagged `v0.1.0` release live in `packaging/`; each one installs the CI-built release artifact and verifies its SHA-256 (mirrored in `packaging/releases.json`):
