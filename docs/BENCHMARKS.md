@@ -131,7 +131,7 @@ The `memory-ceiling` job in `.github/workflows/ci.yml` builds the release CLI an
 | `info` | 1024×1024 PNG (`benches/gen_fixture.py`) | ≤ 6 MB | ≤ 12 MB | ≤ 24 MB |
 | `budget` | — | ≤ 6 MB | ≤ 12 MB | ≤ 24 MB |
 
-Windows uses `benches/mem.ps1` when `check_ceilings.py` is run locally; it is not yet in the CI matrix because the runner's peak working set is noisier than the macOS/Linux RSS gate. Local verification on the reference Mac measured `info` 3.00 MB and `budget` 2.61 MB against the 6 MB ceilings (commit `4ad0284`); `--self-test` verifies that a violation is rejected.
+Windows uses `benches/mem.ps1` when `check_ceilings.py` is run locally; it is not yet in the CI matrix because the runner's peak working set is noisier than the macOS/Linux RSS gate. Local verification on the reference Mac measured `info` 3.00 MB and `budget` 2.61 MB against the 6 MB ceilings (commit `4ad0284`); on GitHub's Ubuntu runner commit `4253d38` measured `info` 3.32 MB and `budget` 3.28 MB against the 12 MB ceilings; `--self-test` verifies that a violation is rejected.
 
 ### Stretch targets (超预期标准)
 
@@ -173,16 +173,19 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 
 | Date | Commit | Platform | What | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 (UTC) | 4253d38 | Ubuntu 26.04.1 LTS (kernel 7.0.0-1021-aws, x86_64), Intel Xeon 6975P-C, GitHub-hosted `ubuntu-latest` runner, release build | `peekaboo` binary size | **1553.4 KiB** (1,590,672 bytes) |
+| 2026-12-23 (UTC) | 4253d38 | Ubuntu 26.04.1 LTS (kernel 7.0.0-1021-aws, x86_64), Intel Xeon 6975P-C, GitHub-hosted `ubuntu-latest` runner, release build | `info` on deterministic 1024×1024 PNG via `benches/mem.sh`, peak RSS / wall | median **3.32 MB** (min 3.22 MB) / **1.49 ms** (min 1.44 ms), 5 runs |
+| 2026-12-23 (UTC) | 4253d38 | Ubuntu 26.04.1 LTS (kernel 7.0.0-1021-aws, x86_64), Intel Xeon 6975P-C, GitHub-hosted `ubuntu-latest` runner, release build | `budget` via `benches/mem.sh`, peak RSS / wall | median **3.28 MB** (min 3.24 MB) / **1.44 ms** (min 1.42 ms), 5 runs |
 | 2026-12-23 | d551d65 | macOS 27.0.0, Apple M4, release build | `peekaboo` binary size | **3.08 MiB** (3,231,792 bytes) |
 | 2026-12-23 | d551d65 | macOS 27.0.0, Apple M4, release build | `info` on deterministic 1024×1024 PNG, peak RSS / wall | median **3.06 MB** / **6.00 ms**, 5 runs |
 | 2026-12-23 | d551d65 | macOS 27.0.0, Apple M4, release build | GUI window visible idle / 50 MP prepared; `phys_footprint` idle / 50 MP | **164.2 / 219.6 ms**; **108.0 / 189.0 MB**, 5 runs |
 | 2026-12-23 | 1cd9872 | macOS, release build | binary size | 848 KB |
 | 2026-12-23 | 1cd9872 | macOS, release build | `info` on a 1024×1024 PNG, peak RSS | 2.4 MB |
 | 2026-12-23 | 1cd9872 | macOS, release build | `info` wall time | 0.28 s |
-| 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release (`x86_64-pc-windows-gnu`, rustc 1.100.1) | `peekaboo.exe` binary size | 1001.5 KiB (1,025,536 bytes) |
-| 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release | `info` on synthetic 1024×1024 PNG, peak RSS | median 8.46 MB (min 8.27 MB), 15 runs |
-| 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release | `budget` peak RSS | median 8.26 MB (min 6.04 MB), 15 runs |
-| 2026-12-23 | 801a142 | Windows 11 build 26300, i5-11400, release | `info` wall time (see interference note) | median 44.6 ms (min 41.0 ms, max 4055.1 ms), 15 runs |
+| 2026-12-23 | 801a142 | Windows 11† build 26300, i5-11400, release (`x86_64-pc-windows-gnu`, rustc 1.100.1) | `peekaboo.exe` binary size | 1001.5 KiB (1,025,536 bytes) |
+| 2026-12-23 | 801a142 | Windows 11† build 26300, i5-11400, release | `info` on synthetic 1024×1024 PNG, peak RSS | median 8.46 MB (min 8.27 MB), 15 runs |
+| 2026-12-23 | 801a142 | Windows 11† build 26300, i5-11400, release | `budget` peak RSS | median 8.26 MB (min 6.04 MB), 15 runs |
+| 2026-12-23 | 801a142 | Windows 11† build 26300, i5-11400, release | `info` wall time (see interference note) | median 44.6 ms (min 41.0 ms, max 4055.1 ms), 15 runs |
 | 2026-12-23 | 135067e | macOS 27.0.1, Apple M4, Retina 3024×1964 (scale 2.0), full-screen spike | 50 MP JPEG pan at 300 %, p95 frame time | render p95 median **3.83 ms** (3.62–4.37), paint p95 3.84 ms, frame interval p95 8.45 ms, 5 runs |
 | 2026-12-23 | 135067e | macOS 27.0.1, Apple M4, Retina, full-screen spike | 50 MP JPEG at 1:1, footprint | `phys_footprint` median **118.6 MiB** static (151.2 MiB after pan), max RSS 188.1 MiB, 5 runs |
 | 2026-12-23 | 135067e | macOS 27.0.1, Apple M4, Retina, full-screen spike | process start → window visible | 50 MP app 253.3 ms median at 300 %, 318.2 ms static 1:1; bare `hello_cpui` baseline 172.9 ms, 5 runs |
@@ -202,7 +205,17 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 | 2026-12-23 | c82401c | macOS 27.0.1, Apple M4, release build | 100k thumbnail scroll harness (`thumb_scroll` example, 100k hardlink folder, 600 frames, 144 px, 12 MiB quota), peak RSS / footprint | median **23.59 MB** RSS (22.5 MiB; 23.10–23.74) / **21.55 MiB** footprint, 3 runs; 13,533 scaled decodes, 0 failures, cache peak 12,566,016 B (202 entries, 13,331 evictions) |
 | 2026-12-23 | c82401c | macOS 27.0.1, Apple M4, release build | `peekaboo-gui --folder <100k hardlink folder>` vs idle, footprint / RSS (display locked) | idle 63 MB / 73.5 MB → 100k folder median 82 MB / 81.0 MB (3 runs; +19 MB / +7.5 MB); locked display, absolute footprint below the 141 MB active-display baseline |
 
-**Windows measurement caveat:** Huorong (`HipsDaemon`) on the JPJ machine intermittently holds process execution for ~4.0 s on random launches — reproduced on a 3-line `println!` hello-world binary too. Peak working set is unaffected (8.41–8.54 MB across runs), but wall-time medians and maxima on this machine include security-software scheduling stalls and must not be read as pure startup cost. Linux `mem.sh` has not yet produced published numbers here; Windows numbers above do not satisfy the macOS Retina GUI gate.
+**Linux CLI numbers (BENCH-02)** were measured on a GitHub-hosted `ubuntu-latest` runner in CI run `51386774292` with `cargo build --release --bin peekaboo`, using these exact commands (also run on every push in the `memory-ceiling` job):
+
+```bash
+python3 benches/gen_fixture.py --width 1024 --height 1024 --out target/fixtures/1024.png
+bash benches/mem.sh --runs 5 target/release/peekaboo info target/fixtures/1024.png
+bash benches/mem.sh --runs 5 target/release/peekaboo budget
+```
+
+Raw `mem.sh` JSON is saved in [benchmarks/linux-ci-4253d38.json](benchmarks/linux-ci-4253d38.json). Both peak-RSS medians (3.32 MB and 3.28 MB) are well below the Linux CI ceiling (≤ 12 MB); wall times include `/usr/bin/time -v` spawn overhead and are ~1.4–1.5 ms on the Xeon 6975P-C runner. Local Linux hardware numbers may be added separately when measured.
+
+**Windows measurement caveat (applies only to the Windows rows marked † above):** Huorong (`HipsDaemon`) on the JPJ machine intermittently holds process execution for ~4.0 s on random launches — reproduced on a 3-line `println!` hello-world binary too. Peak working set is unaffected (8.41–8.54 MB across runs), but wall-time medians and maxima on this machine include security-software scheduling stalls and must not be read as pure startup cost. The Linux CI numbers above were collected on GitHub-hosted Ubuntu runners without Huorong and do not carry this caveat; neither Windows nor these Linux CLI numbers satisfy the macOS Retina GUI gate.
 
 **50 MP JPEG thumbnail numbers** use the synthetic fixture `target/fixtures/synthetic50mp.jpg` (8688×5792, 22,565,318 bytes), generated with `spikes/m05b-gpui/target/release/gpui_viewer --gen-jpeg target/fixtures/synthetic50mp.jpg --width 8688 --height 5792`, and measured with `bash benches/mem.sh --runs 5 --out target/fixtures/thumb.json target/release/peekaboo thumb target/fixtures/synthetic50mp.jpg --size 128 --out target/fixtures/synthetic50mp_thumb.png`. The 39babd6 row is the same command on the previous full-decode implementation; 97ac4a1 decodes at 1/8 IDCT scale.
 

@@ -1,0 +1,109 @@
+{
+  "source": "GitHub Actions CI workflow (ci.yml), job memory-ceiling on ubuntu-latest, run 51386774292",
+  "build_profile": "release (cargo build --release --bin peekaboo)",
+  "os": "Ubuntu 26.04.1 LTS (Linux 7.0.0-1021-aws, x86_64)",
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "results": [
+    {
+      "date_utc": "2026-12-23T16:52:32Z",
+      "commit": "4253d38",
+      "platform": "Linux 7.0.0-1021-aws (x86_64)",
+      "cpu": "",
+      "binary": "/home/runner/work/peekaboo/peekaboo/target/release/peekaboo",
+      "binary_bytes": 1590672,
+      "binary_kib": 1553.4,
+      "args": [
+        "info",
+        "target/fixtures/1024.png"
+      ],
+      "runs_count": 5,
+      "wall_ms_median": 1.491,
+      "wall_ms_min": 1.436,
+      "peak_rss_mb_min": 3.22,
+      "peak_rss_mb_median": 3.32,
+      "peak_rss_bytes_median": 3485696,
+      "runs": [
+        {
+          "run": 1,
+          "wall_ms": 1.701,
+          "peak_rss_bytes": 3485696,
+          "peak_rss_mb": 3.32
+        },
+        {
+          "run": 2,
+          "wall_ms": 1.527,
+          "peak_rss_bytes": 3461120,
+          "peak_rss_mb": 3.3
+        },
+        {
+          "run": 3,
+          "wall_ms": 1.491,
+          "peak_rss_bytes": 3514368,
+          "peak_rss_mb": 3.35
+        },
+        {
+          "run": 4,
+          "wall_ms": 1.436,
+          "peak_rss_bytes": 3375104,
+          "peak_rss_mb": 3.22
+        },
+        {
+          "run": 5,
+          "wall_ms": 1.491,
+          "peak_rss_bytes": 3489792,
+          "peak_rss_mb": 3.33
+        }
+      ]
+    },
+    {
+      "date_utc": "2026-12-23T16:52:32Z",
+      "commit": "4253d38",
+      "platform": "Linux 7.0.0-1021-aws (x86_64)",
+      "cpu": "",
+      "binary": "/home/runner/work/peekaboo/peekaboo/target/release/peekaboo",
+      "binary_bytes": 1590672,
+      "binary_kib": 1553.4,
+      "args": [
+        "budget"
+      ],
+      "runs_count": 5,
+      "wall_ms_median": 1.444,
+      "wall_ms_min": 1.416,
+      "peak_rss_mb_min": 3.24,
+      "peak_rss_mb_median": 3.28,
+      "peak_rss_bytes_median": 3436544,
+      "runs": [
+        {
+          "run": 1,
+          "wall_ms": 1.572,
+          "peak_rss_bytes": 3428352,
+          "peak_rss_mb": 3.27
+        },
+        {
+          "run": 2,
+          "wall_ms": 1.444,
+          "peak_rss_bytes": 3522560,
+          "peak_rss_mb": 3.36
+        },
+        {
+          "run": 3,
+          "wall_ms": 1.449,
+          "peak_rss_bytes": 3399680,
+          "peak_rss_mb": 3.24
+        },
+        {
+          "run": 4,
+          "wall_ms": 1.416,
+          "peak_rss_bytes": 3436544,
+          "peak_rss_mb": 3.28
+        },
+        {
+          "run": 5,
+          "wall_ms": 1.443,
+          "peak_rss_bytes": 3518464,
+          "peak_rss_mb": 3.36
+        }
+      ]
+    }
+  ]
+}
