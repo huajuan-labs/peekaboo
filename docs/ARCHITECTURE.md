@@ -34,8 +34,8 @@ Dependency direction is one-way: `app → core`, `cli → core`, `mcp → core`.
 
 1. `core` keeps a decoded-tile cache under a quota; tiles come from a small decode worker pool.
 2. The viewport transform (zoom / pan / rotate / fit / 1:1) is pure math in `core`.
-3. `core` renders the visible tiles into a CPU framebuffer sized to the canvas, repainting dirty regions only.
-4. The shell paints that framebuffer and forwards input events back to `core`.
+3. `core` renders the visible tiles into a CPU framebuffer sized to the canvas, repainting dirty regions only (`StreamRenderer::render_dirty`): an unchanged frame decodes and draws nothing and marks no dirty rect, a viewport change repaints only the union of the old and new image rectangles, and pending framebuffer damage is repaired locally on the next frame.
+4. The shell paints that framebuffer and forwards input events back to `core`. It uploads only when core reports a dirty rect (idle frames and commands that leave the viewport unchanged do no work) and converts just the dirty rows RGBA → BGRA into a persistent staging frame. GPUI 0.2.2 `RenderImage`s are immutable, so a changed frame still swaps in a fresh GPU texture.
 
 Because of this split, swapping the shell touches window setup, widgets and event plumbing — nothing else. The M0.5 CPUI gate proved this: the renderer cleared the 16 ms p95 budget on Retina (3.83 ms) while the shell's own baseline failed two other gate criteria.
 

@@ -34,12 +34,12 @@
 
 ## M1 — Viewer core
 
-- [ ] In-house software renderer in `core`: tiled blit, zoom / pan / rotate / fit / 1:1 (viewport math, framebuffer + tiled blit, LRU tile cache, streaming visible+neighbour display done; dirty-rect repaint next)
+- [ ] In-house software renderer in `core`: tiled blit, zoom / pan / rotate / fit / 1:1 (viewport math, framebuffer + tiled blit, LRU tile cache, streaming visible+neighbour display and dirty-rect repaint done)
 - [x] Tile decoder and LRU tile cache under a hard quota (`peekaboo-core::cache`)
 - [x] Streaming display: viewport + neighbour tiles only (`peekaboo-core::stream`)
 - [x] Quota manager enforcing the lean / default / roomy profiles (`peekaboo-core::quota`, `peekaboo budget --profile`)
 - [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS)
-- [ ] Dirty-rect repaint in the renderer
+- [x] Dirty-rect repaint in the renderer
 - [ ] Thumbnail strip with scaled decoding for JPEG
 - [ ] Keyboard and trackpad gestures
 - [ ] File association on macOS, Windows and Linux

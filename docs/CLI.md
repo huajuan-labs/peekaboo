@@ -177,6 +177,7 @@ peekaboo-gui [--cache-dir DIR] [--profile lean|default|roomy]
 - `--cache-dir DIR` opens a prepared tile directory (`manifest.json` + raw tiles + overview).
 - `--profile NAME` picks the memory budget profile; its `tile_cache_mb` is the tile-cache quota: `lean` 32 MiB, `default` (default) 48 MiB, `roomy` 96 MiB. The same value is available to embedders as `PreparedImage::open(dir, quota_bytes)` / `StreamRenderer::new(grid, decoder, quota_bytes)`; the core fallback is `DEFAULT_CACHE_QUOTA_BYTES` (32 MiB).
 - **Startup is lazy**: the first frame loads only the tiles visible at 1:1 (the loaded footprint), and the one-tile neighbour ring is prefetched from the first viewport change onward (the panning working set). `StreamRenderer::with_startup_prefetch(true)` restores eager ring prefetch for callers that want it.
+- **Dirty-rect repaint**: `PreparedImage::render_dirty` / `StreamRenderer::render_dirty` skip idle frames (no tile decode, no blit, no dirty rect) and repaint only the union of the old and new image rects on viewport changes; pending framebuffer damage is repaired locally. `peekaboo-gui` uploads only when a dirty rect exists, converts only the dirty rows to BGRA, and ignores commands that leave the viewport unchanged. GPUI 0.2.2 `RenderImage`s are immutable, so a changed frame still swaps in a fresh GPU texture.
 
 ## Planned commands
 
