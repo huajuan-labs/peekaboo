@@ -346,6 +346,31 @@ impl<D: TileDecoder> TileCache<D> {
         Ok(f(&cached.data))
     }
 
+    /// Drops every cached tile for which `keep` returns `false` (releasing quota without
+    /// counting them as quota evictions). Returns the number of tiles removed.
+    pub fn retain_tiles(&mut self, mut keep: impl FnMut(u32, u32) -> bool) -> usize {
+        let before = self.map.len();
+        let drop_keys: Vec<(u32, u32)> = self
+            .map
+            .keys()
+            .copied()
+            .filter(|&(tx, ty)| !keep(tx, ty))
+            .collect();
+        for key in drop_keys {
+            if let Some(removed) = self.map.remove(&key) {
+                self.used_bytes = self.used_bytes.saturating_sub(removed.data.byte_len());
+            }
+        }
+        before - self.map.len()
+    }
+
+    /// Sorted list of resident tile keys `(tx, ty)`.
+    pub fn resident_keys(&self) -> Vec<(u32, u32)> {
+        let mut keys: Vec<(u32, u32)> = self.map.keys().copied().collect();
+        keys.sort_unstable();
+        keys
+    }
+
     /// Drops every cached tile (used when the source image changes).
     pub fn clear(&mut self) {
         self.map.clear();

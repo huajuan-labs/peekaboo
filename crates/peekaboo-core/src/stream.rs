@@ -1,0 +1,436 @@
+//! Streaming display: render only the visible tiles plus a ring of neighbours.
+//!
+//! [`StreamRenderer`] ties the viewport, the tile cache and the framebuffer together.
+//! One [`StreamRenderer::render`] call:
+//!
+//! 1. uses the overview image below [`OVERVIEW_ZOOM_THRESHOLD`] (no tiles resident),
+//! 2. otherwise prefetches the one-tile ring around the visible tiles (best effort),
+//! 3. blits every visible tile inside `TileCache::with_tile` (load → draw → release),
+//! 4. releases every tile outside the visible-plus-neighbours keep set.
+//!
+//! A 50 MP image therefore never triggers a full-frame decode: only the tiles that
+//! intersect the viewport and their immediate neighbours are ever decoded or resident.
+
+use std::io;
+
+use crate::cache::{TileCache, TileDecoder, TileGrid};
+use crate::render::{BACKGROUND_RGB, Framebuffer, blit_overview, blit_tile};
+use crate::viewport::Viewport;
+
+/// Zoom below which the overview image is drawn instead of full-resolution tiles.
+pub const OVERVIEW_ZOOM_THRESHOLD: f32 = 0.6;
+
+/// Tiles kept around the visible range: one-tile ring.
+pub const NEIGHBOUR_RADIUS: u32 = 1;
+
+/// Per-render statistics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StreamStats {
+    /// Tiles intersecting the viewport this frame.
+    pub visible_tiles: usize,
+    /// Tiles actually blitted this frame (0 when the overview was used).
+    pub drawn_tiles: usize,
+    /// Tiles resident in the cache after the render (visible + neighbours).
+    pub resident_tiles: usize,
+    /// True when the low-zoom overview path was taken.
+    pub overview_used: bool,
+}
+
+/// Expands a visible tile range `(tx0, ty0, tx1, ty1)` by `radius` tiles and clamps it to
+/// the tile grid.
+pub fn expand_tile_range(
+    visible: (u32, u32, u32, u32),
+    grid: &TileGrid,
+    radius: u32,
+) -> (u32, u32, u32, u32) {
+    let tx0 = visible.0.saturating_sub(radius);
+    let ty0 = visible.1.saturating_sub(radius);
+    let tx1 = visible
+        .2
+        .saturating_add(radius)
+        .min(grid.tile_count_x() - 1);
+    let ty1 = visible
+        .3
+        .saturating_add(radius)
+        .min(grid.tile_count_y() - 1);
+    (tx0, ty0, tx1, ty1)
+}
+
+/// Streaming tile renderer: viewport + LRU tile cache + framebuffer.
+pub struct StreamRenderer<D: TileDecoder> {
+    grid: TileGrid,
+    pub cache: TileCache<D>,
+    neighbour_radius: u32,
+    stats: StreamStats,
+}
+
+impl<D: TileDecoder> StreamRenderer<D> {
+    pub fn new(grid: TileGrid, decoder: D, quota_bytes: usize) -> Self {
+        Self {
+            grid,
+            cache: TileCache::new(grid, decoder, quota_bytes),
+            neighbour_radius: NEIGHBOUR_RADIUS,
+            stats: StreamStats::default(),
+        }
+    }
+
+    pub fn grid(&self) -> TileGrid {
+        self.grid
+    }
+
+    /// Number of neighbour rings kept around the visible range (default 1).
+    pub fn with_neighbour_radius(mut self, radius: u32) -> Self {
+        self.neighbour_radius = radius;
+        self
+    }
+
+    /// Statistics of the last [`StreamRenderer::render`] call.
+    pub fn stats(&self) -> StreamStats {
+        self.stats
+    }
+
+    /// Renders one frame into `fb`.
+    ///
+    /// `overview` is `Some((rgba, (overview_w, overview_h)))` when a downscaled overview
+    /// is available; it is drawn below [`OVERVIEW_ZOOM_THRESHOLD`]. Returns the frame
+    /// statistics.
+    pub fn render(
+        &mut self,
+        fb: &mut Framebuffer,
+        viewport: &Viewport,
+        scale_factor: f32,
+        overview: Option<(&[u8], (u32, u32))>,
+    ) -> io::Result<StreamStats> {
+        fb.clear(BACKGROUND_RGB);
+        let (fb_w, fb_h) = (fb.width(), fb.height());
+
+        if viewport.zoom < OVERVIEW_ZOOM_THRESHOLD
+            && let Some((ov, ov_size)) = overview
+        {
+            blit_overview(
+                fb,
+                viewport,
+                ov,
+                ov_size,
+                (self.grid.image_w, self.grid.image_h),
+                scale_factor,
+            );
+            self.cache.retain_tiles(|_, _| false);
+            self.stats = StreamStats {
+                visible_tiles: 0,
+                drawn_tiles: 0,
+                resident_tiles: 0,
+                overview_used: true,
+            };
+            return Ok(self.stats);
+        }
+
+        let Some(visible) = viewport.visible_tile_range(
+            self.grid.tile_size,
+            self.grid.image_w,
+            self.grid.image_h,
+            fb_w,
+            fb_h,
+            scale_factor,
+        ) else {
+            self.cache.retain_tiles(|_, _| false);
+            self.stats = StreamStats::default();
+            return Ok(self.stats);
+        };
+
+        let keep = expand_tile_range(visible, &self.grid, self.neighbour_radius);
+
+        // Prefetch the neighbour ring first (best effort): decoding errors on tiles that
+        // are not visible must not fail the frame, and drawing the visible tiles
+        // afterwards re-touches them so the LRU keeps the visible set even under a tight
+        // quota.
+        for ty in keep.1..=keep.3 {
+            for tx in keep.0..=keep.2 {
+                let is_visible =
+                    tx >= visible.0 && tx <= visible.2 && ty >= visible.1 && ty <= visible.3;
+                if !is_visible {
+                    let _ = self.cache.with_tile(tx, ty, |_| {});
+                }
+            }
+        }
+
+        let mut drawn = 0;
+        for ty in visible.1..=visible.3 {
+            for tx in visible.0..=visible.2 {
+                self.cache.with_tile(tx, ty, |tile| {
+                    blit_tile(fb, viewport, tile.as_ref(), scale_factor);
+                })?;
+                drawn += 1;
+            }
+        }
+
+        // Only visible tiles plus neighbours stay resident.
+        self.cache
+            .retain_tiles(|tx, ty| tx >= keep.0 && tx <= keep.2 && ty >= keep.1 && ty <= keep.3);
+
+        let visible_tiles = ((visible.2 - visible.0 + 1) * (visible.3 - visible.1 + 1)) as usize;
+        self.stats = StreamStats {
+            visible_tiles,
+            drawn_tiles: drawn,
+            resident_tiles: self.cache.len(),
+            overview_used: false,
+        };
+        Ok(self.stats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cache::{RegionDecoder, TileData, TileGrid};
+    use std::cell::RefCell;
+    use std::io;
+    use std::rc::Rc;
+
+    /// Synthesises tiles on the fly and records which tiles were decoded.
+    struct CountingDecoder {
+        decoded: Rc<RefCell<Vec<(u32, u32)>>>,
+    }
+
+    impl CountingDecoder {
+        fn new() -> Self {
+            Self {
+                decoded: Rc::new(RefCell::new(Vec::new())),
+            }
+        }
+
+        fn log(&self) -> Rc<RefCell<Vec<(u32, u32)>>> {
+            Rc::clone(&self.decoded)
+        }
+    }
+
+    impl TileDecoder for CountingDecoder {
+        fn decode_tile(&mut self, grid: &TileGrid, tx: u32, ty: u32) -> io::Result<TileData> {
+            let (x, y) = grid.tile_origin(tx, ty);
+            let (width, height) = grid.tile_dims(tx, ty);
+            let mut rgba = vec![0_u8; width as usize * height as usize * 4];
+            for px in rgba.chunks_exact_mut(4) {
+                px[0] = (tx as u8).wrapping_mul(13).wrapping_add(20);
+                px[1] = (ty as u8).wrapping_mul(7).wrapping_add(30);
+                px[2] = 180;
+                px[3] = 255;
+            }
+            self.decoded.borrow_mut().push((tx, ty));
+            Ok(TileData {
+                x,
+                y,
+                width,
+                height,
+                rgba,
+            })
+        }
+    }
+
+    fn solid_2x2_image() -> (TileGrid, RegionDecoder) {
+        let (w, h) = (1024_u32, 1024_u32);
+        let mut rgba = vec![0_u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let tx = x / 512;
+                let ty = y / 512;
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i] = (tx * 100 + 20) as u8;
+                rgba[i + 1] = (ty * 100 + 30) as u8;
+                rgba[i + 2] = 200;
+                rgba[i + 3] = 255;
+            }
+        }
+        let grid = TileGrid::new(w, h, 512);
+        (grid, RegionDecoder::new(w, h, rgba).unwrap())
+    }
+
+    #[test]
+    fn expand_tile_range_adds_a_ring_and_clamps() {
+        let grid = TileGrid::new(8688, 5792, 512); // 17 x 12 tiles
+        assert_eq!(expand_tile_range((7, 5, 8, 5), &grid, 1), (6, 4, 9, 6));
+        assert_eq!(expand_tile_range((0, 0, 0, 0), &grid, 1), (0, 0, 1, 1));
+        assert_eq!(
+            expand_tile_range((16, 11, 16, 11), &grid, 1),
+            (15, 10, 16, 11)
+        );
+        assert_eq!(expand_tile_range((7, 5, 8, 5), &grid, 0), (7, 5, 8, 5));
+    }
+
+    /// Acceptance: a 50 MP image (8688x5792, 204 tiles of 512 px) at 300 % zoom on a
+    /// 3024x1964 framebuffer must decode only the visible tiles and their one-tile ring —
+    /// never the whole image.
+    #[test]
+    fn fifty_mp_image_decodes_only_visible_tiles_and_neighbours() {
+        let grid = TileGrid::new(8688, 5792, 512);
+        assert_eq!(grid.tile_count(), 204);
+        let decoder = CountingDecoder::new();
+        let decoded_log = decoder.log();
+        let mut renderer =
+            StreamRenderer::new(grid, decoder, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+        let (fb_w, fb_h) = (3024_u32, 1964_u32);
+        let scale = 2.0_f32;
+        let mut vp = Viewport::new(8688, 5792);
+        vp.zoom = 3.0;
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+
+        let stats = renderer.render(&mut fb, &vp, scale, None).unwrap();
+
+        // Visible: image area 504 x 327 px around the centre -> tiles (7..8, 5).
+        assert_eq!(stats.visible_tiles, 2);
+        assert_eq!(stats.drawn_tiles, 2);
+        assert!(!stats.overview_used);
+        // Ring: (6..9, 4..6) -> 12 tiles, all resident, nothing else.
+        assert_eq!(stats.resident_tiles, 12);
+        let keep = expand_tile_range((7, 5, 8, 5), &grid, 1);
+        let keys = renderer.cache.resident_keys();
+        assert_eq!(keys.len(), 12);
+        for &(tx, ty) in &keys {
+            assert!(
+                tx >= keep.0 && tx <= keep.2 && ty >= keep.1 && ty <= keep.3,
+                "resident tile ({tx}, {ty}) outside visible+neighbours"
+            );
+        }
+        assert!(renderer.cache.contains(7, 5) && renderer.cache.contains(8, 5));
+
+        // Never a full-frame decode: 12 tiles decoded (visible + ring), not 204.
+        let decoded = decoded_log.borrow();
+        assert!(decoded.len() <= 12, "decoded {} tiles", decoded.len());
+        assert_ne!(decoded.len(), grid.tile_count());
+        assert!(
+            decoded
+                .iter()
+                .all(|&(tx, ty)| tx >= keep.0 && tx <= keep.2 && ty >= keep.1 && ty <= keep.3)
+        );
+        assert!(renderer.cache.used_bytes() <= renderer.cache.quota_bytes());
+    }
+
+    /// After panning far away, the old tiles are released: only the new visible tiles and
+    /// their neighbours stay resident.
+    #[test]
+    fn panning_releases_tiles_outside_the_new_visible_plus_neighbours() {
+        let grid = TileGrid::new(8688, 5792, 512);
+        let mut renderer = StreamRenderer::new(
+            grid,
+            CountingDecoder::new(),
+            crate::cache::DEFAULT_CACHE_QUOTA_BYTES,
+        );
+        let (fb_w, fb_h) = (3024_u32, 1964_u32);
+        let scale = 2.0_f32;
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        let mut vp = Viewport::new(8688, 5792);
+        vp.zoom = 3.0;
+
+        renderer.render(&mut fb, &vp, scale, None).unwrap();
+        assert!(renderer.cache.contains(7, 5));
+
+        // Pan to the top-left corner of the image.
+        vp.center_x = 300.0;
+        vp.center_y = 200.0;
+        let stats = renderer.render(&mut fb, &vp, scale, None).unwrap();
+        let visible = vp
+            .visible_tile_range(512, 8688, 5792, fb_w, fb_h, scale)
+            .unwrap();
+        let keep = expand_tile_range(visible, &grid, 1);
+        let keys = renderer.cache.resident_keys();
+        assert_eq!(keys.len(), stats.resident_tiles);
+        assert!(!keys.is_empty());
+        for &(tx, ty) in &keys {
+            assert!(
+                tx >= keep.0 && tx <= keep.2 && ty >= keep.1 && ty <= keep.3,
+                "stale tile ({tx}, {ty}) stayed resident after panning to {keep:?}"
+            );
+        }
+        for ty in visible.1..=visible.3 {
+            for tx in visible.0..=visible.2 {
+                assert!(
+                    renderer.cache.contains(tx, ty),
+                    "visible ({tx}, {ty}) not resident"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn overview_zoom_uses_the_overview_and_releases_all_tiles() {
+        let (grid, decoder) = solid_2x2_image();
+        let mut renderer = StreamRenderer::new(grid, decoder, 4 * 1024 * 1024);
+        let (fb_w, fb_h) = (400_u32, 200_u32);
+        let mut vp = Viewport::new(1024, 1024);
+        vp.fit(1024, 1024, fb_w, fb_h, 2.0);
+        assert!(vp.zoom < OVERVIEW_ZOOM_THRESHOLD);
+
+        // Warm the cache with a tile first, so the overview path has something to release.
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        let mut zoomed = vp;
+        zoomed.zoom = 1.0;
+        renderer.render(&mut fb, &zoomed, 2.0, None).unwrap();
+        assert!(!renderer.cache.is_empty());
+
+        let (ow, oh) = (128_u32, 128_u32);
+        let overview: Vec<u8> = [0_u8, 255, 0, 255]
+            .iter()
+            .copied()
+            .cycle()
+            .take((ow * oh * 4) as usize)
+            .collect();
+        let stats = renderer
+            .render(&mut fb, &vp, 2.0, Some((&overview, (ow, oh))))
+            .unwrap();
+        assert!(stats.overview_used);
+        assert_eq!(stats.drawn_tiles, 0);
+        assert_eq!(stats.resident_tiles, 0);
+        assert!(renderer.cache.is_empty());
+        assert_eq!(fb.pixel(200, 100), Some([0, 255, 0, 255]));
+        assert_eq!(
+            fb.pixel(2, 100),
+            Some([BACKGROUND_RGB[0], BACKGROUND_RGB[1], BACKGROUND_RGB[2], 255])
+        );
+    }
+
+    /// Eviction-before-draw regression at the streaming layer: four visible tiles with a
+    /// one-tile quota still draw every pixel (load → draw → release), and only the last
+    /// drawn tile stays resident.
+    #[test]
+    fn visible_tiles_larger_than_quota_are_all_drawn_and_only_visible_stay_resident() {
+        let (grid, decoder) = solid_2x2_image();
+        let tile_bytes = 512 * 512 * 4;
+        let mut renderer = StreamRenderer::new(grid, decoder, tile_bytes);
+        let (fb_w, fb_h) = (900_u32, 900_u32);
+        let mut vp = Viewport::new(1024, 1024);
+        vp.zoom = 3.0;
+        vp.center_x = 512.13;
+        vp.center_y = 512.07;
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+
+        let stats = renderer.render(&mut fb, &vp, 1.0, None).unwrap();
+        assert_eq!(stats.visible_tiles, 4);
+        assert_eq!(stats.drawn_tiles, 4);
+        assert_eq!(stats.resident_tiles, 1);
+        assert_eq!(renderer.cache.evictions, 3);
+        assert!(renderer.cache.used_bytes() <= tile_bytes);
+
+        let bg = [BACKGROUND_RGB[0], BACKGROUND_RGB[1], BACKGROUND_RGB[2], 255];
+        assert!(fb.rgba().chunks_exact(4).all(|px| px != bg));
+        assert_eq!(fb.pixel(225, 225), Some([20, 30, 200, 255]));
+        assert_eq!(fb.pixel(675, 225), Some([120, 30, 200, 255]));
+        assert_eq!(fb.pixel(225, 675), Some([20, 130, 200, 255]));
+        assert_eq!(fb.pixel(675, 675), Some([120, 130, 200, 255]));
+    }
+
+    #[test]
+    fn offscreen_viewport_releases_all_tiles() {
+        let (grid, decoder) = solid_2x2_image();
+        let mut renderer = StreamRenderer::new(grid, decoder, 4 * 1024 * 1024);
+        let mut fb = Framebuffer::new(200, 200);
+        let mut vp = Viewport::new(1024, 1024);
+        vp.zoom = 1.0;
+        renderer.render(&mut fb, &vp, 1.0, None).unwrap();
+        assert!(!renderer.cache.is_empty());
+
+        vp.center_x = 5000.0;
+        vp.center_y = 5000.0;
+        let stats = renderer.render(&mut fb, &vp, 1.0, None).unwrap();
+        assert_eq!(stats, StreamStats::default());
+        assert!(renderer.cache.is_empty());
+    }
+}

@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; `core` now has viewport math, an RGBA framebuffer with tile/overview blitting and a bounded LRU tile cache (`peekaboo-core::{viewport, render, cache}`). The decode pipeline, quota manager and the GPUI app shell are not implemented yet. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)); the M0.5b GPUI spike completed ([report](spikes/m0.5b-report.md)) and **GPUI is the confirmed shell** per [ADR 0001](adr/0001-ui-stack-and-architecture.md). Open gap from the gate re-run: window visible 183 ms vs ≤ 150 ms. Every number below is a design target until measured.
+> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; `core` now has viewport math, an RGBA framebuffer with tile/overview blitting, a bounded LRU tile cache and a streaming renderer that keeps only visible tiles plus a neighbour ring resident (`peekaboo-core::{viewport, render, cache, stream}`). The decode pipeline, quota manager and the GPUI app shell are not implemented yet. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)); the M0.5b GPUI spike completed ([report](spikes/m0.5b-report.md)) and **GPUI is the confirmed shell** per [ADR 0001](adr/0001-ui-stack-and-architecture.md). Open gap from the gate re-run: window visible 183 ms vs ≤ 150 ms. Every number below is a design target until measured.
 
 ## Stack
 

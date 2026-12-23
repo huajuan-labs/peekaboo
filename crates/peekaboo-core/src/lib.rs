@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod render;
+pub mod stream;
 pub mod viewport;
 
 pub use cache::{
@@ -9,6 +10,7 @@ pub use cache::{
     TileGrid,
 };
 pub use render::{BACKGROUND_RGB, Framebuffer, TileRef, blit_overview, blit_tile};
+pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport};
 
 use image::ImageDecoder;
