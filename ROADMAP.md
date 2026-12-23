@@ -40,7 +40,7 @@
 ## M2 — Agent-native
 
 - [ ] MCP server (`peekaboo-mcp`, stdio) exposing image tools
-- [ ] `--json` for every CLI subcommand
+- [x] `--json` for every CLI subcommand (`thumb` emits JSON; `--json` forces compact output)
 - [ ] Watch-folder workflow for screenshot-to-agent pipelines
 - [ ] Read-only by default; explicit opt-in for any write operation
 - [ ] Decoder swap to `zune-*` if benchmarks justify it

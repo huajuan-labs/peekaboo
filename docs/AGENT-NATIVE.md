@@ -40,7 +40,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 ## What agents must not rely on yet
 
-- Human-formatted stdout: `thumb` currently prints a bare path.
+- All three CLI subcommands (`info`, `thumb`, `budget`) emit JSON on stdout; diagnostics stay on stderr.
 - Error text on stderr: structured error JSON arrives in M2.
 - A schema version field: not present yet.
 

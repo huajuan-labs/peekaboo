@@ -2,12 +2,12 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0 scaffold. Three subcommands exist today; the rest of this page states the contract they already follow and the commands planned for M1–M2.
+Status: M0/M2 scaffold. Three subcommands exist today, all emitting JSON on stdout; the rest of this page states the contract they already follow and the commands planned for M1–M2.
 
 ## Conventions
 
-- **stdout carries data only.** JSON by default; plain text only where noted below.
-- **stderr carries diagnostics.** On failure the process prints `Error: <message>` to stderr and exits with code 1. Structured error JSON is planned (M2).
+- **stdout carries data only.** Every subcommand emits JSON by default; `--json` is accepted on any subcommand (before or after the name) and forces single-line compact JSON.
+- **stderr carries diagnostics.** On failure the process prints `Error: <message>` to stderr and exits with code 1; stdout stays empty. Structured error JSON is planned (M2).
 - **No pixel data is decoded unless the command says so.**
 - Exit codes: `0` success, `1` error (missing file, unsupported format, I/O failure).
 
@@ -42,16 +42,18 @@ Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; defa
 
 ### `peekaboo thumb <PATH> [--size N] [--out PATH]`
 
-Writes a downscaled PNG thumbnail and prints the output path.
+Writes a downscaled PNG thumbnail and prints its path as JSON.
 
 - `--size` — longest edge in pixels, default `128`
 - `--out` — output path, default `<input stem>_thumb.png` next to the input
 
 JPEG inputs are decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) — the most reduced scale whose frame still covers `--size` — and then downscaled, so a 50 MP JPEG is never decoded at full resolution (peak RSS 31.3 MB vs 168.5 MB for a full decode, see [BENCHMARKS.md](BENCHMARKS.md)). PNG still decodes at full size and then downscales; it remains the documented exception to hard rule 1 in [ARCHITECTURE.md](ARCHITECTURE.md) until its codec exposes scaled decoding.
 
-One known deviation from the contract, scheduled:
-
-1. **Plain-text stdout.** It prints a bare path, not JSON. M2 makes every subcommand emit JSON.
+```json
+{
+  "path": "photo_thumb.png"
+}
+```
 
 ### `peekaboo budget [--profile lean|default|roomy]`
 
@@ -80,7 +82,6 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
 | `peekaboo compare <A> <B>` | metadata and structural diff of two images |
 | `peekaboo pick-color <PATH> --at X,Y` | sample a pixel |
 | `peekaboo watch <DIR>` | watch-folder pipeline for screenshot-to-agent workflows |
-| `--json` on every subcommand | uniform machine-readable output |
 
 ## Compatibility promises we intend to keep
 

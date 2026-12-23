@@ -6,8 +6,17 @@ use std::path::PathBuf;
 #[derive(Parser, Debug)]
 #[command(name = "peekaboo", version, about, long_about = None)]
 struct Cli {
+    /// Emit machine-readable JSON on stdout (the default for every subcommand)
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+/// JSON result of `peekaboo thumb`.
+#[derive(Serialize)]
+struct ThumbOutput {
+    path: String,
 }
 
 #[derive(Subcommand, Debug)]
@@ -53,17 +62,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Command::Info { path, pretty } => {
             let info = peekaboo_core::inspect(&path)?;
-            emit(&info, pretty);
+            emit(&info, pretty && !cli.json);
         }
         Command::Thumb { path, size, out } => {
             let out = peekaboo_core::write_thumbnail(&path, size, out.as_deref())?;
-            println!("{}", out.display());
+            emit(
+                &ThumbOutput {
+                    path: out.display().to_string(),
+                },
+                false,
+            );
         }
         Command::Budget { profile } => {
             let profile = peekaboo_core::Profile::parse(&profile).ok_or_else(|| {
                 format!("unknown profile '{profile}' (expected lean, default or roomy)")
             })?;
-            emit(&peekaboo_core::Budget::for_profile(profile), true);
+            emit(&peekaboo_core::Budget::for_profile(profile), !cli.json);
         }
     }
     Ok(())
