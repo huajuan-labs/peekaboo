@@ -245,7 +245,7 @@ impl Viewer {
 
     /// Hands the framebuffer to GPUI as a `RenderImage` (RGBA -> BGRA byte swap, which is
     /// the order GPUI's image cache expects).
-    fn upload_frame(&mut self) {
+    fn upload_frame(&mut self, window: &mut Window) {
         if self.canvas.width() == 0 || self.canvas.height() == 0 {
             return;
         }
@@ -256,7 +256,12 @@ impl Viewer {
         }
         let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(w, h, rgba)
             .expect("framebuffer size matches dimensions");
-        self.image = Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])));
+        let new_image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
+        // GPUI keeps one GPU texture per RenderImage id in the window's sprite atlas;
+        // drop the previous frame's entry or every frame leaks a full-size texture.
+        if let Some(old) = self.image.replace(new_image) {
+            let _ = window.drop_image(old);
+        }
         if self.args.bench {
             self.upload_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
@@ -281,11 +286,11 @@ impl Viewer {
             }
             self.last_measured_start = Some(now);
             let ms = self.render_now(fb_w, fb_h);
-            self.upload_frame();
+            self.upload_frame(window);
             self.render_ms.push(ms);
         } else {
             let _ = self.render_now(fb_w, fb_h);
-            self.upload_frame();
+            self.upload_frame(window);
         }
         self.bench_step += 1;
         if self.bench_step >= total {
@@ -514,7 +519,7 @@ impl Render for Viewer {
             }
             if self.dirty {
                 let _ = self.render_now(fb_w, fb_h);
-                self.upload_frame();
+                self.upload_frame(window);
                 self.dirty = false;
             }
         }
