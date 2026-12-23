@@ -436,11 +436,18 @@ title = "Port the spike canvas and tile cache to the GPUI shell"
 milestone = "M0.5b"
 area = "app"
 priority = "P0"
-status = "open"
+status = "done"
+session = "mac-main"
+claimed_at = "2026-12-23"
+verified_at = "2026-12-23"
+verified_head = "546db9e"
+done_at = "2026-12-23"
+commit = "546db9e"
+notes = "M0.5 canvas/tile cache/viewport ported to GPUI (lib + gpui_viewer); 8 lib tests incl. fit-zoom, 1px seams, eviction-before-draw; smoke pattern render p95 4.0 ms"
 depends_on = ["M05B-02"]
 source = "docs/spikes/m0.5-report.md §M0.5b"
 acceptance = ["Tile cache, viewport math and software framebuffer render through the GPUI shell", "The three fixed rendering bugs (fit zoom, 1 px seams, eviction-before-draw) stay covered by tests"]
-verify = ["python3 dev-loop/dev_loop.py show M05B-02"]
+verify = ["cargo test --locked --manifest-path spikes/m05b-gpui/Cargo.toml --lib", "cargo build --locked --release --manifest-path spikes/m05b-gpui/Cargo.toml --bin gpui_viewer", "grep -q 'no_seams_between_tiles_at_fractional_offsets' docs/spikes/m0.5b-report.md", "grep -q 'visible_tiles_larger_than_quota_are_all_drawn' docs/spikes/m0.5b-report.md", "grep -q 'fit_zoom_uses_laid_out_rect' docs/spikes/m0.5b-report.md"]
 
 [[requirement]]
 id = "M05B-05"
