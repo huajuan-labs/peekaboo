@@ -51,7 +51,7 @@
 
 ## M3 — Prosumer workflow
 
-- [ ] Batch convert / rename / resize / watermark
+- [x] Batch convert / rename / resize (`peekaboo batch`, JSON plan + dry-run); watermark not implemented
 - [ ] EXIF viewer and histogram
 - [ ] Color management (ICC, HDR tone mapping)
 - [ ] RAW / HEIC / AVIF / JPEG XL codecs as optional plugins or platform decoders
