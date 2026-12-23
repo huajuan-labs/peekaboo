@@ -28,9 +28,9 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 ## What works today
 
 ```bash
-cargo run --release -- info photo.jpg --pretty
-cargo run --release -- thumb photo.jpg --size 128
-cargo run --release -- budget
+cargo run --bin peekaboo --release -- info photo.jpg --pretty
+cargo run --bin peekaboo --release -- thumb photo.jpg --size 128
+cargo run --bin peekaboo --release -- budget
 ```
 
 `info` reads **only the image header** — no pixel data is decoded. Output is JSON, ready for Claude, Codex, or your own tooling:

@@ -1,19 +1,31 @@
-[package]
-name = "peekaboo"
+[workspace]
+resolver = "2"
+members = [
+    "crates/peekaboo-core",
+    "crates/peekaboo-cli",
+    "crates/peekaboo-mcp",
+    "crates/peekaboo-app",
+]
+default-members = [
+    "crates/peekaboo-core",
+    "crates/peekaboo-cli",
+    "crates/peekaboo-mcp",
+    "crates/peekaboo-app",
+]
+exclude = ["spikes/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "An extremely memory-efficient, open-source image viewer for the AI-agent era"
 repository = "https://github.com/wuding129/peekaboo"
-readme = "README.md"
-keywords = ["image-viewer", "rust", "mcp", "agent", "low-memory"]
-categories = ["multimedia::images", "command-line-utilities"]
 
-[dependencies]
+[workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+peekaboo-core = { path = "crates/peekaboo-core" }
 
 [profile.release]
 lto = "fat"

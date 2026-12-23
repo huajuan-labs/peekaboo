@@ -248,13 +248,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "peekaboo"
+name = "peekaboo-app"
+version = "0.1.0"
+dependencies = [
+ "peekaboo-core",
+]
+
+[[package]]
+name = "peekaboo-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
  "image",
+ "peekaboo-core",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "peekaboo-core"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "serde",
+]
+
+[[package]]
+name = "peekaboo-mcp"
+version = "0.1.0"
+dependencies = [
+ "peekaboo-core",
 ]
 
 [[package]]

@@ -1,0 +1,14 @@
+[package]
+name = "peekaboo-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Peekaboo GUI shell crate (thin CPUI shell after the M0.5 gate)"
+
+[[bin]]
+name = "peekaboo-gui"
+path = "src/main.rs"
+
+[dependencies]
+peekaboo-core.workspace = true

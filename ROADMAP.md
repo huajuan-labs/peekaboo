@@ -8,7 +8,7 @@
 - [x] `peekaboo budget` — memory policy as machine-readable JSON
 - [x] CI: fmt, clippy, tests, release builds on ubuntu / windows / macos
 - [x] Architecture and UI stack decision ([ADR 0001](docs/adr/0001-ui-stack-and-architecture.md))
-- [ ] Workspace split: `core` / `cli` / `mcp` / `app` crates
+- [x] Workspace split: `core` / `cli` / `mcp` / `app` crates
 - [ ] Reproducible memory benchmark scripts and first published numbers
 - [ ] Package-manager distribution (winget, Scoop, brew cask, AUR)
 

@@ -20,23 +20,24 @@ All five are what CI runs, on `ubuntu-latest`, `windows-latest` and `macos-lates
 
 ## Layout
 
-Today the project is a single crate:
+Today the project is a Cargo workspace (see [ARCHITECTURE.md](ARCHITECTURE.md)):
 
 ```
-src/main.rs        CLI: info, thumb, budget
-docs/              architecture, ADRs, references
-benches/           benchmark notes
-.github/           CI and issue templates
+crates/peekaboo-core   lib          header inspection, thumbnails, memory budget policy (UI-free)
+crates/peekaboo-cli    bin peekaboo info, thumb, budget
+crates/peekaboo-mcp    bin peekaboo-mcp  workspace boundary only; MCP stdio protocol lands in M2
+crates/peekaboo-app    bin peekaboo-gui  shell boundary only; CPUI stays in spikes/m05-cpui until M0.5 passes on macOS Retina
+docs/                  architecture, ADRs, references
+benches/               mem.ps1 / mem.sh peak-RSS scripts and gen_fixture.py
+spikes/                throwaway UI stack spikes, excluded from the main workspace
 ```
 
-The planned layout is a Cargo workspace — see [ARCHITECTURE.md](ARCHITECTURE.md):
+Useful targeting commands:
 
-```
-crates/peekaboo-core   lib   decoding, tile cache, quota manager, viewport math, framebuffer
-crates/peekaboo-cli    bin   peekaboo
-crates/peekaboo-mcp    bin   peekaboo-mcp
-crates/peekaboo-app    bin   peekaboo-gui (CPUI shell)
-crates/peekaboo-ai-*   bin   optional sidecars
+```bash
+cargo run --bin peekaboo -- info photo.jpg --pretty
+cargo test -p peekaboo-core
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 ## Dependencies

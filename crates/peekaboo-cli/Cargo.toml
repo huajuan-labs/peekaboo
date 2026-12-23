@@ -1,0 +1,23 @@
+[package]
+name = "peekaboo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Machine-readable CLI for Peekaboo"
+readme = "../../README.md"
+keywords = ["image-viewer", "rust", "mcp", "agent", "low-memory"]
+categories = ["multimedia::images", "command-line-utilities"]
+
+[[bin]]
+name = "peekaboo"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+peekaboo-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+image.workspace = true

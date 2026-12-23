@@ -1,6 +1,6 @@
 # Architecture
 
-> Status: decided on 2026-12-23, not yet implemented. Every number below is a design target until the M0.5 spike publishes measurements.
+> Status: decided on 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app`) is implemented; decoding, tile cache, viewport math, software framebuffer and the CPUI shell are not implemented yet. Every number below is a design target until measured.
 
 ## Stack
 

@@ -1,0 +1,51 @@
+use serde_json::Value;
+use std::process::Command;
+
+#[test]
+fn cli_contract_info_thumb_budget_and_missing_file() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("sample.png");
+    image::RgbImage::from_fn(64, 48, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+    })
+    .save(&png)
+    .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    let info = Command::new(bin)
+        .args(["info", png.to_str().unwrap(), "--pretty"])
+        .output()
+        .unwrap();
+    assert!(info.status.success());
+    let info_json: Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(info_json["width"], 64);
+    assert_eq!(info_json["height"], 48);
+    assert_eq!(info_json["format"], "Png");
+    assert_eq!(info_json["color_type"], "Rgb8");
+
+    let budget = Command::new(bin).arg("budget").output().unwrap();
+    assert!(budget.status.success());
+    let budget_json: Value = serde_json::from_slice(&budget.stdout).unwrap();
+    assert_eq!(budget_json["profile"], "default");
+    assert_eq!(budget_json["total_mb"], 140);
+
+    let thumb = Command::new(bin)
+        .args(["thumb", png.to_str().unwrap(), "--size", "32"])
+        .output()
+        .unwrap();
+    assert!(thumb.status.success());
+    let thumb_path = String::from_utf8(thumb.stdout).unwrap().trim().to_string();
+    assert!(std::path::Path::new(&thumb_path).exists());
+
+    let missing = Command::new(bin)
+        .args(["info", dir.join("missing.png").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).starts_with("Error:"));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

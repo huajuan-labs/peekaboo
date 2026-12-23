@@ -1,0 +1,11 @@
+[package]
+name = "peekaboo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Headless image inspection, thumbnail and memory-budget core for Peekaboo"
+
+[dependencies]
+image.workspace = true
+serde.workspace = true
