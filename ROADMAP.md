@@ -19,6 +19,7 @@
 - [x] Load a 50 MP JPEG full-screen on Retina, pan at 300 % zoom (Windows pre-check + macOS Retina run done)
 - [x] Measure p95 frame time, footprint and time-to-window; publish the numbers ([report](docs/spikes/m0.5-report.md))
 - [x] Pass / fail against [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md): **FAILED on macOS Retina** (300 % pan p95 3.83 ms PASS; 1:1 footprint 118.6 MiB FAIL; window visible 253–318 ms FAIL; CI PASS) → switch the shell to GPUI
+- [x] Real 50 MP camera JPEG follow-up (M05-05): 8640×5760 CC BY-SA photo, 300 % / 1:1 pan matches synthetic within noise; footprint deltas explained by tile-grid alignment ([report](docs/spikes/m0.5-report.md#real-50-mp-camera-jpeg-follow-up-m05-05))
 
 ## M0.5b — GPUI fallback spike (gate for M1 shell)
 
