@@ -1,6 +1,12 @@
 use clap::{Parser, Subcommand};
 use serde::Serialize;
-use std::path::PathBuf;
+use serde_json::json;
+use std::error::Error;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// Additive schema version carried by every JSON success and error object.
+const SCHEMA_VERSION: u32 = 1;
 
 /// Peekaboo: a tiny, memory-conscious image inspector.
 #[derive(Parser, Debug)]
@@ -19,6 +25,89 @@ struct ThumbOutput {
     path: String,
 }
 
+/// Structured error payload emitted on stderr for runtime failures.
+#[derive(Serialize)]
+struct ErrorOutput {
+    error: ErrorDetail,
+    schema_version: u32,
+}
+
+#[derive(Serialize)]
+struct ErrorDetail {
+    code: &'static str,
+    message: String,
+}
+
+/// Error with a stable machine-readable code (see docs/CLI.md).
+#[derive(Debug)]
+struct CliError {
+    code: &'static str,
+    message: String,
+}
+
+impl CliError {
+    fn boxed(code: &'static str, message: impl Into<String>) -> Box<dyn Error> {
+        Box::new(Self {
+            code,
+            message: message.into(),
+        })
+    }
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl Error for CliError {}
+
+/// Classify a runtime error into a stable code and message.
+fn classify(err: &(dyn Error + 'static)) -> (&'static str, String) {
+    if let Some(cli) = err.downcast_ref::<CliError>() {
+        return (cli.code, cli.message.clone());
+    }
+    let code = match err.downcast_ref::<peekaboo_core::DecodeError>() {
+        Some(peekaboo_core::DecodeError::Io(_)) => "io_error",
+        Some(peekaboo_core::DecodeError::DimensionsExceeded { .. })
+        | Some(peekaboo_core::DecodeError::AllocationExceeded { .. }) => "limit_error",
+        Some(peekaboo_core::DecodeError::Image(_)) => "decode_error",
+        None if err.downcast_ref::<std::io::Error>().is_some() => "io_error",
+        None if err.downcast_ref::<image::ImageError>().is_some() => "decode_error",
+        _ => "error",
+    };
+    (code, err.to_string())
+}
+
+fn emit<T: Serialize>(value: &T, pretty: bool) {
+    let mut v = serde_json::to_value(value).expect("serialize json");
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("schema_version".to_string(), json!(SCHEMA_VERSION));
+    }
+    let text = if pretty {
+        serde_json::to_string_pretty(&v)
+    } else {
+        serde_json::to_string(&v)
+    }
+    .expect("serialize json");
+    println!("{text}");
+}
+
+fn parse_at(s: &str) -> Result<(u32, u32), String> {
+    let (x, y) = s
+        .split_once(',')
+        .ok_or_else(|| format!("invalid --at '{s}' (expected X,Y)"))?;
+    let x: u32 = x
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid --at '{s}' (expected X,Y)"))?;
+    let y: u32 = y
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid --at '{s}' (expected X,Y)"))?;
+    Ok((x, y))
+}
+
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Read only the image header and emit machine-readable JSON.
@@ -28,6 +117,17 @@ enum Command {
         /// Pretty-print JSON output
         #[arg(long)]
         pretty: bool,
+    },
+    /// Enumerate a directory and emit header-only image metadata.
+    List { dir: PathBuf },
+    /// Compare two images: metadata differences and structural pixel diff.
+    Compare { a: PathBuf, b: PathBuf },
+    /// Sample one pixel as RGBA plus a #rrggbb hex string.
+    PickColor {
+        path: PathBuf,
+        /// Pixel coordinates in image space, X,Y (0-based)
+        #[arg(long)]
+        at: String,
     },
     /// Write a downscaled PNG thumbnail (JPEG uses reduced-scale decoding).
     /// Requires --allow-writes; never overwrites the input file.
@@ -51,22 +151,39 @@ enum Command {
     },
 }
 
-fn emit<T: Serialize>(value: &T, pretty: bool) {
-    let text = if pretty {
-        serde_json::to_string_pretty(value)
-    } else {
-        serde_json::to_string(value)
-    }
-    .expect("serialize json");
-    println!("{text}");
+fn enumerate(dir: &Path) -> Result<Vec<peekaboo_core::ImageInfo>, Box<dyn Error>> {
+    let entries = std::fs::read_dir(dir)?;
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .collect();
+    paths.sort();
+    Ok(paths
+        .iter()
+        .filter_map(|p| peekaboo_core::inspect(p).ok())
+        .collect())
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let cli = Cli::parse();
+fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
+    let compact = cli.json;
     match cli.command {
         Command::Info { path, pretty } => {
             let info = peekaboo_core::inspect(&path)?;
-            emit(&info, pretty && !cli.json);
+            emit(&info, pretty && !compact);
+        }
+        Command::List { dir } => {
+            let images = enumerate(&dir)?;
+            emit(&json!({ "images": images }), !compact);
+        }
+        Command::Compare { a, b } => {
+            let result =
+                peekaboo_core::compare_images(&a, &b, peekaboo_core::DecodeLimits::default())?;
+            emit(&result, !compact);
+        }
+        Command::PickColor { path, at } => {
+            let (x, y) = parse_at(&at).map_err(|e| CliError::boxed("invalid_argument", e))?;
+            let sample = peekaboo_core::pick_color(&path, x, y)?;
+            emit(&sample, !compact);
         }
         Command::Thumb {
             path,
@@ -75,7 +192,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             allow_writes,
         } => {
             if !allow_writes {
-                return Err("write operations require --allow-writes".into());
+                return Err(CliError::boxed(
+                    "write_denied",
+                    "write operations require --allow-writes",
+                ));
             }
             let out = peekaboo_core::write_thumbnail(&path, size, out.as_deref())?;
             emit(
@@ -87,10 +207,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Budget { profile } => {
             let profile = peekaboo_core::Profile::parse(&profile).ok_or_else(|| {
-                format!("unknown profile '{profile}' (expected lean, default or roomy)")
+                CliError::boxed(
+                    "invalid_argument",
+                    format!("unknown profile '{profile}' (expected lean, default or roomy)"),
+                )
             })?;
-            emit(&peekaboo_core::Budget::for_profile(profile), !cli.json);
+            emit(&peekaboo_core::Budget::for_profile(profile), !compact);
         }
     }
     Ok(())
+}
+
+fn main() {
+    let cli = Cli::parse();
+    if let Err(err) = run(cli) {
+        let (code, message) = classify(&*err);
+        eprintln!(
+            "{}",
+            serde_json::to_string(&ErrorOutput {
+                error: ErrorDetail { code, message },
+                schema_version: SCHEMA_VERSION,
+            })
+            .expect("serialize error json")
+        );
+        std::process::exit(1);
+    }
 }

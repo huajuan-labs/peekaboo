@@ -15,7 +15,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 | Surface | Status |
 | --- | --- |
-| CLI (`peekaboo`) | M0 — `info`, `thumb`, `budget`; see [CLI.md](CLI.md) |
+| CLI (`peekaboo`) | M0/M2 — `info`, `list`, `compare`, `pick-color`, `thumb`, `budget`; see [CLI.md](CLI.md) |
 | MCP server (`peekaboo-mcp`, stdio) | M2 — 3 read-only + 3 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | planned, M1 |
 
@@ -60,8 +60,8 @@ it is absent the call returns a structured `is_error` naming `peekaboo-ocr` and
 ## What agents must not rely on yet
 
 - All three CLI subcommands (`info`, `thumb`, `budget`) emit JSON on stdout; diagnostics stay on stderr.
-- Error text on stderr: structured error JSON arrives in M2.
-- A schema version field: not present yet.
+- Failures emit structured error JSON on stderr (`{"schema_version":1,"error":{"code":…,"message":…}}`), stdout stays empty, exit code 1.
+- Every JSON object carries `schema_version: 1` (CLI outputs and MCP tool results).
 
 ## Why this matters for the product
 

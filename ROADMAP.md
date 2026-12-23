@@ -42,6 +42,7 @@
 
 - [x] MCP server (`peekaboo-mcp`, stdio) exposing image tools (`image_info`, `list_images`, `budget`; opt-in `thumbnail`, `convert`, `rename`)
 - [x] `--json` for every CLI subcommand (`thumb` emits JSON; `--json` forces compact output)
+- [x] CLI `list` / `compare` / `pick-color`, structured error JSON and `schema_version: 1` across CLI + MCP
 - [ ] Watch-folder workflow for screenshot-to-agent pipelines
 - [x] Read-only by default; explicit opt-in for any write operation (`--allow-writes` for CLI `thumb` and MCP write tools)
 - [x] Agent-agnostic Skill and MCP integration guide (`skills/peekaboo/SKILL.md`)
