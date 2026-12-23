@@ -21,7 +21,7 @@
 
 ## M0.5b — GPUI fallback spike (gate for M1 shell)
 
-- [ ] GPUI baseline on the Retina Mac: minimal and full-screen window-visible time, footprint breakdown
+- [ ] GPUI baseline on the Retina Mac: minimal and full-screen window-visible time, footprint breakdown (minimal 800×600 baseline done: 170.5 ms median, 102 MB idle footprint — [report](docs/spikes/m0.5b-report.md); full-screen pending)
 - [ ] If GPUI's Retina swapchain also exceeds 60 MB, amend ADR 0001 with a baseline-relative footprint criterion
 - [ ] Port the spike canvas / tile cache to GPUI; re-run 300 % pan p95, 1:1 footprint and window-visible time
 - [ ] Confirm the GPUI shell in ADR 0001, README, ARCHITECTURE and DEVELOPMENT

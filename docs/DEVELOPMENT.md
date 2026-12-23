@@ -5,6 +5,7 @@
 - Rust stable, edition 2024. Developed against 1.94.1.
 - The UI shell is **GPUI** (the fallback selected after the CPUI M0.5 gate failed on macOS Retina; confirmation pending the M0.5b baseline spike).
 - The CLI needs no system dependencies today. The GUI shell will add platform prerequisites; they are recorded in [SPIKE-M0.5.md](SPIKE-M0.5.md) when the spike runs.
+- GPUI spike (`spikes/m05b-gpui`): pins `gpui = "=0.2.2"` (0.3.0 needs nightly) with the `runtime_shaders` feature, so shaders compile through the Metal API at startup and Xcode's `metal` CLI / Metal Toolchain component is not required — stable Rust plus macOS is enough. First launch after a build is slower (shader compilation).
 
 ## Everyday commands
 

@@ -1,0 +1,19 @@
+[workspace]
+
+[package]
+name = "m05b-gpui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# runtime_shaders compiles shaders.metal through the Metal API at startup instead of
+# requiring Xcode's `metal` CLI at build time (only Command Line Tools are installed here).
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
