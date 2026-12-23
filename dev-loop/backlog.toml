@@ -380,11 +380,18 @@ title = "GPUI baseline on the Retina Mac: minimal window visible time and idle f
 milestone = "M0.5b"
 area = "app"
 priority = "P0"
-status = "open"
+status = "done"
+session = "mac-main"
+claimed_at = "2026-12-23"
+verified_at = "2026-12-23"
+verified_head = "0c19ae1"
+done_at = "2026-12-23"
+commit = "0c19ae1"
+notes = "GPUI 0.2.2 minimal 800x600 baseline: window visible 170.5 ms median (5 runs), idle phys_footprint 102 MB median, binary 3.64 MiB; report docs/spikes/m0.5b-report.md"
 depends_on = ["M05-04"]
 source = "docs/spikes/m0.5-report.md §M0.5b; ROADMAP.md §M0.5b"
 acceptance = ["Minimal GPUI window built and run on the Retina Mac", "Process start to window visible measured externally with tools/measure_window_visible.swift (5 runs)", "Idle phys_footprint recorded with footprint -p"]
-verify = ["python3 dev-loop/dev_loop.py show M05-04"]
+verify = ["cargo build --locked --release --manifest-path spikes/m05b-gpui/Cargo.toml", "test -f docs/spikes/m0.5b-report.md", "grep -q 'measure_window_visible' docs/spikes/m0.5b-report.md", "grep -q 'phys_footprint' docs/spikes/m0.5b-report.md"]
 
 [[requirement]]
 id = "M05B-02"

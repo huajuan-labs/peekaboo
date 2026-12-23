@@ -63,10 +63,13 @@ pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 15 -ProgramArgs i
 | 2026-12-23 | 135067e | macOS 27.0.1, Apple M4, Retina 3024×1964 (scale 2.0), full-screen spike | 50 MP JPEG pan at 300 %, p95 frame time | render p95 median **3.83 ms** (3.62–4.37), paint p95 3.84 ms, frame interval p95 8.45 ms, 5 runs |
 | 2026-12-23 | 135067e | macOS 27.0.1, Apple M4, Retina, full-screen spike | 50 MP JPEG at 1:1, footprint | `phys_footprint` median **118.6 MiB** static (151.2 MiB after pan), max RSS 188.1 MiB, 5 runs |
 | 2026-12-23 | 135067e | macOS 27.0.1, Apple M4, Retina, full-screen spike | process start → window visible | 50 MP app 253.3 ms median at 300 %, 318.2 ms static 1:1; bare `hello_cpui` baseline 172.9 ms, 5 runs |
+| 2026-12-23 | 0c19ae1 | macOS 27.0.1, Apple M4, Retina, GPUI baseline spike (800×600, `gpui 0.2.2`, `runtime_shaders`) | process start → window visible | **170.5 ms** median (154.1–179.1), 5 runs; first launch after build 1330.4 ms (runtime shader compile) |
+| 2026-12-23 | 0c19ae1 | macOS 27.0.1, Apple M4, Retina, GPUI baseline spike | idle `phys_footprint` (`footprint -p`, 1.5 s after launch) | **102 MB** median (102–107), 5 runs; 22 MB IOSurface + 49 MB graphics-owned unmapped + 6.6 MB IOAccelerator + 12 MB Malloc Small |
+| 2026-12-23 | 0c19ae1 | macOS, release build | GPUI baseline binary size | 3,814,848 B (3.64 MiB) |
 
 **Windows measurement caveat:** Huorong (`HipsDaemon`) on the JPJ machine intermittently holds process execution for ~4.0 s on random launches — reproduced on a 3-line `println!` hello-world binary too. Peak working set is unaffected (8.41–8.54 MB across runs), but wall-time medians and maxima on this machine include security-software scheduling stalls and must not be read as pure startup cost. Linux `mem.sh` has not yet produced published numbers here; Windows numbers above do not satisfy the macOS Retina GUI gate.
 
-**M0.5 GUI spike numbers** are from the CPUI shell evaluation and measure the shell + our spike renderer; full tables, breakdown and verdict are in [docs/spikes/m0.5-report.md](spikes/m0.5-report.md). The gate failed on footprint and time-to-window (both CPUI baseline costs on Retina), so the shell switches to GPUI; M0.5b publishes GPUI numbers. CLI numbers are listed above.
+**M0.5 GUI spike numbers** are from the CPUI shell evaluation and measure the shell + our spike renderer; full tables, breakdown and verdict are in [docs/spikes/m0.5-report.md](spikes/m0.5-report.md). The gate failed on footprint and time-to-window (both CPUI baseline costs on Retina), so the shell switches to GPUI. **M0.5b GPUI baseline numbers** (minimal window, full-screen breakdown, ported canvas) are in [docs/spikes/m0.5b-report.md](spikes/m0.5b-report.md). CLI numbers are listed above.
 
 ## Targets (not measured)
 
