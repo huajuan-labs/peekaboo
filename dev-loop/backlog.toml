@@ -455,11 +455,18 @@ title = "Re-run the gate measurements on GPUI: 300 % pan p95, 1:1 footprint, win
 milestone = "M0.5b"
 area = "bench"
 priority = "P0"
-status = "open"
+status = "done"
+session = "mac-main"
+claimed_at = "2026-12-23"
+verified_at = "2026-12-23"
+verified_head = "09350ba"
+done_at = "2026-12-23"
+commit = "09350ba"
+notes = "GPUI gate re-run: render p95 4.14 ms PASS; image working set 12 MB PASS; 1:1 251 MB peak / 240 MB steady; window visible 183 ms FAIL; ADR 0001 re-baselined 2026-12-23b"
 depends_on = ["M05B-04"]
 source = "docs/spikes/m0.5-report.md §M0.5b; docs/adr/0001-ui-stack-and-architecture.md §Gate"
 acceptance = ["Same scenarios and tools as the CPUI run (5 runs each, Retina full-screen, synthetic 50 MP)", "Report section appended to docs/spikes/m0.5-report.md with pass / fail per criterion"]
-verify = ["python3 dev-loop/dev_loop.py show M05B-04"]
+verify = ["grep -q 'M0.5b GPUI gate re-run' docs/spikes/m0.5-report.md", "grep -q '4.14 ms' docs/spikes/m0.5-report.md", "grep -q '183.1 ms' docs/spikes/m0.5-report.md", "grep -q '12 MB peak' docs/spikes/m0.5-report.md"]
 
 [[requirement]]
 id = "M05B-06"
