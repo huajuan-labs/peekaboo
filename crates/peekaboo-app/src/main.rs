@@ -1,5 +1,9 @@
 //! Peekaboo GUI shell.
 
+// On non-macOS targets the binary is a stub: the state/viewport model stays compiled for
+// tests, but the macOS shell that consumes most of it is absent.
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 mod state;
 mod theme;
 
