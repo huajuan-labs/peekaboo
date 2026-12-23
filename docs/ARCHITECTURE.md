@@ -51,7 +51,7 @@ Because of this split, swapping the shell touches window setup, widgets and even
 | Misc (config, stacks, allocator slack) | 8 MB | 12 MB | 16 MB |
 | **Total** | **96 MB** | **140 MB** | **256 MB** |
 
-Every large allocation is reserved through `peekaboo_core::QuotaManager` (`reserve(category, bytes)` returns an RAII guard; dropping it releases the bytes); exceeding a category cap or the profile total is refused with a `QuotaError`, so callers evict (LRU) or refuse — never swap. `peekaboo budget [--profile lean|default|roomy]` prints these enforced caps. The caps are policy; measured RSS/footprint is tracked in [BENCHMARKS.md](BENCHMARKS.md).
+Decode inputs go through `peekaboo_core::DecodeLimits` (max dimension 32,768 px, buffer cap from `decode_buffers_mb`), which checks declared dimensions and decode buffer sizes before any pixel allocation; crafted headers and decompression bombs fail with a clear `DecodeError`. Every large allocation is reserved through `peekaboo_core::QuotaManager` (`reserve(category, bytes)` returns an RAII guard; dropping it releases the bytes); exceeding a category cap or the profile total is refused with a `QuotaError`, so callers evict (LRU) or refuse — never swap. `peekaboo budget [--profile lean|default|roomy]` prints these enforced caps. The caps are policy; measured RSS/footprint is tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
 Idle target with no image loaded: ≤ 40 MB.
 

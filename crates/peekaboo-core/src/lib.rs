@@ -1,6 +1,7 @@
 //! Headless core for Peekaboo. Must stay free of UI, windowing and networking crates.
 
 pub mod cache;
+pub mod decode;
 pub mod quota;
 pub mod render;
 pub mod stream;
@@ -11,13 +12,13 @@ pub use cache::{
     DEFAULT_CACHE_QUOTA_BYTES, RawTileDecoder, RegionDecoder, TileCache, TileData, TileDecoder,
     TileGrid,
 };
+pub use decode::{DecodeError, DecodeLimits, decode_limited, inspect_limited};
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};
 pub use render::{BACKGROUND_RGB, Framebuffer, TileRef, blit_overview, blit_tile};
 pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};
 pub use thumb::{default_thumb_path, write_thumbnail};
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport};
 
-use image::ImageDecoder;
 use serde::Serialize;
 use std::error::Error;
 use std::path::Path;
@@ -132,24 +133,10 @@ pub fn color_name(color: image::ColorType) -> &'static str {
     }
 }
 
-/// Reads only the image header; no pixel buffer is decoded.
+/// Reads only the image header; no pixel buffer is decoded. Dimensions are checked against
+/// the default [`DecodeLimits`] so crafted headers are rejected.
 pub fn inspect(path: &Path) -> Result<ImageInfo, Box<dyn Error>> {
-    let bytes = std::fs::metadata(path)?.len();
-    let reader = image::ImageReader::open(path)?.with_guessed_format()?;
-    let format = reader
-        .format()
-        .map(|f| format!("{f:?}"))
-        .unwrap_or_else(|| "Unknown".to_string());
-    let decoder = reader.into_decoder()?;
-    let (width, height) = decoder.dimensions();
-    Ok(ImageInfo {
-        path: path.display().to_string(),
-        format,
-        width,
-        height,
-        color_type: color_name(decoder.color_type()).to_string(),
-        bytes,
-    })
+    Ok(inspect_limited(path, DecodeLimits::default())?)
 }
 
 #[cfg(test)]
