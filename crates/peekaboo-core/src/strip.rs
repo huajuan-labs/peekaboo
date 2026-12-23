@@ -1,0 +1,516 @@
+//! Virtualised thumbnail strip model: a sorted folder index plus a byte-capped LRU cache.
+//!
+//! Scanning reads directory entries only — no image decode, no header inspection — so a
+//! 100k-image folder stays a compact name list. Thumbnails are decoded on demand through
+//! [`crate::thumbnail_rgba`] (scaled JPEG decode) and kept in a cache bounded by the
+//! profile's `thumbnail_cache_mb` cap. The visible window is computed from the scroll
+//! offset, so the caller only ever asks for the few thumbnails on screen.
+
+use std::collections::HashMap;
+use std::error::Error;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use crate::thumb::ThumbnailImage;
+
+/// Extensions listed in the thumbnail strip (the formats enabled in this build).
+const SUPPORTED_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
+
+/// True when `name` has a supported image extension (case-insensitive).
+pub fn is_supported_image_name(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            SUPPORTED_EXTENSIONS
+                .iter()
+                .any(|ok| ext.eq_ignore_ascii_case(ok))
+        })
+}
+
+/// Cache statistics for the thumbnail strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ThumbnailCacheStats {
+    pub entries: usize,
+    pub used_bytes: usize,
+    pub quota_bytes: usize,
+    pub evictions: usize,
+    pub stores: u64,
+}
+
+struct CacheEntry {
+    image: ThumbnailImage,
+    key: u64,
+    last_used: u64,
+}
+
+/// Byte-capped LRU cache of decoded thumbnails keyed by strip index.
+///
+/// Each [`ThumbnailCache::store`] returns a monotonically increasing entry key so the
+/// shell can cache a GPU texture per entry and drop it once the entry is evicted.
+pub struct ThumbnailCache {
+    entries: HashMap<usize, CacheEntry>,
+    quota_bytes: usize,
+    used_bytes: usize,
+    clock: u64,
+    next_key: u64,
+    evictions: usize,
+    stores: u64,
+}
+
+impl ThumbnailCache {
+    fn new(quota_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            quota_bytes,
+            used_bytes: 0,
+            clock: 0,
+            next_key: 0,
+            evictions: 0,
+            stores: 0,
+        }
+    }
+
+    pub fn quota_bytes(&self) -> usize {
+        self.quota_bytes
+    }
+
+    pub fn used_bytes(&self) -> usize {
+        self.used_bytes
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn evictions(&self) -> usize {
+        self.evictions
+    }
+
+    pub fn stats(&self) -> ThumbnailCacheStats {
+        ThumbnailCacheStats {
+            entries: self.entries.len(),
+            used_bytes: self.used_bytes,
+            quota_bytes: self.quota_bytes,
+            evictions: self.evictions,
+            stores: self.stores,
+        }
+    }
+
+    /// Returns the cached thumbnail for `index` and marks it most recently used.
+    pub fn get(&mut self, index: usize) -> Option<(u64, &ThumbnailImage)> {
+        self.clock = self.clock.wrapping_add(1);
+        let clock = self.clock;
+        let entry = self.entries.get_mut(&index)?;
+        entry.last_used = clock;
+        let key = entry.key;
+        Some((key, &entry.image))
+    }
+
+    pub fn contains(&self, index: usize) -> bool {
+        self.entries.contains_key(&index)
+    }
+
+    /// Entry key of the cached thumbnail at `index`, without touching LRU order.
+    pub fn entry_key(&self, index: usize) -> Option<u64> {
+        self.entries.get(&index).map(|entry| entry.key)
+    }
+
+    /// Keys of every entry currently resident in the cache.
+    pub fn live_keys(&self) -> Vec<u64> {
+        self.entries.values().map(|entry| entry.key).collect()
+    }
+
+    /// Inserts or replaces the thumbnail for `index`, evicting least-recently-used entries
+    /// until it fits. Returns the new entry key, or `None` when the image alone exceeds the
+    /// quota (the cache is left unchanged).
+    pub fn store(&mut self, index: usize, image: ThumbnailImage) -> Option<u64> {
+        let bytes = image.bytes();
+        if bytes > self.quota_bytes {
+            return None;
+        }
+        if let Some(old) = self.entries.remove(&index) {
+            self.used_bytes -= old.image.bytes();
+        }
+        while self.used_bytes + bytes > self.quota_bytes {
+            let lru = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(index, _)| *index)?;
+            if let Some(evicted) = self.entries.remove(&lru) {
+                self.used_bytes -= evicted.image.bytes();
+                self.evictions += 1;
+            }
+        }
+        self.next_key += 1;
+        self.clock = self.clock.wrapping_add(1);
+        let key = self.next_key;
+        self.used_bytes += bytes;
+        self.stores += 1;
+        self.entries.insert(
+            index,
+            CacheEntry {
+                image,
+                key,
+                last_used: self.clock,
+            },
+        );
+        Some(key)
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.used_bytes = 0;
+    }
+}
+
+/// Sorted folder index plus the thumbnail cache for one viewer window.
+pub struct ThumbnailStrip {
+    dir: PathBuf,
+    names: Vec<String>,
+    thumb_px: u32,
+    selected: Option<usize>,
+    cache: ThumbnailCache,
+}
+
+impl ThumbnailStrip {
+    /// Lists the supported images in `dir` (sorted, entries only — no decode) and creates a
+    /// thumbnail cache capped at `quota_bytes`. Thumbnails are decoded at `thumb_px` on the
+    /// longest edge.
+    pub fn open(dir: &Path, thumb_px: u32, quota_bytes: usize) -> Result<Self, Box<dyn Error>> {
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if is_supported_image_name(name) {
+                names.push(name.to_string());
+            }
+        }
+        names.sort();
+        Ok(Self::from_names(dir, names, thumb_px, quota_bytes))
+    }
+
+    /// Builds a strip over an explicit name list (already in display order).
+    pub fn from_names(dir: &Path, names: Vec<String>, thumb_px: u32, quota_bytes: usize) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            names,
+            thumb_px: thumb_px.max(1),
+            selected: None,
+            cache: ThumbnailCache::new(quota_bytes),
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    pub fn name(&self, index: usize) -> Option<&str> {
+        self.names.get(index).map(String::as_str)
+    }
+
+    pub fn path(&self, index: usize) -> Option<PathBuf> {
+        self.name(index).map(|name| self.dir.join(name))
+    }
+
+    /// Decode target in physical pixels for the current window scale factor.
+    pub fn thumb_px(&self) -> u32 {
+        self.thumb_px
+    }
+
+    /// Changes the decode target (for example when the window moves to another display).
+    /// Existing cache entries were decoded for the old size and are dropped; returns `true`
+    /// when the target changed.
+    pub fn set_thumb_px(&mut self, thumb_px: u32) -> bool {
+        let thumb_px = thumb_px.max(1);
+        if thumb_px == self.thumb_px {
+            return false;
+        }
+        self.thumb_px = thumb_px;
+        self.cache.clear();
+        true
+    }
+
+    pub fn quota_bytes(&self) -> usize {
+        self.cache.quota_bytes()
+    }
+
+    pub fn cache(&self) -> &ThumbnailCache {
+        &self.cache
+    }
+
+    pub fn cache_stats(&self) -> ThumbnailCacheStats {
+        self.cache.stats()
+    }
+
+    /// Returns the cached thumbnail for `index`, touching its LRU position.
+    pub fn cached(&mut self, index: usize) -> Option<(u64, &ThumbnailImage)> {
+        self.cache.get(index)
+    }
+
+    /// Stores a decoded thumbnail under `index`; returns its entry key when it fits the cap.
+    pub fn store_thumbnail(&mut self, index: usize, image: ThumbnailImage) -> Option<u64> {
+        self.cache.store(index, image)
+    }
+
+    pub fn entry_key(&self, index: usize) -> Option<u64> {
+        self.cache.entry_key(index)
+    }
+
+    pub fn live_keys(&self) -> Vec<u64> {
+        self.cache.live_keys()
+    }
+
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// Selects `index`; returns `true` when the selection changed.
+    pub fn select(&mut self, index: usize) -> bool {
+        if index >= self.names.len() || self.selected == Some(index) {
+            return false;
+        }
+        self.selected = Some(index);
+        true
+    }
+
+    pub fn clear_selection(&mut self) -> bool {
+        self.selected.take().is_some()
+    }
+
+    /// Selects the entry with `path`'s file name; returns `true` when the selection changed.
+    pub fn select_path(&mut self, path: &Path) -> bool {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        match self.names.iter().position(|candidate| candidate == name) {
+            Some(index) => self.select(index),
+            None => false,
+        }
+    }
+
+    /// Moves the selection by `delta` entries, clamping at both ends. With no selection the
+    /// first entry is selected (the last one for a negative step).
+    pub fn step_selection(&mut self, delta: isize) -> bool {
+        if self.names.is_empty() {
+            return false;
+        }
+        let Some(current) = self.selected else {
+            let first = if delta < 0 { self.names.len() - 1 } else { 0 };
+            return self.select(first);
+        };
+        let next = (current as isize + delta).clamp(0, self.names.len() as isize - 1) as usize;
+        self.select(next)
+    }
+
+    /// Visible index range for a horizontal scroll offset, plus `overscan` items on both
+    /// sides so the next scroll step has thumbnails ready.
+    pub fn visible_range(
+        &self,
+        scroll_px: f32,
+        viewport_px: f32,
+        item_extent_px: f32,
+        overscan: usize,
+    ) -> Range<usize> {
+        let len = self.names.len();
+        if len == 0 || viewport_px <= 0.0 || item_extent_px <= 0.0 {
+            return 0..0;
+        }
+        let scroll = scroll_px.max(0.0);
+        let start = (scroll / item_extent_px).floor() as usize;
+        let end = ((scroll + viewport_px) / item_extent_px).ceil() as usize;
+        let start = start.min(len).saturating_sub(overscan);
+        let end = end.saturating_add(overscan).min(len);
+        start..end.max(start)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("peekaboo-strip-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn image_of(bytes: usize) -> ThumbnailImage {
+        ThumbnailImage {
+            width: (bytes / 4) as u32,
+            height: 1,
+            rgba: vec![7; bytes],
+        }
+    }
+
+    #[test]
+    fn open_lists_supported_images_sorted_and_skips_other_entries() {
+        let dir = temp_dir("open");
+        std::fs::write(dir.join("b.jpg"), b"x").unwrap();
+        std::fs::write(dir.join("A.PNG"), b"x").unwrap();
+        std::fs::write(dir.join("c.jpeg"), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        std::fs::create_dir(dir.join("nested.jpg")).unwrap();
+        std::fs::write(dir.join("nested.jpg").join("inside.jpg"), b"x").unwrap();
+
+        let strip = ThumbnailStrip::open(&dir, 144, 1024).unwrap();
+        assert_eq!(strip.names(), &["A.PNG", "b.jpg", "c.jpeg"]);
+        assert_eq!(strip.len(), 3);
+        assert_eq!(strip.thumb_px(), 144);
+        assert_eq!(strip.quota_bytes(), 1024);
+        assert_eq!(strip.path(1), Some(dir.join("b.jpg")));
+        assert!(strip.cache().is_empty());
+
+        assert!(ThumbnailStrip::open(&dir.join("missing"), 144, 1024).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn visible_range_covers_the_viewport_plus_overscan_and_clamps() {
+        let names: Vec<String> = (0..100).map(|i| format!("{i:03}.jpg")).collect();
+        let strip = ThumbnailStrip::from_names(Path::new("/tmp"), names, 144, 1024);
+        let extent = 82.0;
+        assert_eq!(strip.visible_range(0.0, 800.0, extent, 2), 0..12);
+        assert_eq!(strip.visible_range(820.0, 800.0, extent, 2), 8..22);
+        assert_eq!(strip.visible_range(10_000.0, 800.0, extent, 2), 98..100);
+        assert_eq!(strip.visible_range(-50.0, 800.0, extent, 0), 0..10);
+        assert_eq!(strip.visible_range(0.0, 0.0, extent, 2), 0..0);
+
+        let empty = ThumbnailStrip::from_names(Path::new("/tmp"), Vec::new(), 144, 1024);
+        assert_eq!(empty.visible_range(0.0, 800.0, extent, 2), 0..0);
+    }
+
+    #[test]
+    fn cache_evicts_lru_within_quota_and_rejects_oversized_images() {
+        let names: Vec<String> = (0..10).map(|i| format!("{i}.jpg")).collect();
+        let mut strip = ThumbnailStrip::from_names(Path::new("/tmp"), names, 144, 100);
+
+        let key0 = strip.store_thumbnail(0, image_of(40)).unwrap();
+        let key1 = strip.store_thumbnail(1, image_of(40)).unwrap();
+        assert_eq!(strip.cache_stats().used_bytes, 80);
+        assert_eq!(strip.cache_stats().entries, 2);
+        assert_eq!(strip.entry_key(1), Some(key1));
+
+        // Touch 0 so 1 becomes the least recently used entry.
+        assert_eq!(strip.cached(0).map(|(key, _)| key), Some(key0));
+        let key2 = strip.store_thumbnail(2, image_of(40)).unwrap();
+        assert_eq!(strip.cache_stats().used_bytes, 80);
+        assert_eq!(strip.cache_stats().evictions, 1);
+        assert_eq!(strip.entry_key(0), Some(key0));
+        assert_eq!(strip.entry_key(1), None, "LRU entry was evicted");
+        assert_eq!(strip.entry_key(2), Some(key2));
+        let mut live = strip.live_keys();
+        live.sort_unstable();
+        assert_eq!(live, vec![key0, key2]);
+
+        // An image larger than the whole quota is refused and leaves the cache untouched.
+        assert_eq!(strip.store_thumbnail(3, image_of(101)), None);
+        assert_eq!(strip.cache_stats().used_bytes, 80);
+        assert_eq!(strip.entry_key(3), None);
+
+        // Replacing an index updates usage and issues a new entry key.
+        let key0_new = strip.store_thumbnail(0, image_of(20)).unwrap();
+        assert_ne!(key0_new, key0);
+        assert_eq!(strip.cache_stats().used_bytes, 60);
+        assert_eq!(strip.entry_key(0), Some(key0_new));
+        assert!(!strip.live_keys().contains(&key0));
+
+        // Changing the decode target clears stale-size entries.
+        assert!(strip.set_thumb_px(288));
+        assert_eq!(strip.thumb_px(), 288);
+        assert!(strip.cache().is_empty());
+        assert_eq!(strip.cache_stats().used_bytes, 0);
+        assert!(!strip.set_thumb_px(288));
+    }
+
+    #[test]
+    fn selection_steps_clamp_and_matches_paths() {
+        let dir = Path::new("/photos");
+        let names = vec![
+            "a.jpg".to_string(),
+            "b.png".to_string(),
+            "c.jpg".to_string(),
+        ];
+        let mut strip = ThumbnailStrip::from_names(dir, names, 144, 1024);
+        assert_eq!(strip.selected(), None);
+        assert!(strip.step_selection(-1));
+        assert_eq!(strip.selected(), Some(2));
+        assert!(!strip.step_selection(1));
+        assert!(strip.select_path(&dir.join("b.png")));
+        assert_eq!(strip.selected(), Some(1));
+        assert!(!strip.select_path(&dir.join("missing.jpg")));
+        assert!(!strip.select(99));
+        assert!(strip.step_selection(-1));
+        assert_eq!(strip.selected(), Some(0));
+        assert!(strip.clear_selection());
+        assert_eq!(strip.selected(), None);
+
+        let mut empty = ThumbnailStrip::from_names(dir, Vec::new(), 144, 1024);
+        assert!(!empty.step_selection(1));
+        assert_eq!(empty.selected(), None);
+    }
+
+    /// Acceptance: scrolling 100k entries keeps only a bounded visible window and never
+    /// exceeds the thumbnail cache quota.
+    #[test]
+    fn hundred_thousand_names_scroll_within_the_cache_quota() {
+        let names: Vec<String> = (0..100_000).map(|i| format!("{i:06}.jpg")).collect();
+        let quota = 12 * 1024 * 1024;
+        let mut strip = ThumbnailStrip::from_names(Path::new("/photos"), names, 144, quota);
+        let extent = 82.0_f32;
+        let viewport = 1440.0_f32;
+        let total = strip.len() as f32 * extent;
+        let frames = 400;
+        let mut decodes = 0_u64;
+
+        for frame in 0..frames {
+            let scroll = (total - viewport) * frame as f32 / (frames - 1) as f32;
+            let range = strip.visible_range(scroll, viewport, extent, 2);
+            assert!(range.len() <= 24, "visible window grew to {}", range.len());
+            for index in range {
+                if strip.entry_key(index).is_none() {
+                    let key = strip
+                        .store_thumbnail(index, image_of(144 * 144 * 4))
+                        .expect("144 px thumbnail fits the 12 MiB quota");
+                    assert!(key > 0);
+                    decodes += 1;
+                }
+            }
+            let stats = strip.cache_stats();
+            assert!(stats.used_bytes <= quota);
+            assert!(stats.entries <= quota / (144 * 144 * 4));
+        }
+        let stats = strip.cache_stats();
+        assert!(stats.evictions > 0, "scrolling must exercise eviction");
+        assert!(decodes > 0);
+        assert_eq!(stats.quota_bytes, quota);
+    }
+}

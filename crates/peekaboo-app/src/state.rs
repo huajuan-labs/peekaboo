@@ -4,10 +4,15 @@
 //! no decoding, caching or viewport math lives here.
 
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
-use peekaboo_core::{Budget, Framebuffer, ImageInfo, PreparedImage, Profile, Viewport, inspect};
+use peekaboo_core::{
+    Budget, Framebuffer, ImageInfo, PreparedImage, Profile, ThumbnailCacheStats, ThumbnailStrip,
+    Viewport, inspect,
+};
+
+use crate::theme;
 
 /// A shell command, mapped 1:1 from a shortcut or a toolbar button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +22,8 @@ pub enum Command {
     ZoomIn,
     ZoomOut,
     RotateCw,
+    PrevThumbnail,
+    NextThumbnail,
     Quit,
 }
 
@@ -29,6 +36,8 @@ impl Command {
             "=" | "+" => Some(Command::ZoomIn),
             "-" | "_" => Some(Command::ZoomOut),
             "r" => Some(Command::RotateCw),
+            "left" => Some(Command::PrevThumbnail),
+            "right" => Some(Command::NextThumbnail),
             "escape" => Some(Command::Quit),
             _ => None,
         }
@@ -71,6 +80,16 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::RotateCw,
     },
     Shortcut {
+        key: "←",
+        label: "上一张",
+        command: Command::PrevThumbnail,
+    },
+    Shortcut {
+        key: "→",
+        label: "下一张",
+        command: Command::NextThumbnail,
+    },
+    Shortcut {
         key: "Esc",
         label: "关闭",
         command: Command::Quit,
@@ -87,6 +106,9 @@ pub struct ShellState {
     pub zoom_initialized: bool,
     pub scale_factor: f32,
     image: Option<PreparedImage>,
+    folder: Option<PathBuf>,
+    strip: Option<ThumbnailStrip>,
+    strip_error: bool,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -101,6 +123,9 @@ impl ShellState {
             zoom_initialized: false,
             scale_factor: 1.0,
             image: None,
+            folder: None,
+            strip: None,
+            strip_error: false,
         }
     }
 
@@ -109,20 +134,21 @@ impl ShellState {
         let quota_bytes = self.budget.tile_cache_mb as usize * 1024 * 1024;
         let prepared = PreparedImage::open(dir, quota_bytes)?;
         let grid = prepared.grid();
-        let info = prepared
-            .source_file()
+        let source_file = prepared.source_file().map(Path::to_path_buf);
+        let info = source_file
+            .as_deref()
             .and_then(|path| inspect(path).ok())
             .unwrap_or_else(|| ImageInfo {
-                path: prepared
-                    .source_file()
+                path: source_file
+                    .as_ref()
                     .map(|path| path.display().to_string())
                     .unwrap_or_else(|| dir.display().to_string()),
                 format: "Prepared".to_string(),
                 width: grid.image_w,
                 height: grid.image_h,
                 color_type: "Rgba8".to_string(),
-                bytes: prepared
-                    .source_file()
+                bytes: source_file
+                    .as_ref()
                     .and_then(|path| std::fs::metadata(path).ok())
                     .map_or(0, |meta| meta.len()),
             });
@@ -131,7 +157,93 @@ impl ShellState {
         self.image = Some(prepared);
         self.zoom_initialized = false;
         self.dirty = true;
+        // Opening a prepared image that came from a folder shows its siblings in the strip.
+        if self.folder.is_none()
+            && let Some(parent) = source_file.as_deref().and_then(Path::parent)
+        {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            self.set_folder(parent);
+        }
         Ok(())
+    }
+
+    /// Sets the folder shown in the thumbnail strip. The strip itself is opened lazily
+    /// (see [`ShellState::load_folder`] / the shell's background scan).
+    pub fn set_folder(&mut self, dir: &Path) {
+        self.folder = Some(dir.to_path_buf());
+        self.strip = None;
+        self.strip_error = false;
+    }
+
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    pub fn strip(&self) -> Option<&ThumbnailStrip> {
+        self.strip.as_ref()
+    }
+
+    pub fn strip_mut(&mut self) -> Option<&mut ThumbnailStrip> {
+        self.strip.as_mut()
+    }
+
+    pub fn strip_error(&self) -> bool {
+        self.strip_error
+    }
+
+    pub fn mark_strip_error(&mut self) {
+        self.strip_error = true;
+    }
+
+    /// Physical pixel target for strip thumbnails (72 logical px at the window scale).
+    pub fn thumbnail_px(&self) -> u32 {
+        (theme::THUMBNAIL_SIZE * self.scale_factor).ceil().max(16.0) as u32
+    }
+
+    /// Thumbnail cache cap from the memory profile in bytes.
+    pub fn thumbnail_quota_bytes(&self) -> usize {
+        self.budget.thumbnail_cache_mb as usize * 1024 * 1024
+    }
+
+    /// Installs an opened strip and selects the currently opened image when it is listed.
+    pub fn install_strip(&mut self, mut strip: ThumbnailStrip) {
+        if let Some(info) = &self.info {
+            strip.select_path(Path::new(&info.path));
+        }
+        self.strip = Some(strip);
+        self.strip_error = false;
+    }
+
+    /// Opens the configured folder synchronously (used by tests and headless embedders;
+    /// the GUI shell scans in the background so window startup stays fast).
+    #[allow(dead_code)]
+    pub fn load_folder(&mut self) -> Result<(), Box<dyn Error>> {
+        let Some(dir) = self.folder.clone() else {
+            return Ok(());
+        };
+        let strip = ThumbnailStrip::open(&dir, self.thumbnail_px(), self.thumbnail_quota_bytes())?;
+        self.install_strip(strip);
+        Ok(())
+    }
+
+    pub fn thumbnail_cache_stats(&self) -> Option<ThumbnailCacheStats> {
+        self.strip.as_ref().map(ThumbnailStrip::cache_stats)
+    }
+
+    /// Selects a strip entry; returns `true` when the selection changed.
+    pub fn select_thumbnail(&mut self, index: usize) -> bool {
+        self.strip.as_mut().is_some_and(|strip| strip.select(index))
+    }
+
+    /// Moves the strip selection by `delta` entries; returns `true` when it changed.
+    pub fn step_thumbnail(&mut self, delta: isize) -> bool {
+        self.strip
+            .as_mut()
+            .is_some_and(|strip| strip.step_selection(delta))
     }
 
     /// True when the core framebuffer needs to be re-rendered and re-uploaded.
@@ -149,6 +261,10 @@ impl ShellState {
         if scale_factor != self.scale_factor {
             self.scale_factor = scale_factor;
             self.dirty = true;
+            let px = self.thumbnail_px();
+            if let Some(strip) = &mut self.strip {
+                strip.set_thumb_px(px);
+            }
         }
         if !self.zoom_initialized
             && size_changed
@@ -163,10 +279,14 @@ impl ShellState {
         }
     }
 
-    /// Forwards a shell command to the core viewport. Returns `true` when the view changed.
+    /// Forwards a shell command to the core viewport or the thumbnail strip. Returns `true`
+    /// when the view or the strip selection changed.
     pub fn apply(&mut self, command: Command) -> bool {
-        if matches!(command, Command::Quit) {
-            return false;
+        match command {
+            Command::Quit => return false,
+            Command::PrevThumbnail => return self.step_thumbnail(-1),
+            Command::NextThumbnail => return self.step_thumbnail(1),
+            _ => {}
         }
         let Some(info) = &self.info else {
             return false;
@@ -189,7 +309,9 @@ impl ShellState {
                 .viewport
                 .zoom_at(0.8, None, (0.0, 0.0), MIN_ZOOM, MAX_ZOOM),
             Command::RotateCw => self.viewport.rotate_cw(),
-            Command::Quit => unreachable!("quit is handled by the shell"),
+            Command::PrevThumbnail | Command::NextThumbnail | Command::Quit => {
+                unreachable!("handled above")
+            }
         }
         self.viewport.clamp_center(image_w, image_h);
         let changed = self.viewport != before;
@@ -283,6 +405,8 @@ mod tests {
             Command::ZoomIn,
             Command::ZoomOut,
             Command::RotateCw,
+            Command::PrevThumbnail,
+            Command::NextThumbnail,
             Command::Quit,
         ] {
             assert!(
@@ -296,6 +420,8 @@ mod tests {
         assert_eq!(Command::from_key("+"), Some(Command::ZoomIn));
         assert_eq!(Command::from_key("-"), Some(Command::ZoomOut));
         assert_eq!(Command::from_key("r"), Some(Command::RotateCw));
+        assert_eq!(Command::from_key("left"), Some(Command::PrevThumbnail));
+        assert_eq!(Command::from_key("right"), Some(Command::NextThumbnail));
         assert_eq!(Command::from_key("escape"), Some(Command::Quit));
         assert_eq!(Command::from_key("q"), None);
     }
@@ -394,6 +520,100 @@ mod tests {
         assert_eq!(state.render_frame(), None);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folder_strip_lists_selects_steps_and_uses_the_profile_quota() {
+        let dir = temp_dir("strip");
+        for name in ["a.png", "b.jpg", "c.png"] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3]))
+                .save(dir.join(name))
+                .unwrap();
+        }
+        std::fs::write(dir.join("notes.txt"), b"ignore me").unwrap();
+
+        let mut state = ShellState::new(Profile::Lean);
+        state.set_folder(&dir);
+        assert_eq!(state.folder(), Some(dir.as_path()));
+        assert!(state.strip().is_none());
+        state.load_folder().unwrap();
+
+        let strip = state.strip().unwrap();
+        assert_eq!(strip.names(), &["a.png", "b.jpg", "c.png"]);
+        assert_eq!(strip.thumb_px(), 72);
+        assert_eq!(strip.quota_bytes(), 8 * 1024 * 1024);
+        assert_eq!(
+            state.thumbnail_cache_stats().unwrap().quota_bytes,
+            8 * 1024 * 1024
+        );
+
+        assert!(state.select_thumbnail(1));
+        assert_eq!(state.strip().unwrap().selected(), Some(1));
+        assert!(state.step_thumbnail(1));
+        assert_eq!(state.strip().unwrap().selected(), Some(2));
+        assert!(!state.step_thumbnail(1));
+
+        // Arrow keys work without an opened image and report selection changes.
+        assert!(state.apply(Command::PrevThumbnail));
+        assert_eq!(state.strip().unwrap().selected(), Some(1));
+        assert!(state.apply(Command::NextThumbnail));
+        assert_eq!(state.strip().unwrap().selected(), Some(2));
+        assert!(!state.apply(Command::NextThumbnail));
+
+        // A Retina scale factor doubles the decode target and drops stale-size entries.
+        state.set_canvas(200, 150, 2.0);
+        assert_eq!(state.strip().unwrap().thumb_px(), 144);
+        assert_eq!(state.thumbnail_px(), 144);
+        let _ = state.render_frame();
+
+        // Clicking a thumbnail does not schedule a canvas repaint.
+        assert!(state.select_thumbnail(0));
+        assert!(!state.needs_render());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn opening_a_prepared_image_selects_its_source_in_the_strip() {
+        let root = temp_dir("source");
+        let prepared_dir = root.join("tiles");
+        std::fs::create_dir_all(&prepared_dir).unwrap();
+        let source = root.join("photo.png");
+        image::RgbImage::from_pixel(32, 24, image::Rgb([4, 5, 6]))
+            .save(&source)
+            .unwrap();
+        let manifest = serde_json::json!({
+            "image_w": 32,
+            "image_h": 24,
+            "tile_size": 32,
+            "overview_w": 4,
+            "overview_h": 3,
+            "overview_file": "overview.png",
+            "source_file": source.display().to_string()
+        });
+        std::fs::write(prepared_dir.join("manifest.json"), manifest.to_string()).unwrap();
+        image::RgbImage::from_pixel(4, 3, image::Rgb([0, 200, 0]))
+            .save(prepared_dir.join("overview.png"))
+            .unwrap();
+        let mut tile = Vec::with_capacity(32 * 24 * 4);
+        for _ in 0..(32 * 24) {
+            tile.extend_from_slice(&[10, 20, 30, 255]);
+        }
+        std::fs::write(prepared_dir.join("tile_0_0.rgba"), tile).unwrap();
+
+        let mut state = ShellState::new(Profile::Default);
+        state.open_prepared(&prepared_dir).unwrap();
+        assert_eq!(state.folder(), Some(root.as_path()));
+        state.load_folder().unwrap();
+        let strip = state.strip().unwrap();
+        assert_eq!(strip.names(), &["photo.png"]);
+        assert_eq!(strip.selected(), Some(0));
+        assert_eq!(
+            state.info.as_ref().unwrap().path,
+            source.display().to_string()
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Acceptance: the shell contains no decoding, caching or viewport math.

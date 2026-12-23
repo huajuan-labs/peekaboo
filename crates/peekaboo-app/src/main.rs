@@ -17,11 +17,12 @@ use peekaboo_core::Profile;
 const USAGE: &str = "\
 peekaboo-gui — 秒看 viewer shell
 
-Usage: peekaboo-gui [--cache-dir DIR] [--profile lean|default|roomy]
+Usage: peekaboo-gui [--cache-dir DIR] [--folder DIR] [--profile lean|default|roomy]
        peekaboo-gui --version
 
 Options:
   --cache-dir DIR   open a prepared tile directory (manifest.json + raw tiles + overview)
+  --folder DIR      show the image thumbnails in DIR in the thumbnail strip
   --profile NAME    memory budget profile: lean, default (default), roomy
   -V, --version     print version
   -h, --help        print this help";
@@ -29,11 +30,13 @@ Options:
 #[derive(Debug)]
 struct Args {
     cache_dir: Option<PathBuf>,
+    folder: Option<PathBuf>,
     profile: Profile,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let mut cache_dir = None;
+    let mut folder = None;
     let mut profile = Profile::Default;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -48,6 +51,10 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
             "--cache-dir" => {
                 let dir = args.next().ok_or("--cache-dir requires a directory")?;
                 cache_dir = Some(PathBuf::from(dir));
+            }
+            "--folder" => {
+                let dir = args.next().ok_or("--folder requires a directory")?;
+                folder = Some(PathBuf::from(dir));
             }
             "--profile" => {
                 let name = args.next().ok_or("--profile requires a value")?;
@@ -65,7 +72,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
             other => return Err(format!("unknown argument: {other}\n\n{USAGE}")),
         }
     }
-    Ok(Some(Args { cache_dir, profile }))
+    Ok(Some(Args {
+        cache_dir,
+        folder,
+        profile,
+    }))
 }
 
 fn main() {
@@ -82,7 +93,7 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     {
-        if let Err(err) = shell::run(args.profile, args.cache_dir) {
+        if let Err(err) = shell::run(args.profile, args.cache_dir, args.folder) {
             eprintln!("peekaboo-gui: {err}");
             std::process::exit(1);
         }
@@ -104,11 +115,19 @@ mod tests {
     }
 
     #[test]
-    fn parses_cache_dir_and_profile() {
-        let args = parse(&["--cache-dir", "tiles", "--profile", "lean"])
-            .unwrap()
-            .unwrap();
+    fn parses_cache_dir_folder_and_profile() {
+        let args = parse(&[
+            "--cache-dir",
+            "tiles",
+            "--folder",
+            "photos",
+            "--profile",
+            "lean",
+        ])
+        .unwrap()
+        .unwrap();
         assert_eq!(args.cache_dir, Some(PathBuf::from("tiles")));
+        assert_eq!(args.folder, Some(PathBuf::from("photos")));
         assert_eq!(args.profile, Profile::Lean);
     }
 
@@ -116,6 +135,7 @@ mod tests {
     fn defaults_to_the_default_profile_and_no_cache_dir() {
         let args = parse(&[]).unwrap().unwrap();
         assert_eq!(args.cache_dir, None);
+        assert_eq!(args.folder, None);
         assert_eq!(args.profile, Profile::Default);
     }
 
@@ -141,6 +161,11 @@ mod tests {
             parse(&["--cache-dir"])
                 .unwrap_err()
                 .contains("--cache-dir requires a directory")
+        );
+        assert!(
+            parse(&["--folder"])
+                .unwrap_err()
+                .contains("--folder requires a directory")
         );
     }
 }

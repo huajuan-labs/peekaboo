@@ -4,26 +4,37 @@
 //! (through [`ShellState`]), paints the framebuffer through a GPUI `RenderImage`, and
 //! forwards key presses and toolbar clicks to core viewport operations.
 
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, Application, Bounds, ClickEvent, Context, FocusHandle, FontWeight,
-    KeyDownEvent, ObjectFit, Render, RenderImage, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, img, prelude::*, px, rgb, size,
+    KeyDownEvent, ObjectFit, Render, RenderImage, ScrollHandle, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
-use peekaboo_core::{PixelRect, Profile};
+use peekaboo_core::{DecodeLimits, PixelRect, Profile, ThumbnailStrip, thumbnail_rgba};
 
 use crate::state::{Command, SHORTCUTS, ShellState};
 use crate::theme;
 
-/// Launches the GPUI shell, optionally opening a prepared tile directory.
-pub fn run(profile: Profile, cache_dir: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+/// Thumbnails rendered beyond the visible strip window on each side.
+const STRIP_OVERSCAN: usize = 2;
+
+/// Launches the GPUI shell, optionally opening a prepared tile directory and a folder strip.
+pub fn run(
+    profile: Profile,
+    cache_dir: Option<PathBuf>,
+    folder: Option<PathBuf>,
+) -> Result<(), Box<dyn Error>> {
     let mut state = ShellState::new(profile);
     if let Some(dir) = &cache_dir {
         state.open_prepared(dir)?;
+    }
+    if let Some(dir) = &folder {
+        state.set_folder(dir);
     }
     Application::new().run(move |cx: &mut App| {
         cx.on_window_closed(|cx| {
@@ -67,6 +78,19 @@ struct ShellView {
     image: Option<Arc<RenderImage>>,
     /// BGRA staging frame handed to GPUI; only the dirty rows are rewritten per upload.
     staging: Vec<u8>,
+    strip_scroll: ScrollHandle,
+    /// GPU textures for cached strip thumbnails, keyed by core cache entry key.
+    thumb_images: HashMap<u64, Arc<RenderImage>>,
+    /// Strip indices with a background decode in flight.
+    pending_thumbs: HashSet<usize>,
+    /// Strip indices whose decode failed or did not fit the cache (no retry loop).
+    failed_thumbs: HashSet<usize>,
+    /// Folder for which a scan is already in flight (prevents duplicate scans).
+    strip_requested: Option<PathBuf>,
+    /// Bumped for every new folder scan so stale async results are ignored.
+    strip_epoch: u64,
+    /// Scroll the selected thumbnail into view on the next frame.
+    reveal_selection: bool,
     focus_handle: FocusHandle,
 }
 
@@ -76,6 +100,13 @@ impl ShellView {
             state,
             image: None,
             staging: Vec::new(),
+            strip_scroll: ScrollHandle::new(),
+            thumb_images: HashMap::new(),
+            pending_thumbs: HashSet::new(),
+            failed_thumbs: HashSet::new(),
+            strip_requested: None,
+            strip_epoch: 0,
+            reveal_selection: false,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -86,7 +117,12 @@ impl ShellView {
             return;
         }
         if self.state.apply(command) {
-            if let Some(dirty) = self.state.render_frame() {
+            if matches!(command, Command::PrevThumbnail | Command::NextThumbnail) {
+                self.reveal_selection = true;
+            }
+            if self.state.needs_render()
+                && let Some(dirty) = self.state.render_frame()
+            {
                 self.upload(dirty, window);
             }
             cx.notify();
@@ -129,6 +165,184 @@ impl ShellView {
         // GPUI keeps one GPU texture per RenderImage id; drop the previous frame's entry.
         if let Some(old) = self.image.replace(new_image) {
             let _ = window.drop_image(old);
+        }
+    }
+
+    fn strip_viewport_width(win_w: f32) -> f32 {
+        (win_w - theme::THUMBNAIL_LABEL_WIDTH - theme::THUMBNAIL_PADDING * 2.0 - theme::SPACE_3)
+            .max(1.0)
+    }
+
+    fn strip_extent() -> f32 {
+        theme::THUMBNAIL_SIZE + theme::THUMBNAIL_GAP
+    }
+
+    /// Loads the folder index in the background, keeps the selected thumbnail visible,
+    /// prunes GPU textures for evicted cache entries and starts decodes for the visible
+    /// window only. Runs once per rendered frame.
+    fn update_thumbnails(&mut self, window: &mut Window, cx: &mut Context<Self>, win_w: f32) {
+        if let Some(dir) = self.state.folder().map(Path::to_path_buf)
+            && self.state.strip().is_none()
+            && !self.state.strip_error()
+            && self.strip_requested.as_deref() != Some(dir.as_path())
+        {
+            self.strip_requested = Some(dir.clone());
+            self.strip_epoch = self.strip_epoch.wrapping_add(1);
+            let epoch = self.strip_epoch;
+            self.pending_thumbs.clear();
+            self.failed_thumbs.clear();
+            let px = self.state.thumbnail_px();
+            let quota = self.state.thumbnail_quota_bytes();
+            let task = cx.spawn(async move |this, cx| {
+                let opened = cx
+                    .background_executor()
+                    .spawn(async move {
+                        ThumbnailStrip::open(&dir, px, quota).map_err(|err| err.to_string())
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    if view.strip_epoch != epoch {
+                        return;
+                    }
+                    view.strip_requested = None;
+                    match opened {
+                        Ok(strip) => {
+                            view.state.install_strip(strip);
+                            view.reveal_selection = true;
+                        }
+                        Err(_) => view.state.mark_strip_error(),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            task.detach();
+        }
+
+        let viewport_w = Self::strip_viewport_width(win_w);
+        let extent = Self::strip_extent();
+
+        if self.reveal_selection {
+            if let Some(strip) = self.state.strip()
+                && let Some(index) = strip.selected()
+            {
+                let offset = -self.strip_scroll.offset().x.to_f64() as f32;
+                let item_left = index as f32 * extent;
+                let item_right = item_left + theme::THUMBNAIL_SIZE;
+                let max_scroll = (strip.len() as f32 * extent - viewport_w).max(0.0);
+                let target = if item_left < offset {
+                    item_left
+                } else if item_right > offset + viewport_w {
+                    (item_right + theme::THUMBNAIL_GAP - viewport_w).max(0.0)
+                } else {
+                    offset
+                };
+                self.strip_scroll
+                    .set_offset(point(px(-target.clamp(0.0, max_scroll)), px(0.0)));
+            }
+            self.reveal_selection = false;
+        }
+
+        // GPUI textures follow core cache entries; evicted or cleared entries drop theirs.
+        let live: HashSet<u64> = self
+            .state
+            .strip()
+            .map(|strip| strip.live_keys().into_iter().collect())
+            .unwrap_or_default();
+        let stale: Vec<u64> = self
+            .thumb_images
+            .keys()
+            .copied()
+            .filter(|key| !live.contains(key))
+            .collect();
+        for key in stale {
+            if let Some(old) = self.thumb_images.remove(&key) {
+                let _ = window.drop_image(old);
+            }
+        }
+
+        let (range, thumb_px) = {
+            let Some(strip) = self.state.strip() else {
+                return;
+            };
+            let offset = -self.strip_scroll.offset().x.to_f64() as f32;
+            (
+                strip.visible_range(offset, viewport_w, extent, STRIP_OVERSCAN),
+                strip.thumb_px(),
+            )
+        };
+
+        for index in range {
+            if let Some(key) = self.state.strip().and_then(|strip| strip.entry_key(index)) {
+                if !self.thumb_images.contains_key(&key) {
+                    let cached = self.state.strip_mut().and_then(|strip| {
+                        strip.cached(index).map(|(key, image)| {
+                            (key, image.width, image.height, image.rgba.clone())
+                        })
+                    });
+                    if let Some((key, width, height, mut pixels)) = cached {
+                        for pixel in pixels.as_chunks_mut::<4>().0 {
+                            pixel.swap(0, 2);
+                        }
+                        if let Some(buffer) =
+                            ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels)
+                        {
+                            self.thumb_images
+                                .insert(key, Arc::new(RenderImage::new(vec![Frame::new(buffer)])));
+                        }
+                    }
+                }
+                continue;
+            }
+            if self.pending_thumbs.contains(&index) || self.failed_thumbs.contains(&index) {
+                continue;
+            }
+            let Some(path) = self.state.strip().and_then(|strip| strip.path(index)) else {
+                continue;
+            };
+            self.pending_thumbs.insert(index);
+            let epoch = self.strip_epoch;
+            let task = cx.spawn(async move |this, cx| {
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        thumbnail_rgba(&path, thumb_px, DecodeLimits::default())
+                            .map_err(|err| err.to_string())
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    if view.strip_epoch != epoch {
+                        return;
+                    }
+                    view.pending_thumbs.remove(&index);
+                    match decoded {
+                        Ok(image) => {
+                            let stored = view.state.strip_mut().and_then(|strip| {
+                                (strip.thumb_px() == thumb_px)
+                                    .then(|| strip.store_thumbnail(index, image))
+                                    .flatten()
+                            });
+                            if stored.is_none() {
+                                // A size change is retried on the next frame; a decode that
+                                // cannot fit the quota is not.
+                                if view
+                                    .state
+                                    .strip()
+                                    .is_some_and(|strip| strip.thumb_px() == thumb_px)
+                                {
+                                    view.failed_thumbs.insert(index);
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            view.failed_thumbs.insert(index);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            task.detach();
         }
     }
 
@@ -313,7 +527,7 @@ impl ShellView {
                 .left(px(theme::CANVAS_OVERLAY_INSET))
                 .text_size(px(theme::TYPE_CAPTION))
                 .text_color(rgb(theme::TEXT_TERTIARY))
-                .child("空格 适应窗口 · 1 实际大小 · R 旋转 · Esc 关闭"),
+                .child("空格 适应窗口 · 1 实际大小 · R 旋转 · ← → 缩略图 · Esc 关闭"),
         )
     }
 
@@ -339,7 +553,7 @@ impl ShellView {
         };
 
         let budget = &self.state.budget;
-        let budget_body = div()
+        let mut budget_body = div()
             .flex()
             .flex_col()
             .gap(px(theme::SPACE_2))
@@ -369,10 +583,33 @@ impl ShellView {
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(theme::TEXT_SECONDARY))
                     .child(format!(
-                        "瓦片缓存 {} MB · 解码缓冲 {} MB · 界面外壳 {} MB",
-                        budget.tile_cache_mb, budget.decode_buffers_mb, budget.ui_shell_mb
+                        "瓦片缓存 {} MB · 缩略图缓存 {} MB",
+                        budget.tile_cache_mb, budget.thumbnail_cache_mb
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(format!(
+                        "解码缓冲 {} MB · 界面外壳 {} MB",
+                        budget.decode_buffers_mb, budget.ui_shell_mb
                     )),
             );
+        if let Some(stats) = self.state.thumbnail_cache_stats() {
+            budget_body = budget_body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .font_family(theme::FONT_MONO)
+                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .child(format!(
+                        "缩略图已缓存 {} 张 · {:.1} / {} MB",
+                        stats.entries,
+                        stats.used_bytes as f64 / (1024.0 * 1024.0),
+                        stats.quota_bytes / (1024 * 1024)
+                    )),
+            );
+        }
 
         let shortcut_rows = SHORTCUTS.iter().map(|shortcut| {
             div()
@@ -432,24 +669,31 @@ impl ShellView {
             )
     }
 
-    fn thumbnail_strip(&self) -> impl IntoElement {
-        let count = if self.state.info.is_some() {
-            "1 / 1"
-        } else {
-            "0 / 0"
+    fn thumbnail_strip(&self, cx: &mut Context<Self>, win_w: f32) -> impl IntoElement {
+        let strip = self.state.strip();
+        let (count, empty_hint) = match strip {
+            Some(strip) if !strip.is_empty() => (
+                match strip.selected() {
+                    Some(index) => format!("{} / {}", index + 1, strip.len()),
+                    None => format!("0 / {}", strip.len()),
+                },
+                None,
+            ),
+            Some(_) => ("0 / 0".to_string(), None),
+            None if self.state.strip_error() => ("0 / 0".to_string(), Some("无法读取文件夹")),
+            None if self.state.folder().is_some() => ("0 / 0".to_string(), Some("读取文件夹…")),
+            None => (
+                "0 / 0".to_string(),
+                Some("使用 --folder DIR 打开图片文件夹"),
+            ),
         };
-        div()
+
+        let label = div()
             .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .h(px(theme::THUMBNAIL_STRIP_HEIGHT))
+            .flex_col()
+            .gap(px(theme::SPACE_1))
+            .w(px(theme::THUMBNAIL_LABEL_WIDTH))
             .flex_shrink_0()
-            .bg(rgb(theme::BG_PANEL))
-            .border_t_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
-            .px(px(theme::SPACE_4))
             .child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
@@ -462,7 +706,106 @@ impl ShellView {
                     .font_family(theme::FONT_MONO)
                     .text_color(rgb(theme::TEXT_TERTIARY))
                     .child(count),
-            )
+            );
+
+        let viewport_w = Self::strip_viewport_width(win_w);
+        let extent = Self::strip_extent();
+        let body: AnyElement = match strip {
+            Some(strip) if !strip.is_empty() => {
+                let offset = -self.strip_scroll.offset().x.to_f64() as f32;
+                let range = strip.visible_range(offset, viewport_w, extent, STRIP_OVERSCAN);
+                let total_w = strip.len() as f32 * extent;
+                let selected = strip.selected();
+                let mut items: Vec<AnyElement> = Vec::new();
+                for index in range {
+                    let image = strip
+                        .entry_key(index)
+                        .and_then(|key| self.thumb_images.get(&key).cloned());
+                    let is_selected = selected == Some(index);
+                    let thumb: AnyElement = match image {
+                        Some(image) => div()
+                            .size_full()
+                            .rounded(px(theme::RADIUS_SM))
+                            .overflow_hidden()
+                            .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                            .into_any_element(),
+                        None => div()
+                            .size_full()
+                            .rounded(px(theme::RADIUS_SM))
+                            .bg(rgb(theme::BG_CONTROL))
+                            .into_any_element(),
+                    };
+                    items.push(
+                        div()
+                            .id(("thumb", index))
+                            .absolute()
+                            .left(px(index as f32 * extent))
+                            .top(px(
+                                (theme::THUMBNAIL_STRIP_HEIGHT - theme::THUMBNAIL_SIZE) / 2.0
+                            ))
+                            .size(px(theme::THUMBNAIL_SIZE))
+                            .rounded(px(theme::RADIUS_SM))
+                            .border_2()
+                            .border_color(rgb(if is_selected {
+                                theme::ACCENT
+                            } else {
+                                theme::BG_PANEL
+                            }))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                                if this.state.select_thumbnail(index) {
+                                    cx.notify();
+                                }
+                            }))
+                            .child(thumb)
+                            .into_any_element(),
+                    );
+                }
+                div()
+                    .id("thumbnail-strip-scroll")
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(0.0))
+                    .overflow_x_scroll()
+                    .track_scroll(&self.strip_scroll)
+                    .child(
+                        div()
+                            .relative()
+                            .h_full()
+                            .w(px(total_w.max(viewport_w)))
+                            .flex_shrink_0()
+                            .children(items),
+                    )
+                    .into_any_element()
+            }
+            _ => div()
+                .flex()
+                .flex_1()
+                .h_full()
+                .items_center()
+                .min_w(px(0.0))
+                .text_size(px(theme::TYPE_CAPTION))
+                .text_color(rgb(theme::TEXT_TERTIARY))
+                .child(empty_hint.unwrap_or("没有图片"))
+                .into_any_element(),
+        };
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_3))
+            .w_full()
+            .h(px(theme::THUMBNAIL_STRIP_HEIGHT))
+            .flex_shrink_0()
+            .bg(rgb(theme::BG_PANEL))
+            .border_t_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .px(px(theme::THUMBNAIL_PADDING))
+            .child(label)
+            .child(body)
     }
 }
 
@@ -482,6 +825,7 @@ impl Render for ShellView {
         {
             self.upload(dirty, window);
         }
+        self.update_thumbnails(window, cx, win_w);
 
         div()
             .flex()
@@ -503,7 +847,7 @@ impl Render for ShellView {
                     .child(self.canvas())
                     .child(self.sidebar()),
             )
-            .child(self.thumbnail_strip())
+            .child(self.thumbnail_strip(cx, win_w))
     }
 }
 

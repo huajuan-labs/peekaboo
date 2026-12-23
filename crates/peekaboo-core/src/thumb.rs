@@ -204,6 +204,21 @@ impl ZByteReaderTrait for StreamReader {
     }
 }
 
+/// Decoded RGBA thumbnail returned by [`thumbnail_rgba`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThumbnailImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl ThumbnailImage {
+    /// Byte size of the pixel buffer, used for thumbnail-cache accounting.
+    pub fn bytes(&self) -> usize {
+        self.rgba.len()
+    }
+}
+
 /// Default thumbnail destination: `<stem>_thumb.png` next to the input file.
 pub fn default_thumb_path(input: &Path) -> PathBuf {
     let mut out = input.to_path_buf();
@@ -232,16 +247,7 @@ pub fn write_thumbnail_with_limits(
     out: Option<&Path>,
     limits: DecodeLimits,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    let format = image::ImageReader::open(input)?
-        .with_guessed_format()?
-        .format();
-    let thumb = match format {
-        Some(ImageFormat::Jpeg) => match scaled_jpeg_thumbnail(input, size, limits)? {
-            Some(thumb) => thumb,
-            None => decode_limited(input, limits)?.thumbnail(size, size),
-        },
-        _ => decode_limited(input, limits)?.thumbnail(size, size),
-    };
+    let thumb = scaled_thumbnail(input, size, limits)?;
     let out = out.map_or_else(|| default_thumb_path(input), Path::to_path_buf);
     // Never overwrite the source image, even if --out points at it (directly or via a symlink).
     if same_file(input, &out)? {
@@ -249,6 +255,44 @@ pub fn write_thumbnail_with_limits(
     }
     thumb.save(&out)?;
     Ok(out)
+}
+
+/// Decodes a thumbnail as RGBA pixels without touching the filesystem for output.
+///
+/// JPEG inputs go through the reduced-IDCT scaled decoder; other formats decode within
+/// `limits` and downscale. Used by the viewer's thumbnail strip and any embedder that wants
+/// decoded thumbnails instead of a PNG file.
+pub fn thumbnail_rgba(
+    input: &Path,
+    size: u32,
+    limits: DecodeLimits,
+) -> Result<ThumbnailImage, Box<dyn Error>> {
+    let image = scaled_thumbnail(input, size, limits)?.to_rgba8();
+    let (width, height) = image.dimensions();
+    Ok(ThumbnailImage {
+        width,
+        height,
+        rgba: image.into_raw(),
+    })
+}
+
+/// Shared decode path: scaled JPEG decode when a reduced scale covers `size`, otherwise a
+/// full decode under `limits` followed by downscaling.
+fn scaled_thumbnail(
+    input: &Path,
+    size: u32,
+    limits: DecodeLimits,
+) -> Result<DynamicImage, Box<dyn Error>> {
+    let format = image::ImageReader::open(input)?
+        .with_guessed_format()?
+        .format();
+    match format {
+        Some(ImageFormat::Jpeg) => match scaled_jpeg_thumbnail(input, size, limits)? {
+            Some(thumb) => Ok(thumb),
+            None => Ok(decode_limited(input, limits)?.thumbnail(size, size)),
+        },
+        _ => Ok(decode_limited(input, limits)?.thumbnail(size, size)),
+    }
 }
 
 /// True when `out` resolves to the same existing file as `input`.
@@ -497,6 +541,38 @@ mod tests {
         let out = dir.join("ok_thumb.png");
         assert!(write_thumbnail_with_limits(&jpeg, 128, Some(&out), enough).is_ok());
         assert!(out.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn thumbnail_rgba_uses_the_scaled_jpeg_path_and_returns_opaque_pixels() {
+        let dir = temp_dir("rgba");
+        let jpeg = dir.join("photo.jpg");
+        quadrant_jpeg(&jpeg, 1024, 768);
+
+        let thumb = thumbnail_rgba(&jpeg, 128, DecodeLimits::default()).unwrap();
+        assert_eq!((thumb.width, thumb.height), (128, 96));
+        assert_eq!(thumb.rgba.len(), 128 * 96 * 4);
+        assert_eq!(thumb.bytes(), 128 * 96 * 4);
+        assert!(thumb.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
+        let at = |x: usize, y: usize| {
+            let i = (y * 128 + x) * 4;
+            [thumb.rgba[i], thumb.rgba[i + 1], thumb.rgba[i + 2]]
+        };
+        let left = at(32, 48);
+        let right = at(96, 48);
+        assert!(left[0] > 170 && left[2] < 90, "left pixel {left:?}");
+        assert!(right[2] > 170 && right[0] < 90, "right pixel {right:?}");
+
+        // PNG goes through the full-decode path and still returns RGBA.
+        let png = dir.join("sample.png");
+        image::RgbImage::from_pixel(64, 48, image::Rgb([9, 8, 7]))
+            .save(&png)
+            .unwrap();
+        let png_thumb = thumbnail_rgba(&png, 32, DecodeLimits::default()).unwrap();
+        assert_eq!((png_thumb.width, png_thumb.height), (32, 24));
+        assert_eq!(&png_thumb.rgba[..4], &[9, 8, 7, 255]);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

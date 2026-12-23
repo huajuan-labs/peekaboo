@@ -8,6 +8,7 @@ pub mod prepared;
 pub mod quota;
 pub mod render;
 pub mod stream;
+pub mod strip;
 pub mod thumb;
 pub mod viewport;
 
@@ -22,7 +23,8 @@ pub use prepared::PreparedImage;
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};
 pub use render::{BACKGROUND_RGB, Framebuffer, TileRef, blit_overview, blit_tile};
 pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};
-pub use thumb::{default_thumb_path, write_thumbnail};
+pub use strip::{ThumbnailCache, ThumbnailCacheStats, ThumbnailStrip, is_supported_image_name};
+pub use thumb::{ThumbnailImage, default_thumb_path, thumbnail_rgba, write_thumbnail};
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport};
 
 use serde::Serialize;
