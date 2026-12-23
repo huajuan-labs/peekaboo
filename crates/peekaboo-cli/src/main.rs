@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod batch;
 mod watch;
 
 /// Additive schema version carried by every JSON success and error object.
@@ -81,7 +82,7 @@ fn classify(err: &(dyn Error + 'static)) -> (&'static str, String) {
     (code, err.to_string())
 }
 
-fn emit<T: Serialize>(value: &T, pretty: bool) {
+pub(crate) fn emit<T: Serialize>(value: &T, pretty: bool) {
     let mut v = serde_json::to_value(value).expect("serialize json");
     if let Some(obj) = v.as_object_mut() {
         obj.insert("schema_version".to_string(), json!(SCHEMA_VERSION));
@@ -147,6 +148,14 @@ enum Command {
         #[arg(long)]
         timeout: Option<u64>,
     },
+    /// Run a JSON batch plan (convert / rename / resize); dry-run unless --allow-writes.
+    Batch {
+        /// Path to a JSON plan file
+        plan: PathBuf,
+        /// Explicit opt-in: execute the plan instead of reporting planned changes
+        #[arg(long)]
+        allow_writes: bool,
+    },
     /// Write a downscaled PNG thumbnail (JPEG uses reduced-scale decoding).
     /// Requires --allow-writes; never overwrites the input file.
     Thumb {
@@ -202,6 +211,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             let (x, y) = parse_at(&at).map_err(|e| CliError::boxed("invalid_argument", e))?;
             let sample = peekaboo_core::pick_color(&path, x, y)?;
             emit(&sample, !compact);
+        }
+        Command::Batch { plan, allow_writes } => {
+            if batch::run_batch(&plan, allow_writes)? {
+                return Err("batch completed with errors".into());
+            }
         }
         Command::Watch {
             dir,

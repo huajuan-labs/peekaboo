@@ -2,7 +2,7 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0/M2. Eight subcommands exist today, all emitting JSON on stdout with a `schema_version` field; `peekaboo view` is still planned.
+Status: M0/M2/M3. Nine subcommands exist today, all emitting JSON on stdout with a `schema_version` field; `peekaboo view` is still planned.
 
 ## Conventions
 
@@ -123,6 +123,31 @@ after each event. No background threads, child processes or daemons: on SIGINT/S
 - `--once` — skip the baseline, emit current images as `image` events and exit.
 - `--max-events N` — exit after emitting `N` `image` events.
 - `--timeout MS` — exit after `MS` milliseconds.
+
+### `peekaboo batch <PLAN.json> [--allow-writes]`
+
+Runs a JSON-driven batch of image operations. **Dry-run by default**: every operation is validated
+and reported (`"status": "planned"` or `"error"`) without touching the filesystem. Pass
+`--allow-writes` to execute the plan (`"status": "ok"` / `"error"`). Exit code 1 if any operation
+reports an error, else 0. No background work; all writes go through `peekaboo-core` and refuse to
+overwrite the input file or an existing rename destination.
+
+Plan format — `{"operations": [...]}`, where each item is one of:
+
+| `op` | Fields | Effect |
+| --- | --- | --- |
+| `convert` | `path`, `out` (`.png` / `.jpg`) | convert via `core::convert_image` |
+| `rename` | `from`, `to` (must not exist) | rename via `core::rename_image` |
+| `resize` | `path`, `out`, `size` (longest edge) | downscale via `core::write_thumbnail` |
+
+```json
+{"operations": [
+  {"op": "convert", "path": "a.png", "out": "a.jpg"},
+  {"op": "resize", "path": "a.png", "out": "small.png", "size": 128}
+]}
+```
+
+Result: `{"dry_run": true|false, "results": [{"op": ..., "status": "planned"|"ok"|"error", "detail": ...}], "schema_version": 1}`.
 
 ### `peekaboo budget [--profile lean|default|roomy]`
 

@@ -18,6 +18,8 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
   (or MCP `compare_images` / `pick_color`).
 - **Watch a folder** — `peekaboo watch <DIR>` emits a `ready` event then one JSON `image` event per
   new file (header-only, foreground, no daemon); use `--max-events` / `--timeout` to bound it.
+- **Batch edits** — `peekaboo batch <PLAN.json>` runs `convert` / `rename` / `resize`; dry-run by
+  default (reports `planned`), executes only with `--allow-writes`.
 - **Thumbnail** — downscaled PNG; JPEG uses reduced-IDCT decoding: `peekaboo thumb --allow-writes`
   / MCP `thumbnail` with `--allow-writes`.
 - **Budget** — enforced memory caps: `peekaboo budget [--profile lean|default|roomy]` / MCP `budget`.

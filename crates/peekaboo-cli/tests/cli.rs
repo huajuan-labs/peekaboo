@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
@@ -351,6 +351,78 @@ fn cli_watch_emits_json_events_and_exits_cleanly() {
     let ready: Value = serde_json::from_str(lines[0]).unwrap();
     assert_eq!(ready["event"], "ready");
     assert_eq!(ready["existing"], 2);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cli_batch_dry_run_and_opt_in_execution() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-batch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    let src = dir.join("a.png");
+    image::RgbImage::from_fn(64, 48, |x, y| image::Rgb([x as u8, y as u8, 128]))
+        .save(&src)
+        .unwrap();
+    let converted = dir.join("a.jpg");
+    let renamed = dir.join("b.png");
+    let resized = dir.join("small.png");
+    let bad_out = dir.join("a.gif");
+
+    let plan = json!({ "operations": [
+        { "op": "convert", "path": src, "out": converted },
+        { "op": "rename", "from": src, "to": renamed },
+        { "op": "resize", "path": renamed, "out": resized, "size": 16 },
+        { "op": "convert", "path": renamed, "out": bad_out },
+        { "op": "nope" }
+    ] });
+    let plan_path = dir.join("plan.json");
+    std::fs::write(&plan_path, plan.to_string()).unwrap();
+
+    // Dry-run (no --allow-writes): reports planned/error, writes nothing.
+    let dry = Command::new(bin)
+        .args(["batch", plan_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(1), "{:?}", dry.stderr); // plan has 2 invalid ops
+    let dry_text = String::from_utf8_lossy(&dry.stdout).into_owned();
+    let dry_json: Value = serde_json::from_str(&dry_text).unwrap();
+    assert_eq!(dry_json["schema_version"], 1);
+    assert_eq!(dry_json["dry_run"], true);
+    let results = dry_json["results"].as_array().unwrap();
+    assert_eq!(results.len(), 5);
+    assert_eq!(results[0]["status"], "planned");
+    assert_eq!(results[3]["status"], "error");
+    assert_eq!(results[4]["status"], "error");
+    assert!(!converted.exists() && !renamed.exists() && !resized.exists());
+
+    // A valid plan with --allow-writes executes all three operations.
+    let valid = json!({ "operations": [
+        { "op": "convert", "path": src, "out": converted },
+        { "op": "rename", "from": src, "to": renamed },
+        { "op": "resize", "path": renamed, "out": resized, "size": 16 }
+    ] });
+    std::fs::write(&plan_path, valid.to_string()).unwrap();
+    let applied = Command::new(bin)
+        .args(["batch", plan_path.to_str().unwrap(), "--allow-writes"])
+        .output()
+        .unwrap();
+    assert!(applied.status.success(), "{:?}", applied.stderr);
+    let applied_text = String::from_utf8_lossy(&applied.stdout).into_owned();
+    let applied_json: Value = serde_json::from_str(&applied_text).unwrap();
+    assert_eq!(applied_json["dry_run"], false);
+    assert!(
+        applied_json["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "ok")
+    );
+    assert!(converted.exists() && renamed.exists() && resized.exists());
+    assert_eq!(image::open(&resized).unwrap().width(), 16);
+    assert!(!src.exists());
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
