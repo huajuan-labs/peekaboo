@@ -24,9 +24,48 @@ All three upload their artifacts with `actions/upload-artifact@v4`. On `v*` tags
 
 ## Signing and notarization (optional, later)
 
-- **macOS.** Apple Developer Program ($99/year) → Developer ID signing → `notarytool` submission → stapled ticket. Without it, users open the app once via right-click → Open.
-- **Windows.** A code signing certificate removes the SmartScreen prompt. Without it, users click "More info → Run anyway".
-- **Decision.** Ship unsigned or ad-hoc signed first. Revisit when non-technical users are the audience.
+### Current default: ad-hoc / unsigned first
+
+`v0.1.0` ships ad-hoc signed on macOS (`codesign --force --deep --sign -` plus `codesign --verify --deep --strict` in `.github/workflows/release.yml`) and unsigned on Windows. This is intentional: no Apple Developer Program membership or code signing certificate is required to build a release. macOS users open the app once via right-click → Open; Windows users see a SmartScreen warning (see below).
+
+### macOS: Developer ID + notarization (DIST-03)
+
+Once an Apple Developer Program membership ($99/year) and a **Developer ID Application** certificate exist, notarization removes the Gatekeeper warning. The full, repeatable path is scripted in `packaging/macos/notarize.sh` and runs on the CI-built `dist/Peekaboo.app`:
+
+1. Import the Developer ID Application certificate into the macOS keychain, then store notary credentials once:
+   ```bash
+   xcrun notarytool store-credentials "PEEKABOO_NOTARY" \
+     --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+   ```
+   (`$APPLE_APP_PASSWORD` is an app-specific password, not the account password.)
+2. Sign with the hardened runtime and a secure timestamp:
+   ```bash
+   codesign --force --deep --options runtime --timestamp \
+     --sign "Developer ID Application: Your Name (TEAMID)" dist/Peekaboo.app
+   codesign --verify --deep --strict --verbose=2 dist/Peekaboo.app
+   ```
+3. Zip the app and submit it to the notary service, waiting for the result:
+   ```bash
+   ditto -c -k --keepParent dist/Peekaboo.app dist/Peekaboo-macos-universal.zip
+   xcrun notarytool submit dist/Peekaboo-macos-universal.zip \
+     --keychain-profile "PEEKABOO_NOTARY" --wait
+   ```
+   On rejection, inspect the log with `xcrun notarytool log <submission-id> --keychain-profile "PEEKABOO_NOTARY"`.
+4. Staple the ticket to the `.app`, repackage the zip (zips themselves cannot be stapled), and validate:
+   ```bash
+   xcrun stapler staple dist/Peekaboo.app
+   ditto -c -k --keepParent dist/Peekaboo.app dist/Peekaboo-macos-universal.zip
+   xcrun stapler validate dist/Peekaboo.app
+   spctl -a -vvv -t install dist/Peekaboo.app
+   ```
+5. Refresh `dist/SHA256SUMS-macos-universal.txt` and `packaging/releases.json` / the Homebrew cask checksum before publishing, since the notarized zip has a new SHA-256.
+
+Or run all of steps 2–5 in one shot:
+```bash
+DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
+  bash packaging/macos/notarize.sh
+```
+The `.github/workflows/release.yml` ad-hoc path stays the default; notarization is a manual/opt-in step and no signing secrets are required to cut a release.
 
 ## Package managers
 
