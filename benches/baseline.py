@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Record a reproducible version baseline for Peekaboo.
+
+Usage:
+    python3 benches/baseline.py --label v0.1.0 [--runs 5] [--out docs/benchmarks/v0.1.0.json]
+
+Builds nothing: expects `cargo build --release --workspace` (or at least
+`-p peekaboo-cli -p peekaboo-mcp -p peekaboo-app`) to have run first.
+
+Measures:
+- release binary sizes (peekaboo, peekaboo-mcp, peekaboo-gui)
+- CLI scenarios with /usr/bin/time: `info` (1024x1024 PNG), `budget`,
+  `thumb --size 128` on a 50 MP JPEG
+- MCP stdio round-trip: initialize + tools/list (peak RSS + wall time)
+- macOS GUI (when target/release/peekaboo-gui exists): time to first visible
+  frame (spikes/m05-cpui/tools/measure_window_visible.swift) and steady
+  phys_footprint, idle and with the prepared 50 MP tile set.
+"""
+import argparse
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+TARGET = REPO / "target"
+RELEASE = TARGET / "release"
+FIXTURES = TARGET / "fixtures"
+
+
+def median(values):
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return round(ordered[mid], 3)
+    return round((ordered[mid - 1] + ordered[mid]) / 2, 3)
+
+
+def measure(binary: Path, args, runs: int, stdin_bytes=None):
+    time_bin = "/usr/bin/time"
+    if not os.path.exists(time_bin):
+        sys.exit("/usr/bin/time not found")
+    walls, rss_mbs = [], []
+    for i in range(runs):
+        t0 = time.perf_counter()
+        if platform.system() == "Darwin":
+            proc = subprocess.run(
+                [time_bin, "-l", str(binary), *args],
+                input=stdin_bytes,
+                capture_output=True,
+            )
+            match = re.search(rb"(\d+)\s+maximum resident set size", proc.stderr)
+        else:
+            proc = subprocess.run(
+                [time_bin, "-v", str(binary), *args],
+                input=stdin_bytes,
+                capture_output=True,
+            )
+            match = re.search(rb"Maximum resident set size \(kbytes\):\s*(\d+)", proc.stderr)
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        if proc.returncode != 0 or not match:
+            sys.exit(
+                f"{binary.name} run {i + 1} failed (rc={proc.returncode}): "
+                + proc.stderr.decode(errors="replace")[-800:]
+            )
+        rss = int(match.group(1))
+        if platform.system() != "Darwin":
+            rss *= 1024
+        walls.append(round(wall_ms, 3))
+        rss_mbs.append(round(rss / (1024 * 1024), 2))
+    return {
+        "runs_count": runs,
+        "wall_ms_median": median(walls),
+        "wall_ms_min": min(walls),
+        "peak_rss_mb_median": median(rss_mbs),
+        "peak_rss_mb_min": min(rss_mbs),
+        "wall_ms_runs": walls,
+        "peak_rss_mb_runs": rss_mbs,
+    }
+
+
+def ensure_png_fixture() -> Path:
+    path = FIXTURES / "baseline-1024.png"
+    if not path.exists():
+        FIXTURES.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [
+                sys.executable,
+                str(REPO / "benches" / "gen_fixture.py"),
+                "--width",
+                "1024",
+                "--height",
+                "1024",
+                "--out",
+                str(path),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+    return path
+
+
+def find_50mp_jpeg() -> Path:
+    candidates = [
+        FIXTURES / "synthetic50mp.jpg",
+        REPO / "spikes" / "m05-cpui" / "target" / "bench-assets" / "synthetic50mp.jpg",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    sys.exit(
+        "50 MP JPEG fixture not found; generate it with:\n"
+        "  cargo run --release --manifest-path spikes/m05b-gpui/Cargo.toml --bin gpui_viewer -- "
+        "--gen-jpeg target/fixtures/synthetic50mp.jpg --width 8688 --height 5792"
+    )
+
+
+def find_prepared_dir():
+    candidate = REPO / "spikes" / "m05-cpui" / "target" / "bench-assets"
+    return candidate if (candidate / "manifest.json").exists() else None
+
+
+def compile_window_tool() -> Path:
+    source = REPO / "spikes" / "m05-cpui" / "tools" / "measure_window_visible.swift"
+    binary = FIXTURES / "measure_window_visible"
+    if not binary.exists() or binary.stat().st_mtime < source.stat().st_mtime:
+        subprocess.run(["swiftc", "-O", str(source), "-o", str(binary)], check=True)
+    return binary
+
+
+def measure_window_visible(tool: Path, gui: Path, args, runs: int):
+    values, areas = [], []
+    for _ in range(runs):
+        proc = subprocess.run(
+            [str(tool), str(gui), *args], capture_output=True, text=True
+        )
+        try:
+            parsed = json.loads(proc.stdout.strip().splitlines()[-1])
+        except Exception:
+            sys.exit(f"window measurement failed: {proc.stdout!r} {proc.stderr!r}")
+        if parsed.get("ms") is None:
+            sys.exit(f"window never became visible: {proc.stdout!r}")
+        values.append(round(parsed["ms"], 1))
+        areas.append(parsed["area"])
+    return {
+        "runs_count": runs,
+        "visible_ms_median": median(values),
+        "visible_ms_min": min(values),
+        "visible_ms_runs": values,
+        "window_area_pt2": areas[0],
+    }
+
+
+def footprint_mb(gui: Path, args, settle_s: float = 3.0) -> float:
+    proc = subprocess.Popen(
+        [str(gui), *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        time.sleep(settle_s)
+        out = subprocess.run(
+            ["footprint", "-p", str(proc.pid)], capture_output=True, text=True
+        )
+        match = re.search(
+            r"phys_footprint:\s+([0-9.]+)\s+(KB|MB|GB)", out.stdout
+        )
+        if not match:
+            sys.exit(
+                f"could not parse footprint output for pid {proc.pid}:\n"
+                + out.stdout[-800:]
+                + out.stderr[-400:]
+            )
+        value = float(match.group(1))
+        unit = match.group(2)
+        if unit == "KB":
+            value /= 1024.0
+        elif unit == "GB":
+            value *= 1024.0
+        return round(value, 2)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--label", required=True, help="version label, e.g. v0.1.0")
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--out", default=None)
+    parser.add_argument(
+        "--skip-gui",
+        action="store_true",
+        help="skip macOS GUI window/footprint measurements",
+    )
+    args = parser.parse_args()
+
+    cli = RELEASE / "peekaboo"
+    mcp = RELEASE / "peekaboo-mcp"
+    gui = RELEASE / "peekaboo-gui"
+    for binary in (cli, mcp):
+        if not binary.exists():
+            sys.exit(f"missing {binary}; run `cargo build --release --workspace` first")
+
+    commit = subprocess.run(
+        ["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    png = ensure_png_fixture()
+    jpeg = find_50mp_jpeg()
+    tmp = Path(tempfile.mkdtemp(prefix="peekaboo-baseline-"))
+    thumb_out = tmp / "thumb.png"
+
+    scenarios = {
+        "cli_info_1024_png": measure(cli, ["info", str(png)], args.runs),
+        "cli_budget": measure(cli, ["budget"], args.runs),
+        "cli_thumb_50mp_jpeg": measure(
+            cli,
+            [
+                "thumb",
+                str(jpeg),
+                "--size",
+                "128",
+                "--out",
+                str(thumb_out),
+                "--allow-writes",
+            ],
+            args.runs,
+        ),
+        "mcp_initialize_tools_list": measure(
+            mcp,
+            [],
+            args.runs,
+            stdin_bytes=(
+                b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":'
+                b'{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":'
+                b'{"name":"baseline","version":"1"}}}\n'
+                b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
+                b'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'
+            ),
+        ),
+    }
+
+    binaries = {}
+    for name, binary in (("peekaboo", cli), ("peekaboo-mcp", mcp), ("peekaboo-gui", gui)):
+        if binary.exists():
+            size = binary.stat().st_size
+            binaries[name] = {"bytes": size, "mib": round(size / (1024 * 1024), 2)}
+
+    gui_metrics = {}
+    if not args.skip_gui and platform.system() == "Darwin" and gui.exists():
+        tool = compile_window_tool()
+        gui_metrics["window_visible_idle"] = measure_window_visible(
+            tool, gui, [], args.runs
+        )
+        gui_metrics["footprint_idle_mb"] = footprint_mb(gui, [])
+        prepared = find_prepared_dir()
+        if prepared is not None:
+            cache_args = ["--cache-dir", str(prepared)]
+            gui_metrics["window_visible_50mp"] = measure_window_visible(
+                tool, gui, cache_args, args.runs
+            )
+            gui_metrics["footprint_50mp_mb"] = footprint_mb(gui, cache_args)
+
+    report = {
+        "label": args.label,
+        "date_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "commit": commit,
+        "platform": f"{platform.system()} {platform.release()} ({platform.machine()})",
+        "cargo_profile": "release",
+        "runs_count": args.runs,
+        "binaries": binaries,
+        "scenarios": scenarios,
+        "gui": gui_metrics,
+    }
+    text = json.dumps(report, indent=2)
+    out = Path(args.out) if args.out else REPO / "docs" / "benchmarks" / f"{args.label}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text + "\n", encoding="utf-8")
+    print(text)
+    print(f"\nwrote {out}", file=sys.stderr)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -18,17 +18,19 @@ if [[ $# -lt 1 ]]; then
   exit 2
 fi
 
-python3 - "$RUNS" "$OUT" "$@" <<'PY'
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+python3 - "$RUNS" "$OUT" "$REPO_ROOT" "$@" <<'PY'
 import json, os, platform, subprocess, sys, time
 
 runs = int(sys.argv[1])
 out_path = sys.argv[2]
-binary = os.path.abspath(sys.argv[3])
-args = sys.argv[4:]
+repo_root = sys.argv[3]
+binary = os.path.abspath(sys.argv[4])
+args = sys.argv[5:]
 if runs < 1:
     sys.exit("runs must be >= 1")
 
-repo_root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 try:
     commit = subprocess.check_output(
         ["git", "-C", repo_root, "rev-parse", "--short", "HEAD"], text=True

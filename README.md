@@ -7,6 +7,8 @@
 > Status: **early scaffold**. The numbers below are design targets, not yet achieved. We publish reproducible benchmarks as soon as each milestone lands.
 >
 > 2026-12-23 (M0.5b GPUI gate re-run): frame time p95 **4.14 ms** (PASS ≤ 16 ms), image working set **12 MB** over the same-build baseline (PASS ≤ 60 MB), 50 MP 1:1 total **251 MB peak / 240 MB steady**, window visible **183 ms** (**FAIL** ≤ 150 ms; bare GPUI window 140.7 ms). [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) is amended to a baseline-relative criterion (image working set ≤ 60 MB; total ≤ 299 MB peak / ≤ 275 MB steady on this Mac). Our software renderer cleared the frame-time gate at 3.83 ms p95 (CPUI) and 4.14 ms p95 (GPUI). See [the M0.5 report](docs/spikes/m0.5-report.md) and [the M0.5b report](docs/spikes/m0.5b-report.md).
+>
+> 2026-12-23 (**v0.1.0 baseline**, commit `dcdbadb`, release): GUI window visible **140.2 ms** (now PASS ≤ 150 ms; 50 MP **165.6 ms**), idle `phys_footprint` **141.0 MB**, 50 MP **144.0 MB** (**+3.0 MB over idle**), binaries 2.87 / 2.84 / 3.47 MiB; CLI `info` **2.91 MB / 4.56 ms**, `thumb` 50 MP **31.95 MB / 283.3 ms**, MCP round-trip **2.59 MB / 5.02 ms**. Frozen data: [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json); regression gates, stretch targets and the per-version optimization log live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Why
 
@@ -50,7 +52,7 @@ cargo run --bin peekaboo --release -- budget
 
 Supported formats today: PNG and JPEG. Full field reference and planned commands: [docs/CLI.md](docs/CLI.md).
 
-Measured on macOS (release build, commit `1cd9872`): binary **848 KB**, `info` peak RSS **2.4 MB**. CLI only — no GUI number exists yet. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+Measured on macOS (release build, v0.1.0 baseline, commit `dcdbadb`): binaries `peekaboo` **2.87 MiB**, `peekaboo-mcp` **2.84 MiB**, `peekaboo-gui` **3.47 MiB**; `info` **2.91 MB / 4.56 ms**, `thumb` on a 50 MP JPEG **31.95 MB / 283.3 ms**, GUI window visible **140.2 ms** (50 MP footprint **144.0 MB**, +3.0 MB over idle). Frozen baseline: [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for gates, stretch targets and the optimization log.
 
 ## Design principles
 
@@ -74,7 +76,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md) | CLI/MCP contract, read-only default, planned MCP tools |
 | [`skills/peekaboo/SKILL.md`](skills/peekaboo/SKILL.md) | host-neutral agent skill for the JSON CLI and MCP stdio server |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | toolchain, commands, layout, dependency rules, fixtures |
-| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | how to measure on each OS, measured numbers vs targets |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | how to measure, version baselines, regression gates, stretch targets, optimization log |
 | [docs/SPIKE-M0.5.md](docs/SPIKE-M0.5.md) | the CPUI spike plan and its pass criteria |
 | [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | UI design tokens for the GPUI shell: color, type, spacing, sizes, a11y notes |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | artifacts, signing, package managers, release checklist |

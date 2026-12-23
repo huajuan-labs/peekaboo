@@ -7,7 +7,17 @@ The measured numbers, targets and publication rules live in [../docs/BENCHMARKS.
 - `gen_fixture.py` — deterministic RGB PNG generator (Python standard library only).
 - `mem.ps1` — Windows peak working set (via `GetProcessMemoryInfo`) and wall time, emits JSON.
 - `mem.sh` — macOS (`/usr/bin/time -l`) and Linux (`/usr/bin/time -v`) peak RSS and wall time, emits JSON (requires `python3`).
+- `baseline.py` — freezes a version baseline (binary sizes, CLI/MCP scenarios, macOS GUI window-visible and `footprint`) into `docs/benchmarks/<label>.json`; see [../docs/BENCHMARKS.md](../docs/BENCHMARKS.md#version-baseline).
 - `frame.rs` — planned frame-time instrumentation for the GUI (M1+); the M0.5 spike instruments frames directly inside the spike crate.
+
+## Version baseline workflow
+
+```bash
+cargo build --release --workspace
+python3 benches/baseline.py --label v0.1.0 --runs 5
+```
+
+Commit the generated `docs/benchmarks/v0.1.0.json`, add the subsection under "Version baselines" in [../docs/BENCHMARKS.md](../docs/BENCHMARKS.md), and append any performance change of the version to the optimization log there.
 
 ## Example (PowerShell / Bash)
 

@@ -14,6 +14,7 @@ These are the rules that keep the product promise. The full list with context li
 6. **Any GUI capability must have a CLI/JSON equivalent.**
 7. **AI features are opt-in sidecars**, never linked into the main binary.
 8. **Agent-facing write operations are opt-in.** Default to read-only.
+9. **Performance is part of every change.** A performance change adds a before → after row to the optimization log in [docs/BENCHMARKS.md](docs/BENCHMARKS.md); every version freezes `docs/benchmarks/vX.Y.Z.json` via `benches/baseline.py`, stays under the regression gates, and never lowers the stretch targets to match a measurement.
 
 AI-generated code is welcome. Memory regressions are not — benchmarks will catch them.
 
@@ -35,7 +36,8 @@ The cargo commands are exactly what CI runs on ubuntu, windows and macos.
 ## Before opening a PR
 
 - Open an issue first for anything larger than a bug fix, so we can agree on the approach.
-- If you changed anything on a hot path, add or update a measurement in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Numbers in the docs must be reproducible.
+- If you changed anything on a hot path, add a before → after row to the optimization log in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and keep it under the regression gates. Numbers in the docs must be reproducible.
+- Before tagging a version, run `python3 benches/baseline.py --label vX.Y.Z --runs 5`, commit `docs/benchmarks/vX.Y.Z.json`, and add the version's baseline subsection.
 - If you added a dependency, state its licence and its size/memory impact.
 - If you touched the CLI or MCP surface, update [docs/CLI.md](docs/CLI.md) or [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md).
 - Add a line to [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.

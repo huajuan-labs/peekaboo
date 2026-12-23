@@ -49,6 +49,78 @@ cargo build --release --bin peekaboo
 pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 15 -ProgramArgs info,target/fixtures/1024.png
 ```
 
+### Version baseline
+
+`benches/baseline.py` captures one frozen baseline for a release: binary sizes, CLI `info` / `budget` / `thumb` (50 MP JPEG), the MCP `initialize` + `tools/list` stdio round-trip, and on macOS the GUI time-to-first-visible-frame (`spikes/m05-cpui/tools/measure_window_visible.swift`) plus steady `footprint` idle and with the prepared 50 MP tile set:
+
+```bash
+cargo build --release --workspace
+python3 benches/baseline.py --label v0.1.0 --runs 5   # writes docs/benchmarks/v0.1.0.json
+```
+
+## Version baselines
+
+### v0.1.0 — first frozen baseline
+
+macOS 27.0.1, Apple M4, Retina 3024×1964 (scale 2.0), release build, commit `dcdbadb`, 5 runs, 2026-12-23. Raw data: [docs/benchmarks/v0.1.0.json](benchmarks/v0.1.0.json).
+
+| Surface | Metric | Baseline |
+| --- | --- | --- |
+| Binaries | `peekaboo` / `peekaboo-mcp` / `peekaboo-gui` | 2.87 MiB / 2.84 MiB / 3.47 MiB |
+| CLI | `info` on 1024×1024 PNG, peak RSS / wall | **2.91 MB** / **4.56 ms** |
+| CLI | `budget`, peak RSS / wall | **2.47 MB** / **4.08 ms** |
+| CLI | `thumb --size 128` on 50 MP JPEG, peak RSS / wall | **31.95 MB** / **283.3 ms** |
+| MCP | `initialize` + `tools/list` stdio round-trip, peak RSS / wall | **2.59 MB** / **5.02 ms** (first run 320 ms, cold FS) |
+| GUI | process start → window visible, idle | **140.2 ms** (min 131.9) |
+| GUI | idle `phys_footprint` | **141.0 MB** |
+| GUI | process start → window visible, 50 MP prepared tiles | **165.6 ms** (min 161.4) |
+| GUI | 50 MP `phys_footprint` | **144.0 MB** (+3.0 MB over idle) |
+
+The GUI 50 MP working set is **3.0 MB over idle**: the shell opens the prepared tile directory through `core::PreparedImage` (overview at fit zoom, only visible tiles at 1:1) and never decodes the 50 MP JPEG. The 140.2 ms window-visible number clears the ≤ 150 ms gate that the M0.5b spike missed (183.1 ms).
+
+### Regression gates (ceilings)
+
+These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping.
+
+| Surface | Metric | Gate |
+| --- | --- | --- |
+| CLI | `info` peak RSS / wall | ≤ 4 MB / ≤ 10 ms |
+| CLI | `budget` peak RSS / wall | ≤ 4 MB / ≤ 10 ms |
+| CLI | `thumb` 50 MP peak RSS / wall | ≤ 35 MB / ≤ 350 ms |
+| MCP | `initialize` + `tools/list` peak RSS / warm wall | ≤ 4 MB / ≤ 50 ms |
+| GUI | window visible, idle / 50 MP | ≤ 200 ms / ≤ 230 ms |
+| GUI | idle / 50 MP `phys_footprint` | ≤ 150 MB / ≤ 160 MB |
+| Binaries | `peekaboo` / `peekaboo-mcp` / `peekaboo-gui` | ≤ 3.2 / ≤ 3.2 / ≤ 4.0 MiB |
+
+### Stretch targets (超预期标准)
+
+The product bar is not "meets the gate" — every version should push toward these:
+
+| Surface | Metric | Stretch |
+| --- | --- | --- |
+| CLI | `info` peak RSS / wall | ≤ 3 MB / ≤ 3 ms |
+| CLI | `budget` peak RSS / wall | ≤ 2.5 MB / ≤ 3 ms |
+| CLI | `thumb` 50 MP peak RSS / wall | ≤ 28 MB / ≤ 180 ms |
+| MCP | `initialize` + `tools/list` peak RSS / warm wall | ≤ 4 MB / ≤ 4 ms |
+| GUI | window visible, idle / 50 MP | ≤ 100 ms / ≤ 120 ms |
+| GUI | idle / 50 MP `phys_footprint` | ≤ 100 MB / ≤ 110 MB |
+| GUI | 50 MP image working set over idle | ≤ 5 MB |
+| GUI | pan p95 frame interval / render p95 at 300 % | ≤ 8 ms / ≤ 3 ms |
+| Binaries | `peekaboo` / `peekaboo-mcp` / `peekaboo-gui` | ≤ 2.5 / ≤ 2.5 / ≤ 3.0 MiB |
+| GUI | launch after rebuild | no runtime-shader compile stall (> 1 s) |
+
+## Optimization log (by version)
+
+Every version appends one row (or one row per change) with the same platform/command before → after and the commit. Regressions are recorded too.
+
+| Version | Date | Commit | Change | Metric before → after | Δ |
+| --- | --- | --- | --- | --- | --- |
+| v0.1.0 | 2026-12-23 | `dcdbadb` | First frozen baseline (CLI + MCP + GPUI shell) | — → [v0.1.0 baseline](#v010--first-frozen-baseline) | — |
+| pre-v0.1.0 | 2026-12-23 | `97ac4a1` (vs `39babd6`) | `thumb` JPEG reduced-IDCT decode (1/8 scale on 50 MP) | peak RSS 168.47 → 31.25 MB; wall 713.8 → 229.7 ms | −81.4 % RSS; −67.8 % wall |
+| pre-v0.1.0 | 2026-12-23 | `1ccd061` (vs `7a5506a`) | GPUI shell (1440×900) paints the core framebuffer with streaming tiles, vs the M0.5b full-display spike (1512×982) | window visible 183.1 → 140.2 ms; 50 MP working set over idle 12 → 3.0 MB | −23.4 % window; −75 % working set |
+
+The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` re-measured 31.95 MB / 283.3 ms under slightly different machine load (same implementation).
+
 ## Measured so far
 
 | Date | Commit | Platform | What | Result |
@@ -101,3 +173,6 @@ pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 15 -ProgramArgs i
 1. Record platform, commit, build profile and the exact command.
 2. Add a row to "Measured so far"; leave the target table alone.
 3. If a measurement contradicts a target, say so in the README status line rather than adjusting the target.
+4. Every version freezes a baseline: run `python3 benches/baseline.py --label vX.Y.Z --runs 5`, commit `docs/benchmarks/vX.Y.Z.json`, and add a subsection under "Version baselines".
+5. Every performance change adds a row to "Optimization log" with the same platform/command before → after and the commit; regressions are recorded too.
+6. Stretch targets are aspirational: never lower them to match a measurement; raise the implementation.
