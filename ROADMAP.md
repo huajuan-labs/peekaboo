@@ -22,6 +22,7 @@
 - [x] Real 50 MP camera JPEG follow-up (M05-05): 8640×5760 CC BY-SA photo, 300 % / 1:1 pan matches synthetic within noise; footprint deltas explained by tile-grid alignment ([report](docs/spikes/m0.5-report.md#real-50-mp-camera-jpeg-follow-up-m05-05))
 - [x] Mmap read-only tile files (M05-06): `RawTileDecoder` maps tile files read-only; real 50 MP footprint 1:1 pan −33.55 MiB / 300 % −12.89 MiB / static −11.94 MiB ([report](docs/spikes/m0.5-report.md#mmap-read-only-tile-files-m05-06), [BENCHMARKS](docs/BENCHMARKS.md#optimization-log-by-version))
 - [x] Dirty-rect / partial repaint (M05-07): `StreamRenderer::render_dirty` skips unchanged frames and repaints only the union of old/new image rects with clipped blits; app and CPUI spike skip uploads when nothing changed; pan p95 unchanged (300 % 3.77→3.55 ms, 1:1 4.38→3.89 ms) ([report](docs/spikes/m0.5-report.md#dirty-rect--partial-repaint-m05-07))
+- [x] Lazy startup and configurable tile quota (M05-08): first frame loads only visible tiles (2 vs 12 at 300 %), ring prefetched from the first viewport change; 1:1 loaded footprint 110.9 MiB vs panning working set 111.4 MiB (+0.5 MiB); quota via profile 32/48/96 MiB or `PreparedImage::open` ([report](docs/spikes/m0.5-report.md#lazy-startup-and-configurable-tile-quota-m05-08))
 
 ## M0.5b — GPUI fallback spike (gate for M1 shell)
 
