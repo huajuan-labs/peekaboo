@@ -12,22 +12,24 @@ The dev loop is how Peekaboo turns the roadmap into done work. It has two parts:
 ## One iteration
 
 ```bash
+export DEV_LOOP_SESSION="mac-$$"             # 0. one id per agent session (or pass --session)
 python3 dev-loop/dev_loop.py next            # 1. pick the next ready requirement
-python3 dev-loop/dev_loop.py start <ID>      # 2. claim it
+python3 dev-loop/dev_loop.py start <ID>      # 2. claim it (records session + claimed_at)
 #                                          # 3. implement on a branch
-python3 dev-loop/dev_loop.py verify <ID>     # 4. run its verification commands
+python3 dev-loop/dev_loop.py verify <ID>     # 4. pre-check: run its verify commands (optional)
 cargo fmt --all && cargo clippy --all-targets -- -D warnings && cargo test && cargo build --release
 #                                          # 5. update docs/BENCHMARKS.md if a number changed
 python3 dev-loop/dev_loop.py done <ID> --commit <sha> --note "what changed"
-git commit && git push                       # 6. commit backlog + code together
+#                                          # 6. re-runs verify as the gate, records verified_at/head
+git commit && git push                       # 7. commit backlog + code together
 ```
 
 Rules that keep the loop honest:
 
-1. **A requirement is done only when its `verify` commands pass** and its `acceptance` list is objectively true. "Looks fine" is not a status.
+1. **A requirement is done only when its `verify` commands pass** and its `acceptance` list is objectively true. `done` re-runs `verify` and refuses to mark the item done if anything fails; the only override is `--skip-verify --note "why"` (recorded, no `verified_*` fields written). "Looks fine" is not a status.
 2. **Numbers go to `docs/BENCHMARKS.md` with platform, commit and command.** If a measurement contradicts a target, the target stays and the miss is reported (README status line), never silently adjusted.
 3. **Dependencies are real.** `next` only offers requirements whose `depends_on` entries are all `done`; `start` / `done` refuse to skip them without `--force`, and a forced skip should be explained in `--note`.
-4. **One requirement in progress at a time.** `next` returns the in-progress item before anything else.
+4. **One requirement in progress at a time, and claims are exclusive.** `start` records the claiming session (`--session`, else `$DEV_LOOP_SESSION`, else `user@host`); another session cannot `start` or `done` it without `--force` (take over) or `--session <holder>`. `reopen` clears the claim and verification record.
 5. **Backlog and code ship in the same commit**, so `git log` explains both.
 
 ## Commands
@@ -39,10 +41,10 @@ Rules that keep the loop honest:
 | `list [--milestone M] [--area A] [--status open]` | Requirement list. `--json` for agents. |
 | `show <ID>` | One requirement in full, including acceptance and verify commands. |
 | `next [--milestone M] [--area A] [--json]` | Highest-priority ready requirement (P0 before P1 before P2, then milestone order, then id). |
-| `start <ID>` | Mark in progress. Refuses if dependencies are unfinished (`--force` overrides). |
-| `verify <ID> [--dry-run]` | Run the requirement's `verify` commands from the repository root and report pass / fail. |
-| `done <ID> [--commit SHA] [--note TEXT]` | Mark done and record the date, commit and note. |
-| `reopen <ID>` | Move back to open. |
+| `start <ID> [--session S] [--force]` | Claim and mark in progress. Refuses if dependencies are unfinished or another session holds the claim (`--force` overrides both). |
+| `verify <ID> [--dry-run] [--timeout N]` | Run the requirement's `verify` commands from the repository root, report pass / fail, record `verified_at` / `verified_head` on pass (cleared on fail). |
+| `done <ID> [--commit SHA] [--note TEXT] [--session S]` | Gate: re-runs `verify` (refuses on failure), checks the claim, then marks done and records date, verified_at/head, commit and note. `--skip-verify --note "..."` overrides the verify gate explicitly. |
+| `reopen <ID> [--note TEXT]` | Move back to open, clearing claim, verification record, done date and commit. |
 
 Exit codes: `0` success, `1` failure (invalid backlog, failed verification, blocked transition), `2` usage error.
 
@@ -60,7 +62,8 @@ depends_on = ["M05-04"]        # ids that must be done first
 source = "docs/spikes/m0.5-report.md §M0.5b; ROADMAP.md §M0.5b"
 acceptance = ["...", "..."]    # objectively checkable statements
 verify = ["...", "..."]        # shell commands run from the repository root
-# done_at / commit / notes are written by `done`
+# written by the CLI: session / claimed_at (start), verified_at / verified_head (verify or done),
+# done_at / commit / notes (done) — do not edit by hand
 ```
 
 Adding a requirement: append a `[[requirement]]` block, run `lint`, and reference it from `ROADMAP.md` if it belongs to a milestone. Never delete a requirement — close it as `done` or, if it is dropped, keep it with a `notes` line saying why.

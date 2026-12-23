@@ -8,7 +8,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 - M0.5 CPUI spike: `spikes/m05-cpui/` (pinned `cpui = 0.4.3`), tile preparation, 32 MiB LRU cache, `Frame::pixels` canvas, 300 % pan benchmark and cross-platform CI workflow.
 - macOS window-visible measurement tool `spikes/m05-cpui/tools/measure_window_visible.swift` (CGWindowList, 2 ms poll).
-- **dev loop:** `dev-loop/backlog.toml` with all requirements (ids, acceptance, verify commands, dependencies), `dev-loop/dev_loop.py` (`lint` / `status` / `list` / `show` / `next` / `start` / `verify` / `done` / `reopen`) and `dev-loop/README.md` iteration protocol; CI workflow `.github/workflows/dev-loop.yml`.
+- **dev loop:** `dev-loop/backlog.toml` with all requirements (ids, acceptance, verify commands, dependencies), `dev-loop/dev_loop.py` (`lint` / `status` / `list` / `show` / `next` / `start` / `verify` / `done` / `reopen`) and `dev-loop/README.md` iteration protocol; CI workflow `.github/workflows/dev-loop.yml`. `done` now gates on `verify` (re-runs it, records `verified_at` / `verified_head`, override only via `--skip-verify --note`), and `start` records an exclusive session claim (`--session` / `$DEV_LOOP_SESSION`) so concurrent agents cannot claim or close the same item without `--force`.
 - Repository scaffold: README, MIT license, CI on ubuntu / windows / macos, issue templates.
 - `peekaboo info` — header-only inspection with JSON output.
 - `peekaboo thumb` — downscaled thumbnail (temporary full-decode implementation).

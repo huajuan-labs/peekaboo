@@ -74,12 +74,15 @@ On Linux or Windows, convert any local image to PNG with your tool of choice.
 Work is tracked in [`dev-loop/backlog.toml`](../dev-loop/backlog.toml):
 
 ```bash
+export DEV_LOOP_SESSION="mac-$$"            # per-session id, or pass --session
 python3 dev-loop/dev_loop.py next
-python3 dev-loop/dev_loop.py start <ID>
+python3 dev-loop/dev_loop.py start <ID>     # claims the item for this session
 # ... implement ...
-python3 dev-loop/dev_loop.py verify <ID>
+python3 dev-loop/dev_loop.py verify <ID>    # pre-check (records verified_at/head on pass)
 python3 dev-loop/dev_loop.py done <ID> --commit <sha> --note "..."
 ```
+
+`done` re-runs `verify` and refuses to close an item whose checks fail; another session's claim blocks `start`/`done` unless `--force` is passed. `--skip-verify --note "..."` is the explicit override (recorded without `verified_*` fields).
 
 The protocol and field reference are in [`dev-loop/README.md`](../dev-loop/README.md). Python 3.11+ only (standard library `tomllib`).
 
