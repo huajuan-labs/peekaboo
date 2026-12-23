@@ -154,6 +154,8 @@ pub struct ShellState {
     pub scale_factor: f32,
     image: Option<PreparedImage>,
     folder: Option<PathBuf>,
+    /// Image path passed by the OS file association; selected once the strip is installed.
+    selected_path: Option<PathBuf>,
     strip: Option<ThumbnailStrip>,
     strip_error: bool,
 }
@@ -171,6 +173,7 @@ impl ShellState {
             scale_factor: 1.0,
             image: None,
             folder: None,
+            selected_path: None,
             strip: None,
             strip_error: false,
         }
@@ -230,6 +233,11 @@ impl ShellState {
         self.folder.as_deref()
     }
 
+    /// Remembers the image path launched from the OS so the thumbnail strip selects it.
+    pub fn set_selected_path(&mut self, path: PathBuf) {
+        self.selected_path = Some(path);
+    }
+
     pub fn strip(&self) -> Option<&ThumbnailStrip> {
         self.strip.as_ref()
     }
@@ -258,8 +266,12 @@ impl ShellState {
 
     /// Installs an opened strip and selects the currently opened image when it is listed.
     pub fn install_strip(&mut self, mut strip: ThumbnailStrip) {
-        if let Some(info) = &self.info {
-            strip.select_path(Path::new(&info.path));
+        let target = self
+            .selected_path
+            .as_deref()
+            .or_else(|| self.info.as_ref().map(|info| Path::new(&info.path)));
+        if let Some(path) = target {
+            strip.select_path(path);
         }
         self.strip = Some(strip);
         self.strip_error = false;
@@ -745,6 +757,22 @@ mod tests {
         assert!(state.select_thumbnail(0));
         assert!(!state.needs_render());
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn os_associated_image_is_selected_when_the_strip_loads() {
+        let dir = temp_dir("assoc");
+        for name in ["a.png", "b.jpg", "c.png"] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3]))
+                .save(dir.join(name))
+                .unwrap();
+        }
+        let mut state = ShellState::new(Profile::Lean);
+        state.set_folder(&dir);
+        state.set_selected_path(dir.join("b.jpg"));
+        state.load_folder().unwrap();
+        assert_eq!(state.strip().unwrap().selected(), Some(1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

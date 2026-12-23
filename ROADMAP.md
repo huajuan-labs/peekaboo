@@ -42,7 +42,7 @@
 - [x] Dirty-rect repaint in the renderer
 - [x] Thumbnail strip with scaled decoding for JPEG
 - [x] Keyboard and trackpad gestures
-- [ ] File association on macOS, Windows and Linux
+- [x] File association on macOS, Windows and Linux
 
 ## M2 — Agent-native
 

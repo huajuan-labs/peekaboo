@@ -143,7 +143,7 @@ jobs:
           Copy-Item target/release/peekaboo.exe dist/Peekaboo/
           Copy-Item target/release/peekaboo-mcp.exe dist/Peekaboo/
           if (Test-Path target/release/peekaboo-gui.exe) { Copy-Item target/release/peekaboo-gui.exe dist/Peekaboo/ }
-          Copy-Item README.md, LICENSE dist/Peekaboo/
+          Copy-Item README.md, LICENSE, packaging/windows/associate.ps1 dist/Peekaboo/
           Compress-Archive -Path dist/Peekaboo -DestinationPath dist/Peekaboo-windows-x86_64.zip -Force
           $hash = (Get-FileHash dist/Peekaboo-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  Peekaboo-windows-x86_64.zip" | Set-Content dist/SHA256SUMS-windows-x86_64.txt

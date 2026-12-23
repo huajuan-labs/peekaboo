@@ -6,6 +6,7 @@ SHA-256 recorded in packaging/releases.json (which mirrors the release's
 SHA256SUMS-*.txt files). Runs offline with the Python standard library only.
 """
 import json
+import plistlib
 import re
 import sys
 from pathlib import Path
@@ -88,6 +89,35 @@ def validate_aur(releases):
     check_asset(releases, version, "linux-x86_64", file_name, sha256, "aur")
 
 
+def validate_associations():
+    """Ensure the OS file associations launch peekaboo-gui with the opened path."""
+    plist = plistlib.loads((PACKAGING / "macos/Info.plist").read_bytes())
+    if plist.get("CFBundleExecutable") != "peekaboo-gui":
+        fail("Info.plist: CFBundleExecutable must be peekaboo-gui")
+    doc_types = plist.get("CFBundleDocumentTypes", [])
+    image_types = [
+        entry for entry in doc_types
+        if entry.get("CFBundleTypeRole") == "Viewer"
+        and "public.image" in entry.get("LSItemContentTypes", [])
+    ]
+    if not image_types:
+        fail("Info.plist: missing Viewer CFBundleDocumentTypes with public.image")
+    print("ok  macOS Info.plist: public.image -> peekaboo-gui (Viewer)")
+
+    desktop = (PACKAGING / "linux/peekaboo.desktop").read_text(encoding="utf-8")
+    if not re.search(r"^Exec=peekaboo-gui %f$", desktop, re.M):
+        fail("peekaboo.desktop: Exec must be 'peekaboo-gui %f'")
+    mimes = re.search(r"^MimeType=(.+)$", desktop, re.M)
+    if not mimes or "image/jpeg;" not in mimes.group(1) or "image/png;" not in mimes.group(1):
+        fail("peekaboo.desktop: MimeType must declare image/jpeg and image/png")
+    print("ok  Linux peekaboo.desktop: image/* -> peekaboo-gui %f")
+
+    win = (PACKAGING / "windows/associate.ps1").read_text(encoding="utf-8")
+    if '"%1"' not in win or ".jpg" not in win or ".png" not in win or "peekaboo.exe" not in win:
+        fail("windows/associate.ps1: must pass %1 to peekaboo.exe for image extensions")
+    print("ok  Windows associate.ps1: image/* -> peekaboo.exe \"%1\"")
+
+
 def main():
     releases = json.loads((PACKAGING / "releases.json").read_text(encoding="utf-8"))
     for version, assets in releases.items():
@@ -98,6 +128,7 @@ def main():
     validate_scoop(releases)
     validate_winget(releases)
     validate_aur(releases)
+    validate_associations()
     print("all manifests match the published release checksums")
 
 

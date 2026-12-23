@@ -29,6 +29,7 @@ pub fn run(
     profile: Profile,
     cache_dir: Option<PathBuf>,
     folder: Option<PathBuf>,
+    open_path: Option<PathBuf>,
 ) -> Result<(), Box<dyn Error>> {
     let mut state = ShellState::new(profile);
     if let Some(dir) = &cache_dir {
@@ -36,6 +37,9 @@ pub fn run(
     }
     if let Some(dir) = &folder {
         state.set_folder(dir);
+    }
+    if let Some(path) = open_path {
+        state.set_selected_path(path);
     }
     Application::new().run(move |cx: &mut App| {
         cx.on_window_closed(|cx| {

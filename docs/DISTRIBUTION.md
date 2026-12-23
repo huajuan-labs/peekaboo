@@ -7,7 +7,7 @@ Status: `v0.1.0` is the first tagged release (2026-12-23). Release artifacts are
 | Platform | Artifact | Notes |
 | --- | --- | --- |
 | macOS | `Peekaboo-macos-universal.zip` (`Peekaboo.app`) | universal arm64 + x86_64; ad-hoc signed; contains `peekaboo-gui` (bundle executable), `peekaboo`, `peekaboo-mcp`; notarization optional |
-| Windows | `Peekaboo-windows-x86_64.zip` | contains `peekaboo.exe`, `peekaboo-mcp.exe`, `peekaboo-gui.exe` (stub on non-macOS); unsigned at first, SmartScreen will warn |
+| Windows | `Peekaboo-windows-x86_64.zip` | contains `peekaboo.exe`, `peekaboo-mcp.exe`, `peekaboo-gui.exe` (stub on non-macOS) and `associate.ps1`; unsigned at first, SmartScreen will warn |
 | Linux | `Peekaboo-linux-x86_64.tar.gz` and `Peekaboo-linux-x86_64.AppImage` | built in a Debian 10 (glibc 2.28) container; CI verifies the highest `GLIBC_*` symbol version is ≤ 2.28; AppImage bundles `AppRun`, `.desktop` and icon |
 
 Each artifact upload includes a `SHA256SUMS-<platform>.txt` file.
@@ -91,6 +91,20 @@ signtool sign /f cert.pfx /p "$env:CERT_PASSWORD" `
   dist/Peekaboo/peekaboo.exe dist/Peekaboo/peekaboo-mcp.exe dist/Peekaboo/peekaboo-gui.exe
 ```
 Signing changes the archive bytes — regenerate `dist/SHA256SUMS-windows-x86_64.txt` and update `packaging/releases.json`, the Scoop manifest `hash` and the winget `InstallerSha256` together (validated by `python3 packaging/validate.py`). `.github/workflows/release.yml` stays unsigned by default; signing is a manual/opt-in step.
+
+## File associations (M1-12)
+
+`peekaboo-gui [PATH]` accepts one positional image file or folder from the OS: a file opens its parent folder's thumbnail strip and selects that file (`ShellState::set_selected_path`), and a folder opens directly as the strip folder. `--cache-dir` remains the explicit path for a prepared tile directory.
+
+| Platform | Declaration | How it reaches `peekaboo-gui` |
+| --- | --- | --- |
+| macOS | `packaging/macos/Info.plist` `CFBundleDocumentTypes` (`Viewer`, `public.image` + jpeg/png/tiff/gif/webp/heic/raw UTIs) | Launch Services opens `Peekaboo.app` and passes the file path to `CFBundleExecutable` (`peekaboo-gui`) |
+| Linux | `packaging/linux/peekaboo.desktop` `Exec=peekaboo-gui %f` + `MimeType=image/*` | Bundled in the AppImage; the desktop environment uses `%f` after the user sets Peekaboo as the default image viewer |
+| Windows | `packaging/windows/associate.ps1`, shipped in the zip | Opt-in per-user registration (`powershell -ExecutionPolicy Bypass -File .\Peekaboo\associate.ps1`) creates `Peekaboo.Image` for jpg/jpeg/png/gif/bmp/webp/tiff with `"%1"` passed to `peekaboo.exe` |
+
+`python3 packaging/validate.py` (run in CI) checks that all three declarations still pass the opened path to `peekaboo-gui` / `peekaboo.exe` and cover `public.image`, `image/jpeg` / `image/png` and the Windows image extensions.
+
+**Current limitation, stated honestly:** the shell has no arbitrary-image-to-tiles decoder pipeline yet (see [ARCHITECTURE.md](ARCHITECTURE.md)); opening an image from the OS launches the shell, loads its sibling thumbnails and selects the file, but the main canvas stays in its empty state until a prepared tile directory is supplied via `--cache-dir`.
 
 ## Package managers
 
