@@ -1,0 +1,138 @@
+{
+  "label": "v0.1.0-post-m3",
+  "date_utc": "2026-12-23T13:36:25Z",
+  "commit": "d551d65",
+  "platform": "Darwin 27.0.0 (arm64)",
+  "cargo_profile": "release",
+  "runs_count": 5,
+  "binaries": {
+    "peekaboo": {
+      "bytes": 3231792,
+      "mib": 3.08
+    },
+    "peekaboo-mcp": {
+      "bytes": 3065088,
+      "mib": 2.92
+    },
+    "peekaboo-gui": {
+      "bytes": 3784000,
+      "mib": 3.61
+    }
+  },
+  "scenarios": {
+    "cli_info_1024_png": {
+      "runs_count": 5,
+      "wall_ms_median": 5.996,
+      "wall_ms_min": 5.688,
+      "peak_rss_mb_median": 3.06,
+      "peak_rss_mb_min": 3.06,
+      "wall_ms_runs": [
+        384.35,
+        6.246,
+        5.996,
+        5.852,
+        5.688
+      ],
+      "peak_rss_mb_runs": [
+        3.06,
+        3.06,
+        3.06,
+        3.06,
+        3.06
+      ]
+    },
+    "cli_budget": {
+      "runs_count": 5,
+      "wall_ms_median": 5.385,
+      "wall_ms_min": 4.779,
+      "peak_rss_mb_median": 2.73,
+      "peak_rss_mb_min": 2.72,
+      "wall_ms_runs": [
+        5.822,
+        5.28,
+        6.01,
+        5.385,
+        4.779
+      ],
+      "peak_rss_mb_runs": [
+        2.72,
+        2.73,
+        2.73,
+        2.73,
+        2.73
+      ]
+    },
+    "cli_thumb_50mp_jpeg": {
+      "runs_count": 5,
+      "wall_ms_median": 292.596,
+      "wall_ms_min": 286.659,
+      "peak_rss_mb_median": 11.73,
+      "peak_rss_mb_min": 11.72,
+      "wall_ms_runs": [
+        297.484,
+        291.242,
+        286.659,
+        313.618,
+        292.596
+      ],
+      "peak_rss_mb_runs": [
+        11.73,
+        11.73,
+        11.72,
+        11.72,
+        11.73
+      ]
+    },
+    "mcp_initialize_tools_list": {
+      "runs_count": 5,
+      "wall_ms_median": 6.197,
+      "wall_ms_min": 5.232,
+      "peak_rss_mb_median": 2.62,
+      "peak_rss_mb_min": 2.61,
+      "wall_ms_runs": [
+        412.129,
+        6.969,
+        6.197,
+        5.232,
+        5.7
+      ],
+      "peak_rss_mb_runs": [
+        2.61,
+        2.64,
+        2.62,
+        2.66,
+        2.62
+      ]
+    }
+  },
+  "gui": {
+    "window_visible_idle": {
+      "runs_count": 5,
+      "visible_ms_median": 164.2,
+      "visible_ms_min": 153.7,
+      "visible_ms_runs": [
+        732.0,
+        164.2,
+        161.2,
+        178.3,
+        153.7
+      ],
+      "window_area_pt2": 1249976
+    },
+    "footprint_idle_mb": 108.0,
+    "window_visible_50mp": {
+      "runs_count": 5,
+      "visible_ms_median": 219.6,
+      "visible_ms_min": 199.2,
+      "visible_ms_runs": [
+        320.1,
+        199.2,
+        219.6,
+        209.7,
+        239.2
+      ],
+      "window_area_pt2": 1245384
+    },
+    "footprint_50mp_mb": 189.0
+  }
+}

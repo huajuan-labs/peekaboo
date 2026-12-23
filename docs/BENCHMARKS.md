@@ -49,6 +49,17 @@ cargo build --release --bin peekaboo
 pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 15 -ProgramArgs info,target/fixtures/1024.png
 ```
 
+GUI idle / cold start / 50 MP peak on Windows use `benches/gui.ps1`, which polls Win32 `IsWindowVisible` for the child's first visible top-level window and `GetProcessMemoryInfo` for working set, and emits JSON. `benches/gen_prepared.py` generates the deterministic 8688×5792 prepared tile directory without a decoder:
+
+```powershell
+python benches/gen_prepared.py --width 8688 --height 5792 --out target/fixtures/prepared50mp
+cargo build --release -p peekaboo-app
+pwsh benches/gui.ps1 -Binary target/release/peekaboo-gui.exe -Runs 5 -Out target/fixtures/gui-idle.json
+pwsh benches/gui.ps1 -Binary target/release/peekaboo-gui.exe -Runs 5 -CacheDir target/fixtures/prepared50mp -Out target/fixtures/gui-50mp.json
+```
+
+The manual `GUI benchmark (Windows)` workflow (`.github/workflows/gui-bench.yml`) runs the same commands on `windows-latest` and uploads the JSON as an artifact.
+
 ### Version baseline
 
 `benches/baseline.py` captures one frozen baseline for a release: binary sizes, CLI `info` / `budget` / `thumb` (50 MP JPEG), the MCP `initialize` + `tools/list` stdio round-trip, and on macOS the GUI time-to-first-visible-frame (`spikes/m05-cpui/tools/measure_window_visible.swift`) plus steady `footprint` idle and with the prepared 50 MP tile set:
@@ -78,9 +89,28 @@ macOS 27.0.1, Apple M4, Retina 3024×1964 (scale 2.0), release build, commit `dc
 
 The GUI 50 MP working set is **3.0 MB over idle**: the shell opens the prepared tile directory through `core::PreparedImage` (overview at fit zoom, only visible tiles at 1:1) and never decodes the 50 MP JPEG. The 140.2 ms window-visible number clears the ≤ 150 ms gate that the M0.5b spike missed (183.1 ms).
 
+### v0.1.0+post-M3 — GUI baseline refresh on current HEAD (M1-14)
+
+macOS 27.0.0, Apple M4, Retina (scale 2.0), release build, commit `d551d65`, 5 runs, 2026-12-23. Raw data: [docs/benchmarks/v0.1.0-post-m3.json](benchmarks/v0.1.0-post-m3.json). Same 50 MP synthetic JPEG fixture and prepared tile directory as the v0.1.0 baseline.
+
+| Surface | Metric | Measured | Target / gate | Verdict |
+| --- | --- | --- | --- | --- |
+| GUI | idle `phys_footprint` | **108.0 MB** | ≤ 40 MB idle window; ≤ 140 MB default profile | **MISS** on 40 MB (GPUI Retina baseline cost, see ADR 0001); PASS on 140 MB |
+| GUI | process start → window visible, idle | **164.2 ms** (min 153.7) | < 200 ms; ≤ 200 ms gate | PASS |
+| GUI | process start → window visible, 50 MP prepared tiles | **219.6 ms** (min 199.2) | < 200 ms; ≤ 230 ms gate | **MISS** on < 200 ms; PASS on gate |
+| GUI | 50 MP `phys_footprint` | **189.0 MB** (steady 181–194 MB; transient 233 MB during background histogram) | ≤ 150 MB peak; ≤ 160 MB gate | **MISS** — reported, not adjusted |
+| GUI | 50 MP working set over idle | **+81.0 MB** | ≤ 5 MB stretch; ≤ 60 MB ADR 0001 relative | **MISS** — regression vs v0.1.0 (+3.0 MB) |
+| Binaries | `peekaboo` / `peekaboo-mcp` / `peekaboo-gui` | 3.08 / 2.92 / 3.61 MiB | ≤ 3.2 / ≤ 3.2 / ≤ 4.0 MiB | PASS |
+| CLI | `info` 1024 PNG, peak RSS / wall | 3.06 MB / 6.00 ms | ≤ 4 MB / ≤ 10 ms | PASS |
+| CLI | `budget`, peak RSS / wall | 2.73 MB / 5.39 ms | ≤ 4 MB / ≤ 10 ms | PASS |
+| CLI | `thumb` 50 MP, peak RSS / wall | 11.73 MB / 292.6 ms | ≤ 35 MB / ≤ 350 ms | PASS |
+| MCP | `initialize` + `tools/list`, peak RSS / warm wall | 2.62 MB / 6.20 ms | ≤ 4 MB / ≤ 50 ms | PASS |
+
+The 50 MP footprint regression is attributed to the M3-03 background histogram pass walking all 204 mmap'd prepared tiles (the idle footprint *improved* from 141.0 to 108.0 MB). The 189.0 MB steady figure still sits inside the ADR 0001 amended ceiling (≤ 199 MB steady / ≤ 249 MB peak), but breaches the ≤ 160 MB regression gate and the ≤ 150 MB product target; both are recorded here as misses without changing them. The first run of each scenario is cold-FS (e.g. 732.0 ms idle window, 384.4 ms `info`) and the medians above are the warm 5-run medians.
+
 ### Regression gates (ceilings)
 
-These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping.
+These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. The current HEAD records a miss on the GUI 50 MP `phys_footprint` ceiling (189.0 MB vs ≤ 160 MB) in [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14); all other gates pass.
 
 | Surface | Metric | Gate |
 | --- | --- | --- |
@@ -126,6 +156,7 @@ Every version appends one row (or one row per change) with the same platform/com
 
 | Version | Date | Commit | Change | Metric before → after | Δ |
 | --- | --- | --- | --- | --- | --- |
+| v0.1.0 (post-tag) | 2026-12-23 | `cdb80f0` | M3-03 background histogram over all 204 mmap'd prepared tiles | macOS GUI idle `phys_footprint` 141.0 → **108.0 MB**; 50 MP `phys_footprint` 144.0 → **189.0 MB** (+3.0 → +81.0 MB over idle); 50 MP window visible 165.6 → **219.6 ms** | **Regression**: +45.0 MB 50 MP footprint (misses ≤ 160 MB gate), +54.0 ms 50 MP cold start; idle footprint −33.0 MB; targets recorded, not adjusted |
 | v0.1.0 | 2026-12-23 | `dcdbadb` | First frozen baseline (CLI + MCP + GPUI shell) | — → [v0.1.0 baseline](#v010--first-frozen-baseline) | — |
 | v0.1.0 (post-tag) | 2026-12-23 | `c82401c` | Virtualised thumbnail strip: scaled JPEG decode (`thumbnail_rgba`), visible-window-only background decodes, byte-capped LRU (`thumbnail_cache_mb` 8/12/24 MiB) and GPU texture pruning | 100k-entry folder, 600-frame scroll sweep (harness): peak RSS 23.59 MB / footprint 21.55 MiB (< 80 MB target), 13,533 scaled decodes, 0 failures, cache peak 12,566,016 B (202 entries, 13,331 evictions) vs 12 MiB quota; GPUI shell with 100k folder: +7.5 MB RSS (73.5 → 81.0 MB), +19 MB footprint (63 → 82 MB) over idle | Meets < 80 MB 100k scroll target for the strip working set; visible window ≤ 23 items; cache never exceeds quota |
 | v0.1.0 (post-tag) | 2026-12-23 | `e243498` | Dirty-rect repaint productionised in core: pending framebuffer damage repaired locally, idle frames decode/draw nothing, shell converts only dirty rows to BGRA and ignores no-op commands | Idle frame: 0 tile decodes / 0 blits / no dirty rect; 20×20 px damage on a 4-tile canvas re-blits 1 tile; shell BGRA conversion full canvas → dirty rows only; empty canvas uploads 0 bytes (placeholder visible) | No idle work; partial repaint pixel-identical to full render across fit/overview, 1:1, zoom, rotation |
@@ -142,6 +173,9 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 
 | Date | Commit | Platform | What | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | d551d65 | macOS 27.0.0, Apple M4, release build | `peekaboo` binary size | **3.08 MiB** (3,231,792 bytes) |
+| 2026-12-23 | d551d65 | macOS 27.0.0, Apple M4, release build | `info` on deterministic 1024×1024 PNG, peak RSS / wall | median **3.06 MB** / **6.00 ms**, 5 runs |
+| 2026-12-23 | d551d65 | macOS 27.0.0, Apple M4, release build | GUI window visible idle / 50 MP prepared; `phys_footprint` idle / 50 MP | **164.2 / 219.6 ms**; **108.0 / 189.0 MB**, 5 runs |
 | 2026-12-23 | 1cd9872 | macOS, release build | binary size | 848 KB |
 | 2026-12-23 | 1cd9872 | macOS, release build | `info` on a 1024×1024 PNG, peak RSS | 2.4 MB |
 | 2026-12-23 | 1cd9872 | macOS, release build | `info` wall time | 0.28 s |
@@ -176,7 +210,7 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 
 **M0.5 GUI spike numbers** are from the CPUI shell evaluation and measure the shell + our spike renderer; full tables, breakdown and verdict are in [docs/spikes/m0.5-report.md](spikes/m0.5-report.md). The gate failed on footprint and time-to-window (both CPUI baseline costs on Retina), so the shell switches to GPUI. **M0.5b GPUI baseline numbers** (minimal window, full-screen breakdown, ported canvas) are in [docs/spikes/m0.5b-report.md](spikes/m0.5b-report.md). CLI numbers are listed above.
 
-## Targets (not measured)
+## Targets (and recorded misses)
 
 | Metric | Target |
 | --- | --- |
@@ -188,6 +222,8 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 | 100k thumbnail scroll | < 80 MB |
 
 **Target misses (recorded, not adjusted):** the GPUI shell baseline on the reference Retina Mac already exceeds the idle-window target (102 MB bare 800×600 vs ≤ 40 MB) and the 50 MP peak target (139 MB steady / 189 MB peak with the framebuffer and no image, vs ≤ 150 MB). [ADR 0001](adr/0001-ui-stack-and-architecture.md) Amendment 2026-12-23 replaces the absolute 60 MB gate with a baseline-relative criterion: image working set ≤ 60 MB over the measured GPUI baseline, total ≤ 199 MB steady / ≤ 249 MB peak.
+
+On current HEAD `d551d65` (M1-14 refresh), idle `phys_footprint` is **108.0 MB** (still a miss on ≤ 40 MB, PASS on ≤ 140 MB), idle cold start **164.2 ms** (PASS < 200 ms), 50 MP cold start **219.6 ms** (**miss** on < 200 ms, PASS on ≤ 230 ms gate), and 50 MP `phys_footprint` **189.0 MB** (**miss** on ≤ 150 MB target and ≤ 160 MB gate; +81.0 MB over idle after the M3-03 background histogram pass). All three misses are reported in [README.md](../README.md) and [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14); none of the targets were adjusted.
 
 **100k thumbnail scroll target:** met for the strip subsystem — the headless harness peaks at 23.59 MB RSS / 21.55 MiB footprint while sweeping 100k entries (cache bounded at 12.0 MiB, 202 entries). The full GPUI shell baseline is tracked separately in the version baselines; with a 100k folder the shell adds +7.5 MB RSS / +19 MB footprint over its idle baseline (measured with the display locked, see note above).
 

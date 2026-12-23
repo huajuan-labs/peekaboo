@@ -5,6 +5,8 @@ The measured numbers, targets and publication rules live in [../docs/BENCHMARKS.
 ## Scripts
 
 - `gen_fixture.py` — deterministic RGB PNG generator (Python standard library only).
+- `gen_prepared.py` — deterministic prepared tile directory (`manifest.json` + raw RGBA tiles + overview PNG) for GUI benchmarks, Python standard library only.
+- `gui.ps1` — Windows GUI benchmark: launch → first visible window (Win32 `IsWindowVisible`) and peak/steady working set (`GetProcessMemoryInfo`), emits JSON. Collected by the manual `GUI benchmark (Windows)` workflow.
 - `mem.ps1` — Windows peak working set (via `GetProcessMemoryInfo`) and wall time, emits JSON.
 - `mem.sh` — macOS (`/usr/bin/time -l`) and Linux (`/usr/bin/time -v`) peak RSS and wall time, emits JSON (requires `python3`).
 - `baseline.py` — freezes a version baseline (binary sizes, CLI/MCP scenarios, macOS GUI window-visible and `footprint`) into `docs/benchmarks/<label>.json`; see [../docs/BENCHMARKS.md](../docs/BENCHMARKS.md#version-baseline).

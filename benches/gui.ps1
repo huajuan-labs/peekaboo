@@ -18,6 +18,10 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+trap {
+    Write-Error ("gui.ps1 line {0}: {1}" -f $_.InvocationInfo.ScriptLineNumber, $_.Exception.Message)
+    exit 1
+}
 
 if (-not (Test-Path $Binary)) {
     throw "binary not found: $Binary"
@@ -92,7 +96,11 @@ function Measure-Run {
     param([string[]]$ArgList)
     $arguments = @()
     if ($ArgList) { $arguments = $ArgList }
-    $proc = Start-Process -FilePath $binaryPath -ArgumentList $arguments -PassThru
+    if ($arguments.Count -eq 0) {
+        $proc = Start-Process -FilePath $binaryPath -PassThru
+    } else {
+        $proc = Start-Process -FilePath $binaryPath -ArgumentList $arguments -PassThru
+    }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $visibleMs = $null
     $peakWs = 0.0
@@ -108,13 +116,13 @@ function Measure-Run {
                     $area = $a
                 }
             }
-            $ws = [PeekabooWin32]::WorkingSet($proc.Handle)
+            try { $ws = [PeekabooWin32]::WorkingSet($proc.Handle) } catch { $ws = @(0, 0) }
             if ($ws[1] -gt $peakWs) { $peakWs = [double]$ws[1] }
             if ($elapsed -ge $SettleMs -and $ws[0] -gt $steadyWs) { $steadyWs = [double]$ws[0] }
             Start-Sleep -Milliseconds 10
         }
-        if ($visibleMs -eq $null -and -not $proc.HasExited) {
-            $ws = [PeekabooWin32]::WorkingSet($proc.Handle)
+        if ($null -eq $visibleMs -and -not $proc.HasExited) {
+            try { $ws = [PeekabooWin32]::WorkingSet($proc.Handle) } catch { $ws = @(0, 0) }
             if ($ws[1] -gt $peakWs) { $peakWs = [double]$ws[1] }
         }
     } finally {
@@ -150,18 +158,20 @@ for ($i = 0; $i -lt $Runs; $i++) {
     $runs += Measure-Run -ArgList $guiArgs
 }
 
-$visible = @($runs | Where-Object { $_.visible_ms -ne $null } | ForEach-Object { [double]$_.visible_ms })
+$visible = @($runs | Where-Object { $null -ne $_.visible_ms } | ForEach-Object { [double]$_.visible_ms })
+$peaks = @($runs | ForEach-Object { [double]$_.peak_working_set_mb })
+$steadies = @($runs | ForEach-Object { [double]$_.steady_working_set_mb })
 $report = [ordered]@{
     platform = "$([Environment]::OSVersion.VersionString) ($([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture))"
     binary = $binaryPath
     cache_dir = if ($CacheDir -ne "") { (Resolve-Path $CacheDir).Path } else { $null }
     binary_size_mib = [math]::Round((Get-Item $binaryPath).Length / 1MB, 2)
     runs_count = $Runs
-    visible_ms_median = Median $visible
+    visible_ms_median = Median -Values $visible
     visible_ms_min = if ($visible.Count -gt 0) { ($visible | Measure-Object -Minimum).Minimum } else { $null }
     visible_ms_runs = @($runs | ForEach-Object { $_.visible_ms })
-    peak_working_set_mb_median = Median @($runs | ForEach-Object { [double]$_.peak_working_set_mb })
-    steady_working_set_mb_median = Median @($runs | ForEach-Object { [double]$_.steady_working_set_mb })
+    peak_working_set_mb_median = Median -Values $peaks
+    steady_working_set_mb_median = Median -Values $steadies
     window_area_px2 = $runs[0].window_area_px2
 }
 
