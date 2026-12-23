@@ -56,6 +56,17 @@ time-to-window-visible, samples peak Working Set / Private Bytes, and merges the
 Note: `run-bench.ps1` uses `Start-Process -ArgumentList`, so keep argument paths free of spaces. Pass large
 generated files and `target/` are git-ignored and should be deleted after the spike review.
 
+## Clean up / regenerate
+
+The generated assets (`spikes/m05-cpui/target/`, `target/bench-assets/`, the real 50 MP fixture) are
+git-ignored and were deleted after the numbers were reviewed (M05-09). The commands above regenerate
+the synthetic scene; the real-photo download URL and the 1:1/300 % benchmark commands are listed in
+[`docs/SPIKE-M0.5.md`](../../docs/SPIKE-M0.5.md#regenerating-the-spike-assets). After a run:
+
+```bash
+rm -rf spikes/m05-cpui/target target/bench-assets target/fixtures/real50mp-chamois.jpg
+```
+
 ## CI
 
 `.github/workflows/spike-m05.yml` runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,

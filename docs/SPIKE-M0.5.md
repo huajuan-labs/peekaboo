@@ -44,6 +44,41 @@ The gate **failed on macOS Retina** (1:1 footprint 118.6 MiB, window visible 253
 
 `docs/spikes/m0.5-report.md` containing: environment (OS, CPU, display), CPUI version, the measured numbers, the verdict, and follow-ups. Then update the ADR status from "gated" to "confirmed" or "switched to GPUI".
 
+## Regenerating the spike assets
+
+All generated assets (`spikes/m05-cpui/target/`, including `bench-assets/` and `bench-assets-real50mp/`, and the downloaded real photo) are git-ignored and were deleted after the numbers were reviewed (M05-09). To reproduce the measurements:
+
+```bash
+cd spikes/m05-cpui
+cargo build --release --bins
+
+# Synthetic 50 MP scene (8688x5792, quality 85) -> tiles + overview
+./target/release/m05-cpui --gen-jpeg target/bench-assets/synthetic50mp.jpg --cache-dir target/bench-assets
+./target/release/m05-cpui --prepare target/bench-assets/synthetic50mp.jpg --cache-dir target/bench-assets
+
+# 300 % pan benchmark (5 runs for medians; use --zoom 1 for 1:1)
+/usr/bin/time -l ./target/release/m05-cpui --bench --fullscreen --zoom 3 \
+  --cache-dir target/bench-assets --frames 300 --warmup 30 --out target/bench-assets/report-3x.json
+
+# Static 1:1 loaded footprint (no measured frames, warm-up only)
+/usr/bin/time -l ./target/release/m05-cpui --bench --fullscreen --zoom 1 \
+  --cache-dir target/bench-assets --frames 0 --warmup 300 --out target/bench-assets/report-1x-static.json
+
+# Real 50 MP camera JPEG (M05-05/M05-06): Wikimedia Commons, Gilles Laurent, CC BY-SA 4.0
+mkdir -p target/fixtures
+curl -sSL "https://upload.wikimedia.org/wikipedia/commons/d/dc/006_Wild_Baby_Alpine_Chamois_Creux_du_Van_and_Swiss_Alps_Sunset_colors_Photo_by_Giles_Laurent.jpg" \
+  -A "PeekabooBench/0.1 (local benchmark)" -o target/fixtures/real50mp-chamois.jpg
+./target/release/m05-cpui --prepare ../../target/fixtures/real50mp-chamois.jpg --cache-dir target/bench-assets-real50mp
+/usr/bin/time -l ./target/release/m05-cpui --bench --fullscreen --zoom 1 \
+  --cache-dir target/bench-assets-real50mp --frames 300 --warmup 30 --out target/bench-assets-real50mp/report-1x.json
+
+# Clean up again when done
+rm -rf target ../../target/bench-assets ../../target/fixtures/real50mp-chamois.jpg
+```
+
+The same commands (with the synthetic scene) are in `spikes/m05-cpui/README.md`. The Windows
+`run-bench.ps1` flow is documented there as well.
+
 ## Risks during the spike
 
 - **Disk.** A CPUI debug build can consume 1.5–3 GB. Stop and remove `target/` if free space drops below 500 MB.
