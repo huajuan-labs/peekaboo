@@ -1,0 +1,614 @@
+//! Tile decoding and a bounded LRU tile cache.
+//!
+//! The cache owns decoded RGBA tiles under a hard byte quota: a tile is loaded, handed
+//! to the caller through [`TileCache::with_tile`] (which pins it while the caller draws
+//! it into the framebuffer) and evicted least-recently-used before the quota would be
+//! exceeded. Eviction never swaps and never leaves the quota.
+//!
+//! Nothing here touches the filesystem except [`RawTileDecoder`] (which reads the raw
+//! tile files produced by the offline preparation step), threads or any UI crate.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::render::TileRef;
+
+/// Default hard quota for the tile cache (32 MiB).
+pub const DEFAULT_CACHE_QUOTA_BYTES: usize = 32 * 1024 * 1024;
+
+/// Geometry of a tiled image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TileGrid {
+    pub image_w: u32,
+    pub image_h: u32,
+    pub tile_size: u32,
+}
+
+impl TileGrid {
+    /// # Panics
+    /// Panics if `tile_size` is zero.
+    pub fn new(image_w: u32, image_h: u32, tile_size: u32) -> Self {
+        assert!(tile_size > 0, "tile_size must be non-zero");
+        Self {
+            image_w,
+            image_h,
+            tile_size,
+        }
+    }
+
+    pub fn tile_count_x(&self) -> u32 {
+        self.image_w.div_ceil(self.tile_size)
+    }
+
+    pub fn tile_count_y(&self) -> u32 {
+        self.image_h.div_ceil(self.tile_size)
+    }
+
+    pub fn tile_count(&self) -> usize {
+        (self.tile_count_x() * self.tile_count_y()) as usize
+    }
+
+    /// Image-space origin of tile `(tx, ty)`.
+    pub fn tile_origin(&self, tx: u32, ty: u32) -> (u32, u32) {
+        (tx * self.tile_size, ty * self.tile_size)
+    }
+
+    /// Pixel size of tile `(tx, ty)`; edge tiles are smaller than `tile_size`.
+    pub fn tile_dims(&self, tx: u32, ty: u32) -> (u32, u32) {
+        let (x, y) = self.tile_origin(tx, ty);
+        (
+            self.image_w.saturating_sub(x).min(self.tile_size),
+            self.image_h.saturating_sub(y).min(self.tile_size),
+        )
+    }
+
+    /// True when `(tx, ty)` addresses an existing tile.
+    pub fn contains(&self, tx: u32, ty: u32) -> bool {
+        tx < self.tile_count_x() && ty < self.tile_count_y()
+    }
+}
+
+/// Decoded tile pixels positioned in image space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileData {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl TileData {
+    pub fn byte_len(&self) -> usize {
+        self.rgba.len()
+    }
+
+    /// Borrow as a renderer tile.
+    pub fn as_ref(&self) -> TileRef<'_> {
+        TileRef::new(self.x, self.y, self.width, self.height, &self.rgba)
+    }
+}
+
+/// Source of decoded tiles.
+pub trait TileDecoder {
+    /// Decodes tile `(tx, ty)` into an owned RGBA tile.
+    fn decode_tile(&mut self, grid: &TileGrid, tx: u32, ty: u32) -> io::Result<TileData>;
+}
+
+/// Reads raw RGBA tile files written by the offline preparation step:
+/// `<dir>/tile_{tx}_{ty}.rgba`, 4 bytes per pixel, row-major.
+#[derive(Debug, Clone)]
+pub struct RawTileDecoder {
+    dir: PathBuf,
+}
+
+impl RawTileDecoder {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl TileDecoder for RawTileDecoder {
+    fn decode_tile(&mut self, grid: &TileGrid, tx: u32, ty: u32) -> io::Result<TileData> {
+        if !grid.contains(tx, ty) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "tile ({tx}, {ty}) is outside the {}x{} tile grid",
+                    grid.tile_count_x(),
+                    grid.tile_count_y()
+                ),
+            ));
+        }
+        let (x, y) = grid.tile_origin(tx, ty);
+        let (width, height) = grid.tile_dims(tx, ty);
+        let path = self.dir.join(format!("tile_{tx}_{ty}.rgba"));
+        let rgba = std::fs::read(&path)?;
+        let expected = width as usize * height as usize * 4;
+        if rgba.len() != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{}: expected {expected} bytes for a {width}x{height} tile, got {}",
+                    path.display(),
+                    rgba.len()
+                ),
+            ));
+        }
+        Ok(TileData {
+            x,
+            y,
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+/// Decodes tiles by copying regions out of a full RGBA buffer.
+///
+/// Useful for headless tests and for worker-side tile production where the source
+/// pixels already live in memory; the viewer process itself uses pre-tiled sources.
+#[derive(Debug, Clone)]
+pub struct RegionDecoder {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl RegionDecoder {
+    /// # Errors
+    /// Fails when `rgba.len()` is not `width * height * 4`.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> io::Result<Self> {
+        let expected = width as usize * height as usize * 4;
+        if rgba.len() != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("expected {expected} RGBA bytes, got {}", rgba.len()),
+            ));
+        }
+        Ok(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+impl TileDecoder for RegionDecoder {
+    fn decode_tile(&mut self, grid: &TileGrid, tx: u32, ty: u32) -> io::Result<TileData> {
+        if grid.image_w != self.width || grid.image_h != self.height {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "tile grid does not match the decoder image dimensions",
+            ));
+        }
+        if !grid.contains(tx, ty) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("tile ({tx}, {ty}) is outside the tile grid"),
+            ));
+        }
+        let (x, y) = grid.tile_origin(tx, ty);
+        let (w, h) = grid.tile_dims(tx, ty);
+        let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+        for row in 0..h {
+            let start = (((y + row) * self.width + x) * 4) as usize;
+            rgba.extend_from_slice(&self.rgba[start..start + w as usize * 4]);
+        }
+        Ok(TileData {
+            x,
+            y,
+            width: w,
+            height: h,
+            rgba,
+        })
+    }
+}
+
+struct CachedTile {
+    data: TileData,
+    last_used: u64,
+}
+
+/// Bounded byte-quota LRU tile cache.
+///
+/// Invariant: `used_bytes <= quota_bytes` at all times (enforced after every insert).
+pub struct TileCache<D: TileDecoder> {
+    grid: TileGrid,
+    decoder: D,
+    quota_bytes: usize,
+    used_bytes: usize,
+    tick: u64,
+    pub peak_bytes: usize,
+    pub evictions: u64,
+    pub hits: u64,
+    pub misses: u64,
+    map: HashMap<(u32, u32), CachedTile>,
+}
+
+impl<D: TileDecoder> TileCache<D> {
+    pub fn new(grid: TileGrid, decoder: D, quota_bytes: usize) -> Self {
+        Self {
+            grid,
+            decoder,
+            quota_bytes,
+            used_bytes: 0,
+            tick: 0,
+            peak_bytes: 0,
+            evictions: 0,
+            hits: 0,
+            misses: 0,
+            map: HashMap::new(),
+        }
+    }
+
+    pub fn grid(&self) -> TileGrid {
+        self.grid
+    }
+
+    pub fn quota_bytes(&self) -> usize {
+        self.quota_bytes
+    }
+
+    pub fn used_bytes(&self) -> usize {
+        self.used_bytes
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn contains(&self, tx: u32, ty: u32) -> bool {
+        self.map.contains_key(&(tx, ty))
+    }
+
+    pub fn peak_mb(&self) -> f64 {
+        self.peak_bytes as f64 / (1024.0 * 1024.0)
+    }
+
+    /// Runs `f` with tile `(tx, ty)` pinned in the cache.
+    ///
+    /// If the tile is not resident it is decoded, LRU tiles are evicted until it fits
+    /// under the quota, and it is inserted before `f` runs. The tile cannot be evicted
+    /// while `f` draws it, so evicting a later tile can never leave a hole in the
+    /// framebuffer (the load → draw → release ordering is enforced by this signature).
+    ///
+    /// # Errors
+    /// - `InvalidInput` when `(tx, ty)` is outside the grid.
+    /// - `InvalidData` when the tile alone is larger than the cache quota.
+    /// - whatever the decoder returns.
+    pub fn with_tile<R>(
+        &mut self,
+        tx: u32,
+        ty: u32,
+        f: impl FnOnce(&TileData) -> R,
+    ) -> io::Result<R> {
+        if !self.grid.contains(tx, ty) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("tile ({tx}, {ty}) is outside the tile grid"),
+            ));
+        }
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some(cached) = self.map.get_mut(&(tx, ty)) {
+            cached.last_used = tick;
+            self.hits += 1;
+            return Ok(f(&cached.data));
+        }
+        self.misses += 1;
+        let data = self.decoder.decode_tile(&self.grid, tx, ty)?;
+        let bytes = data.byte_len();
+        if bytes > self.quota_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "tile ({tx}, {ty}) needs {bytes} bytes, more than the {} byte cache quota",
+                    self.quota_bytes
+                ),
+            ));
+        }
+        while self.used_bytes + bytes > self.quota_bytes {
+            let oldest_key = self
+                .map
+                .iter()
+                .min_by_key(|(_, cached)| cached.last_used)
+                .map(|(key, _)| *key);
+            let Some(oldest) = oldest_key else {
+                break;
+            };
+            if let Some(evicted) = self.map.remove(&oldest) {
+                self.used_bytes = self.used_bytes.saturating_sub(evicted.data.byte_len());
+                self.evictions += 1;
+            }
+        }
+        self.used_bytes += bytes;
+        self.peak_bytes = self.peak_bytes.max(self.used_bytes);
+        self.map.insert(
+            (tx, ty),
+            CachedTile {
+                data,
+                last_used: tick,
+            },
+        );
+        debug_assert!(self.used_bytes <= self.quota_bytes);
+        let cached = self.map.get(&(tx, ty)).expect("tile was just inserted");
+        Ok(f(&cached.data))
+    }
+
+    /// Drops every cached tile (used when the source image changes).
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.used_bytes = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::{BACKGROUND_RGB, Framebuffer, blit_tile};
+    use crate::viewport::{Rotation, Viewport};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// 1024x1024 RGBA image made of 2x2 solid-colour tiles: R = tx*100+20, G = ty*100+30.
+    fn solid_2x2_image() -> (TileGrid, RegionDecoder) {
+        let (w, h) = (1024_u32, 1024_u32);
+        let mut rgba = vec![0_u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let tx = x / 512;
+                let ty = y / 512;
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i] = (tx * 100 + 20) as u8;
+                rgba[i + 1] = (ty * 100 + 30) as u8;
+                rgba[i + 2] = 200;
+                rgba[i + 3] = 255;
+            }
+        }
+        let grid = TileGrid::new(w, h, 512);
+        (grid, RegionDecoder::new(w, h, rgba).unwrap())
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("peekaboo-cache-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn tile_grid_geometry_handles_edge_tiles() {
+        let grid = TileGrid::new(600, 300, 512);
+        assert_eq!((grid.tile_count_x(), grid.tile_count_y()), (2, 1));
+        assert_eq!(grid.tile_dims(0, 0), (512, 300));
+        assert_eq!(grid.tile_dims(1, 0), (88, 300));
+        assert_eq!(grid.tile_origin(1, 0), (512, 0));
+        assert!(grid.contains(1, 0));
+        assert!(!grid.contains(2, 0));
+    }
+
+    #[test]
+    fn lru_eviction_keeps_cache_under_quota_and_evicts_least_recently_used() {
+        let (grid, decoder) = solid_2x2_image();
+        let tile_bytes = 512 * 512 * 4; // 1 MiB
+        let mut cache = TileCache::new(grid, decoder, 2 * tile_bytes);
+
+        cache.with_tile(0, 0, |_| {}).unwrap(); // tick 1
+        cache.with_tile(1, 0, |_| {}).unwrap(); // tick 2
+        assert_eq!(cache.used_bytes(), 2 * tile_bytes);
+        cache.with_tile(0, 0, |_| {}).unwrap(); // hit, tick 3 -> (1,0) is now LRU
+        assert_eq!(cache.hits, 1);
+        assert_eq!(cache.evictions, 0);
+
+        cache.with_tile(0, 1, |_| {}).unwrap(); // tick 4 -> evicts (1, 0)
+        assert_eq!(cache.evictions, 1);
+        assert_eq!(cache.used_bytes(), 2 * tile_bytes);
+        assert!(cache.contains(0, 0));
+        assert!(cache.contains(0, 1));
+        assert!(!cache.contains(1, 0));
+
+        // Loading the evicted tile again evicts the now-oldest (0, 0).
+        cache.with_tile(1, 0, |_| {}).unwrap();
+        assert!(cache.contains(1, 0));
+        assert!(cache.contains(0, 1));
+        assert!(!cache.contains(0, 0));
+        assert_eq!(cache.misses, 4);
+        assert!(cache.peak_bytes <= 2 * tile_bytes);
+    }
+
+    #[test]
+    fn cache_never_exceeds_quota_over_many_accesses() {
+        let (grid, decoder) = solid_2x2_image();
+        let tile_bytes = 512 * 512 * 4;
+        let quota = 3 * tile_bytes;
+        let mut cache = TileCache::new(grid, decoder, quota);
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut accesses = 0u64;
+        for _ in 0..2000 {
+            // xorshift64
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let tx = (state & 1) as u32;
+            let ty = ((state >> 1) & 1) as u32;
+            cache.with_tile(tx, ty, |_| {}).unwrap();
+            accesses += 1;
+            assert!(
+                cache.used_bytes() <= quota,
+                "quota exceeded: {} > {quota}",
+                cache.used_bytes()
+            );
+            assert!(cache.peak_bytes <= quota);
+            assert_eq!(cache.hits + cache.misses, accesses);
+        }
+        assert!(cache.evictions > 0);
+        assert!(cache.hits > 0);
+    }
+
+    #[test]
+    fn tile_larger_than_quota_is_rejected_without_corrupting_the_cache() {
+        let (grid, decoder) = solid_2x2_image();
+        let tile_bytes = 512 * 512 * 4;
+        let mut cache = TileCache::new(grid, decoder, tile_bytes / 2);
+        let err = cache.with_tile(0, 0, |_| {}).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(cache.used_bytes(), 0);
+        assert!(cache.is_empty());
+        assert_eq!(cache.misses, 1);
+    }
+
+    #[test]
+    fn out_of_range_tile_is_rejected() {
+        let (grid, decoder) = solid_2x2_image();
+        let mut cache = TileCache::new(grid, decoder, 4 * 1024 * 1024);
+        let err = cache.with_tile(5, 0, |_| {}).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// Spike regression for eviction-before-draw holes: four visible tiles in a quota of
+    /// two tiles. Each tile is drawn inside `with_tile` (load → draw → release), so
+    /// evicting it for the next tile cannot leave a hole: every pixel in the image area
+    /// gets tile data and all four quadrant colours are present.
+    #[test]
+    fn load_draw_release_prevents_eviction_holes() {
+        let (grid, decoder) = solid_2x2_image();
+        let tile_bytes = 512 * 512 * 4;
+        let mut cache = TileCache::new(grid, decoder, 2 * tile_bytes);
+
+        let (fb_w, fb_h) = (900_u32, 900_u32);
+        let mut vp = Viewport::new(1024, 1024);
+        vp.zoom = 3.0;
+        vp.center_x = 512.13;
+        vp.center_y = 512.07;
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        fb.clear(BACKGROUND_RGB);
+
+        let range = vp
+            .visible_tile_range(512, 1024, 1024, fb_w, fb_h, 1.0)
+            .expect("image is visible");
+        assert_eq!(range, (0, 0, 1, 1), "all four tiles are visible");
+        for ty in range.1..=range.3 {
+            for tx in range.0..=range.2 {
+                cache
+                    .with_tile(tx, ty, |tile| blit_tile(&mut fb, &vp, tile.as_ref(), 1.0))
+                    .unwrap()
+                    .expect("visible tile has a destination rect");
+            }
+        }
+
+        assert!(cache.peak_bytes <= 2 * tile_bytes, "quota exceeded");
+        assert!(cache.evictions > 0, "quota must force evictions");
+        // No background pixel remains inside the image area.
+        let bg = [BACKGROUND_RGB[0], BACKGROUND_RGB[1], BACKGROUND_RGB[2], 255];
+        assert!(
+            fb.rgba().chunks_exact(4).all(|px| px != bg),
+            "eviction left a hole in the framebuffer"
+        );
+        // One probe per tile quadrant: TL, TR, BL, BR.
+        assert_eq!(fb.pixel(225, 225), Some([20, 30, 200, 255]));
+        assert_eq!(fb.pixel(675, 225), Some([120, 30, 200, 255]));
+        assert_eq!(fb.pixel(225, 675), Some([20, 130, 200, 255]));
+        assert_eq!(fb.pixel(675, 675), Some([120, 130, 200, 255]));
+    }
+
+    #[test]
+    fn streaming_draw_under_rotation_with_tiny_quota_has_no_holes() {
+        let (grid, decoder) = solid_2x2_image();
+        let tile_bytes = 512 * 512 * 4;
+        let mut cache = TileCache::new(grid, decoder, tile_bytes); // one tile at a time
+
+        let (fb_w, fb_h) = (640_u32, 480_u32);
+        let mut vp = Viewport::new(1024, 1024);
+        vp.rotation = Rotation::Cw90;
+        vp.fit(1024, 1024, fb_w, fb_h, 2.0);
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        fb.clear(BACKGROUND_RGB);
+
+        let range = vp
+            .visible_tile_range(512, 1024, 1024, fb_w, fb_h, 2.0)
+            .expect("image is visible");
+        for ty in range.1..=range.3 {
+            for tx in range.0..=range.2 {
+                cache
+                    .with_tile(tx, ty, |tile| blit_tile(&mut fb, &vp, tile.as_ref(), 2.0))
+                    .unwrap();
+            }
+        }
+        assert_eq!(cache.evictions, 3);
+        assert_eq!(cache.used_bytes(), tile_bytes);
+        let bg = [BACKGROUND_RGB[0], BACKGROUND_RGB[1], BACKGROUND_RGB[2], 255];
+        for y in 0..fb_h {
+            for x in 0..fb_w {
+                let (ix, iy) = vp.fb_to_image(x as f32 + 0.5, y as f32 + 0.5, fb_w, fb_h, 2.0);
+                let inside = (0.0..1024.0).contains(&ix) && (0.0..1024.0).contains(&iy);
+                let got = fb.pixel(x, y).unwrap();
+                if inside {
+                    assert_ne!(got, bg, "hole at ({x}, {y})");
+                } else {
+                    assert_eq!(got, bg, "letterbox painted at ({x}, {y})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn raw_tile_decoder_reads_spike_format_and_rejects_bad_files() {
+        let dir = temp_dir("raw");
+        // 600x300 image, 512 tiles: tile (0,0) is 512x300, tile (1,0) is 88x300.
+        let grid = TileGrid::new(600, 300, 512);
+        let (w0, h0) = grid.tile_dims(0, 0);
+        let (w1, h1) = grid.tile_dims(1, 0);
+        std::fs::write(
+            dir.join("tile_0_0.rgba"),
+            vec![7_u8; (w0 * h0 * 4) as usize],
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("tile_1_0.rgba"),
+            vec![9_u8; (w1 * h1 * 4) as usize],
+        )
+        .unwrap();
+
+        let mut decoder = RawTileDecoder::new(&dir);
+        let t0 = decoder.decode_tile(&grid, 0, 0).unwrap();
+        assert_eq!((t0.x, t0.y, t0.width, t0.height), (0, 0, 512, 300));
+        assert_eq!(t0.byte_len(), (w0 * h0 * 4) as usize);
+        let t1 = decoder.decode_tile(&grid, 1, 0).unwrap();
+        assert_eq!((t1.x, t1.y, t1.width, t1.height), (512, 0, 88, 300));
+
+        // Wrong byte count is a clear error, not a silently short tile.
+        std::fs::write(dir.join("tile_0_1.rgba"), vec![0_u8; 16]).unwrap();
+        let grid2 = TileGrid::new(600, 600, 512);
+        let err = decoder.decode_tile(&grid2, 0, 1).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // Out-of-range tile is rejected before touching the filesystem.
+        let err = decoder.decode_tile(&grid, 2, 0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn region_decoder_rejects_mismatched_dimensions() {
+        assert!(RegionDecoder::new(4, 4, vec![0; 4 * 4 * 4]).is_ok());
+        assert!(RegionDecoder::new(4, 4, vec![0; 10]).is_err());
+        let mut decoder = RegionDecoder::new(4, 4, vec![0; 4 * 4 * 4]).unwrap();
+        let grid = TileGrid::new(8, 8, 4);
+        let err = decoder.decode_tile(&grid, 0, 0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+}

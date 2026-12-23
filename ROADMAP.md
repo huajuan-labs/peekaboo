@@ -28,7 +28,7 @@
 
 ## M1 — Viewer core
 
-- [ ] In-house software renderer in `core`: tiled blit, zoom / pan / rotate / fit / 1:1 (viewport math + framebuffer/tiled blit done; LRU tile cache next)
+- [ ] In-house software renderer in `core`: tiled blit, zoom / pan / rotate / fit / 1:1 (viewport math, framebuffer + tiled blit, LRU tile cache done; streaming display next)
 - [ ] Tile decoder and LRU tile cache under a hard quota
 - [ ] Streaming display: viewport + neighbor tiles only, dirty-rect repaint
 - [ ] Thumbnail strip with scaled decoding for JPEG

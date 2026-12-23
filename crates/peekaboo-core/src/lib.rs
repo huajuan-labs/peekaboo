@@ -1,8 +1,13 @@
 //! Headless core for Peekaboo. Must stay free of UI, windowing and networking crates.
 
+pub mod cache;
 pub mod render;
 pub mod viewport;
 
+pub use cache::{
+    DEFAULT_CACHE_QUOTA_BYTES, RawTileDecoder, RegionDecoder, TileCache, TileData, TileDecoder,
+    TileGrid,
+};
 pub use render::{BACKGROUND_RGB, Framebuffer, TileRef, blit_overview, blit_tile};
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport};
 
