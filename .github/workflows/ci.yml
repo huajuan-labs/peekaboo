@@ -28,3 +28,22 @@ jobs:
         run: cargo test
       - name: Build release
         run: cargo build --release
+
+  memory-ceiling:
+    name: Assert CLI peak-RSS ceilings
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install GNU time
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y time
+      - name: Build release CLI
+        run: cargo build --release --bin peekaboo
+      - name: Assert CLI peak-RSS ceilings
+        run: python3 benches/check_ceilings.py --binary target/release/peekaboo --runs 5

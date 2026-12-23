@@ -92,6 +92,17 @@ These are hard ceilings for future versions on the same platform and command; a 
 | GUI | idle / 50 MP `phys_footprint` | ≤ 150 MB / ≤ 160 MB |
 | Binaries | `peekaboo` / `peekaboo-mcp` / `peekaboo-gui` | ≤ 3.2 / ≤ 3.2 / ≤ 4.0 MiB |
 
+### CI enforcement
+
+The `memory-ceiling` job in `.github/workflows/ci.yml` builds the release CLI and runs `python3 benches/check_ceilings.py --binary target/release/peekaboo --runs 5` on Ubuntu and macOS. It asserts the **median** peak RSS reported by `benches/mem.sh` against the per-command ceilings in `benches/ceilings.json`; any breach fails CI. The CI ceilings allow for runner/allocator variance above the reference-machine gates above — they are not new product targets, and they still catch large RSS regressions:
+
+| Command | Fixture | macOS CI (`Darwin`) | Linux CI (`Linux`) | Windows (`Windows`) |
+| --- | --- | --- | --- | --- |
+| `info` | 1024×1024 PNG (`benches/gen_fixture.py`) | ≤ 6 MB | ≤ 12 MB | ≤ 24 MB |
+| `budget` | — | ≤ 6 MB | ≤ 12 MB | ≤ 24 MB |
+
+Windows uses `benches/mem.ps1` when `check_ceilings.py` is run locally; it is not yet in the CI matrix because the runner's peak working set is noisier than the macOS/Linux RSS gate. Local verification on the reference Mac measured `info` 3.00 MB and `budget` 2.61 MB against the 6 MB ceilings (commit `4ad0284`); `--self-test` verifies that a violation is rejected.
+
 ### Stretch targets (超预期标准)
 
 The product bar is not "meets the gate" — every version should push toward these:

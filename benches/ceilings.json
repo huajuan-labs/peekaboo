@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "source": "docs/BENCHMARKS.md §Regression gates (ceilings)",
+  "notes": "Per-platform CI ceilings for the median peak RSS of CLI commands. They allow for runner/allocator variance above the macOS reference-machine gates while still catching large regressions. A version that exceeds one must either fix it or record the miss in docs/BENCHMARKS.md before shipping.",
+  "commands": [
+    {
+      "id": "info_1024_png",
+      "label": "info on 1024x1024 PNG",
+      "fixture": "1024.png",
+      "args": ["info", "{fixture}"],
+      "peak_rss_mb": {
+        "Darwin": 6.0,
+        "Linux": 12.0,
+        "Windows": 24.0
+      }
+    },
+    {
+      "id": "budget",
+      "label": "budget",
+      "fixture": null,
+      "args": ["budget"],
+      "peak_rss_mb": {
+        "Darwin": 6.0,
+        "Linux": 12.0,
+        "Windows": 24.0
+      }
+    }
+  ]
+}

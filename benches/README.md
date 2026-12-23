@@ -8,6 +8,8 @@ The measured numbers, targets and publication rules live in [../docs/BENCHMARKS.
 - `mem.ps1` — Windows peak working set (via `GetProcessMemoryInfo`) and wall time, emits JSON.
 - `mem.sh` — macOS (`/usr/bin/time -l`) and Linux (`/usr/bin/time -v`) peak RSS and wall time, emits JSON (requires `python3`).
 - `baseline.py` — freezes a version baseline (binary sizes, CLI/MCP scenarios, macOS GUI window-visible and `footprint`) into `docs/benchmarks/<label>.json`; see [../docs/BENCHMARKS.md](../docs/BENCHMARKS.md#version-baseline).
+- `ceilings.json` — per-command, per-platform CLI peak-RSS ceilings enforced in CI.
+- `check_ceilings.py` — runs `mem.sh` / `mem.ps1` on each command in `ceilings.json` and fails when a median peak RSS exceeds its ceiling (`--self-test` checks the rejection logic without a binary); used by the `memory-ceiling` job in `.github/workflows/ci.yml`.
 - `frame.rs` — planned frame-time instrumentation for the GUI (M1+); the M0.5 spike instruments frames directly inside the spike crate.
 
 ## Version baseline workflow
