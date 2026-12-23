@@ -474,11 +474,18 @@ title = "Confirm the shell in ADR 0001, README, ARCHITECTURE, DEVELOPMENT and SP
 milestone = "M0.5b"
 area = "docs"
 priority = "P1"
-status = "open"
+status = "done"
+session = "mac-main"
+claimed_at = "2026-12-23"
+verified_at = "2026-12-23"
+verified_head = "428ff11"
+done_at = "2026-12-23"
+commit = "428ff11"
+notes = "GPUI confirmed in ADR 0001 + README/ARCHITECTURE/DEVELOPMENT/SPIKE/DESIGN-TOKENS; spikes excluded from main workspace"
 depends_on = ["M05B-05"]
 source = "ROADMAP.md §M0.5b"
 acceptance = ["All docs name the confirmed shell and no longer say CPUI is pending", "Spike code stays under spikes/ and out of the main workspace"]
-verify = ["python3 dev-loop/dev_loop.py show M05B-05"]
+verify = ["grep -q 'shell confirmed: GPUI' README.md", "grep -q 'GPUI is the confirmed shell' docs/ARCHITECTURE.md", "grep -q 'confirmed after the CPUI M0.5 gate failed' docs/DEVELOPMENT.md", "grep -q 'Shell confirmed: GPUI' docs/adr/0001-ui-stack-and-architecture.md", "! grep -qi 'confirmation pending' README.md docs/ARCHITECTURE.md docs/DEVELOPMENT.md", "cargo metadata --no-deps --format-version 1 | python3 -c \"import json,sys; pkgs=json.load(sys.stdin)['packages']; assert pkgs and all('/spikes/' not in p['manifest_path'] for p in pkgs), pkgs\""]
 
 # ---------------------------------------------------------------------------
 # M1 — Viewer core
