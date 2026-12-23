@@ -44,6 +44,7 @@
 - [x] `--json` for every CLI subcommand (`thumb` emits JSON; `--json` forces compact output)
 - [ ] Watch-folder workflow for screenshot-to-agent pipelines
 - [x] Read-only by default; explicit opt-in for any write operation (`--allow-writes` for CLI `thumb` and MCP write tools)
+- [x] Agent-agnostic Skill and MCP integration guide (`skills/peekaboo/SKILL.md`)
 - [ ] Decoder swap to `zune-*` if benchmarks justify it
 
 ## M3 — Prosumer workflow

@@ -903,6 +903,20 @@ source = "ROADMAP.md §M2; docs/ARCHITECTURE.md §Stack"
 acceptance = ["Benchmarks compare image vs zune-* on decode time and peak RSS", "Swap happens only if the measured gain justifies a new dependency"]
 verify = ["python3 dev-loop/dev_loop.py show M1-03"]
 
+[[requirement]]
+id = "M2-13"
+title = "Agent-agnostic Skill and MCP integration guide (not tied to one agent host)"
+milestone = "M2"
+area = "docs"
+priority = "P1"
+status = "in_progress"
+session = "mac-main"
+claimed_at = "2026-12-23"
+depends_on = ["M2-01", "M2-04"]
+source = "docs/AGENT-NATIVE.md §Surfaces; ROADMAP.md §M2"
+acceptance = ["A standard SKILL.md teaches any skill-capable agent when and how to use the CLI and MCP tools, including the read-only default and --allow-writes", "Host-neutral instructions explain how to register peekaboo-mcp over stdio without binding to a single agent product"]
+verify = ["test -f skills/peekaboo/SKILL.md", "grep -q 'allow-writes' skills/peekaboo/SKILL.md", "grep -q 'peekaboo-mcp' skills/peekaboo/SKILL.md", "grep -q 'mcpServers' skills/peekaboo/SKILL.md", "python3 dev-loop/dev_loop.py lint"]
+
 # ---------------------------------------------------------------------------
 # M3 — Prosumer workflow
 # ---------------------------------------------------------------------------

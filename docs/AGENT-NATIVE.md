@@ -38,6 +38,10 @@ All write tools are off by default; a denied write returns a structured `is_erro
 result, never a silent no-op. Planned in later milestones: `compare_images`, `pick_color` and
 `ocr` (optional sidecar).
 
+## Agent skill
+
+[`skills/peekaboo/SKILL.md`](../skills/peekaboo/SKILL.md) is a host-neutral Agent Skill (standard `SKILL.md` frontmatter, no vendor-specific config) that teaches any skill-capable agent when to use the CLI/MCP tools, the read-only default and `--allow-writes`, and how to register `peekaboo-mcp` as a stdio server.
+
 ## Protocol rules
 
 - MCP is a thin adapter over `core`. Protocol code must not leak into `core`.

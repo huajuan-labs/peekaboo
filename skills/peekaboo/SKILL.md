@@ -1,0 +1,92 @@
+---
+name: peekaboo
+description: Inspect, enumerate and downscale images cheaply through Peekaboo's JSON CLI or MCP stdio server, without pixel decoding unless asked. Use when an agent needs image dimensions, format, colour type, file size, a directory inventory, a thumbnail, or an opt-in format conversion/rename. Read-only by default; write operations require --allow-writes.
+---
+
+# Peekaboo — agent-native image interface
+
+Peekaboo exposes the same capabilities through two machine-readable surfaces: a JSON CLI
+(`peekaboo`) and an MCP stdio server (`peekaboo-mcp`). Both are thin adapters over
+`peekaboo-core`: no network, no telemetry, no background daemon, no hidden pixel decode.
+
+## When to use
+
+- **Metadata only** — dimensions, format, colour type, file size: `peekaboo info` / MCP `image_info`.
+  Header-only; safe on thousands of files, including 50 MP images.
+- **Directory inventory** — list images with header metadata: MCP `list_images` (or `peekaboo list`
+  once available).
+- **Thumbnail** — downscaled PNG; JPEG uses reduced-IDCT decoding: `peekaboo thumb --allow-writes`
+  / MCP `thumbnail` with `--allow-writes`.
+- **Budget** — enforced memory caps: `peekaboo budget [--profile lean|default|roomy]` / MCP `budget`.
+- **Opt-in writes** — convert to PNG/JPEG or rename: MCP `convert` / `rename` with
+  `--allow-writes`. Never call these unless the user or host explicitly authorised a write.
+
+## Core rules (read these before calling anything)
+
+1. **Read-only by default.** Every write operation requires an explicit `--allow-writes` opt-in.
+   A denied write returns a structured error (`is_error: true` in MCP, `Error:` on stderr with
+   exit code 1 in the CLI) — never a silent no-op.
+2. **Never overwrite the input file.** `thumb`, `convert` and `rename` all refuse to clobber the
+   source, even when the output path points at it directly or via a symlink.
+3. **No pixel decode unless asked.** `info` and `image_info` read headers only; `list_images`
+   skips unreadable entries. Decoding honours `DecodeLimits` (max dimension 32,768 px, buffer cap
+   from the memory profile), so crafted headers and decompression bombs fail cleanly.
+4. **stdout is JSON, stderr is diagnostics.** On failure stdout stays empty and stderr begins
+   with `Error:`. Every subcommand accepts `--json` (before or after the name) for compact output.
+5. **Stable field names.** Changes are additive within a minor version; a `schema` version field
+   will be added before 1.0.
+
+## CLI quick reference
+
+```bash
+peekaboo info photo.jpg --pretty          # header-only JSON
+peekaboo budget --profile lean            # enforced caps: lean 96 / default 140 / roomy 256 MB
+peekaboo thumb photo.jpg --size 128 --allow-writes   # -> {"path": "photo_thumb.png"}
+```
+
+- `thumb` options: `--size N` (longest edge, default 128), `--out PATH` (default
+  `<stem>_thumb.png`), `--allow-writes` (required).
+- Exit codes: `0` success, `1` error.
+
+## MCP stdio server
+
+Any MCP-capable agent host can register `peekaboo-mcp` as a stdio server. The process speaks
+newline-delimited JSON-RPC 2.0 (MCP `2024-11-05`), one request per line, one response per line:
+
+```json
+{"mcpServers": {"peekaboo": {"command": "peekaboo-mcp", "args": []}}}
+```
+
+Add `"--allow-writes"` to `args` only when the host/user has granted write permission. The
+binary path must be absolute (or on `PATH`) in the host's MCP config; the host's own "trust /
+enable" step activates the connector.
+
+Handshake: `initialize` → `tools/list` → `tools/call`. Notifications (`notifications/initialized`)
+carry no `id` and get no response. Tool results are JSON text in `content[0].text` with an
+`is_error` flag; protocol errors use standard JSON-RPC codes.
+
+| Tool | Read-only | Arguments | Result |
+| --- | --- | --- | --- |
+| `image_info` | yes | `path` | `ImageInfo` JSON |
+| `list_images` | yes | `dir` | `{"images": [ImageInfo, …]}` |
+| `budget` | yes | `profile?` (`lean`, `default`, `roomy`) | `Budget` JSON |
+| `thumbnail` | no | `path`, `size?`, `out?` | `{"path": "<out>"}` |
+| `convert` | no | `path`, `out` (`.png` / `.jpg`) | `{"path": out, "format": "Png" \| "Jpeg"}` |
+| `rename` | no | `from`, `to` (must not exist) | `{"from": from, "to": to}` |
+
+More planned tools (`compare_images`, `pick_color`, `ocr`) are not implemented yet — do not assume
+they exist. Check `tools/list` at runtime.
+
+## Choosing between CLI and MCP
+
+- **One-off shell or script use**: CLI (`peekaboo …`); every answer is compact JSON.
+- **Agent session with an MCP host**: register `peekaboo-mcp` once, use `tools/list` to discover
+  the current tool set, prefer read-only tools, and pass `--allow-writes` only on explicit
+  authorisation.
+
+## References
+
+- `docs/CLI.md` — command contract, JSON schemas, exit codes.
+- `docs/AGENT-NATIVE.md` — principles, tool list, protocol rules.
+- `docs/ARCHITECTURE.md` — memory budget and component caps.
+- `SECURITY.md` — threat model and opt-in write policy.
