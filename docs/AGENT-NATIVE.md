@@ -16,7 +16,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 | Surface | Status |
 | --- | --- |
 | CLI (`peekaboo`) | M0 — `info`, `thumb`, `budget`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2 — `image_info`, `list_images`, `budget`, opt-in `thumbnail`; see below |
+| MCP server (`peekaboo-mcp`, stdio) | M2 — 3 read-only + 3 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | planned, M1 |
 
 ## MCP tools (M2)
@@ -31,9 +31,12 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `list_images` | yes | directory enumeration with header metadata, unreadable entries skipped |
 | `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
 | `thumbnail` | **no** | scaled JPEG decode; disabled unless the host passes `--allow-writes` |
+| `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
+| `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
 
-Planned in later milestones: `compare_images`, `pick_color`, `ocr` (optional sidecar), and the
-write tools `convert` / `rename` (disabled unless the host explicitly grants them).
+All write tools are off by default; a denied write returns a structured `is_error: true` tool
+result, never a silent no-op. Planned in later milestones: `compare_images`, `pick_color` and
+`ocr` (optional sidecar).
 
 ## Protocol rules
 

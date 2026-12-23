@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod decode;
+pub mod ops;
 pub mod quota;
 pub mod render;
 pub mod stream;
@@ -13,6 +14,7 @@ pub use cache::{
     TileGrid,
 };
 pub use decode::{DecodeError, DecodeLimits, decode_limited, inspect_limited};
+pub use ops::{convert_image, rename_image};
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};
 pub use render::{BACKGROUND_RGB, Framebuffer, TileRef, blit_overview, blit_tile};
 pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};

@@ -65,7 +65,7 @@ pub fn write_thumbnail_with_limits(
 }
 
 /// True when `out` resolves to the same existing file as `input`.
-fn same_file(input: &Path, out: &Path) -> Result<bool, Box<dyn Error>> {
+pub(crate) fn same_file(input: &Path, out: &Path) -> Result<bool, Box<dyn Error>> {
     let input = std::fs::canonicalize(input)?;
     let out = if out.exists() {
         std::fs::canonicalize(out)?

@@ -85,6 +85,34 @@ pub fn catalogue() -> Vec<ToolSpec> {
             }),
             writes: true,
         },
+        ToolSpec {
+            name: "convert",
+            description: "Convert an image to png or jpeg (format inferred from out's extension). Requires --allow-writes.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Source image path" },
+                    "out": { "type": "string", "description": "Output path ending in .png or .jpg" }
+                },
+                "required": ["path", "out"],
+                "additionalProperties": false
+            }),
+            writes: true,
+        },
+        ToolSpec {
+            name: "rename",
+            description: "Rename an image file, refusing to overwrite an existing destination. Requires --allow-writes.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "from": { "type": "string", "description": "Current path" },
+                    "to": { "type": "string", "description": "New path (must not exist)" }
+                },
+                "required": ["from", "to"],
+                "additionalProperties": false
+            }),
+            writes: true,
+        },
     ]
 }
 
@@ -197,6 +225,40 @@ pub fn call(name: &str, arguments: Option<&Value>, permissions: &Permissions) ->
                 Err(e) => ToolResult::error(e.to_string()),
             }
         }
+        "convert" => {
+            let input = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let out = match arg_str(&args, "out") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::convert_image(
+                Path::new(input),
+                Path::new(out),
+                peekaboo_core::DecodeLimits::default(),
+            ) {
+                Ok(format) => {
+                    ToolResult::json(json!({ "path": out, "format": format!("{format:?}") }))
+                }
+                Err(e) => ToolResult::error(e.to_string()),
+            }
+        }
+        "rename" => {
+            let from = match arg_str(&args, "from") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let to = match arg_str(&args, "to") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::rename_image(Path::new(from), Path::new(to)) {
+                Ok(()) => ToolResult::json(json!({ "from": from, "to": to })),
+                Err(e) => ToolResult::error(e.to_string()),
+            }
+        }
         _ => ToolResult::error(format!("unknown tool '{name}'")),
     }
 }
@@ -219,11 +281,12 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 4);
-        assert_eq!(specs.iter().filter(|s| s.writes).count(), 1);
-        assert_eq!(specs.iter().find(|s| s.writes).unwrap().name, "thumbnail");
+        assert_eq!(specs.len(), 6);
+        assert_eq!(specs.iter().filter(|s| s.writes).count(), 3);
+        let write_names: Vec<_> = specs.iter().filter(|s| s.writes).map(|s| s.name).collect();
+        assert_eq!(write_names, vec!["thumbnail", "convert", "rename"]);
         let list = tools_list();
-        assert_eq!(list["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(list["tools"].as_array().unwrap().len(), 6);
     }
 
     #[test]
@@ -267,6 +330,36 @@ mod tests {
         assert!(!allowed.is_error, "{}", allowed.content[0].text);
         let v: Value = serde_json::from_str(&allowed.content[0].text).unwrap();
         assert!(Path::new(v["path"].as_str().unwrap()).exists());
+
+        let denied_convert = call(
+            "convert",
+            Some(&json!({"path": png, "out": dir.join("b.png")})),
+            &Permissions::new(false),
+        );
+        assert!(denied_convert.is_error);
+        assert!(denied_convert.content[0].text.contains("--allow-writes"));
+        let denied_rename = call(
+            "rename",
+            Some(&json!({"from": png, "to": dir.join("b.png")})),
+            &Permissions::new(false),
+        );
+        assert!(denied_rename.is_error);
+        assert!(denied_rename.content[0].text.contains("--allow-writes"));
+
+        let allowed = Permissions::new(true);
+        let converted = call(
+            "convert",
+            Some(&json!({"path": png, "out": dir.join("b.jpg")})),
+            &allowed,
+        );
+        assert!(!converted.is_error, "{}", converted.content[0].text);
+        let renamed = call(
+            "rename",
+            Some(&json!({"from": dir.join("b.jpg"), "to": dir.join("c.jpg")})),
+            &allowed,
+        );
+        assert!(!renamed.is_error, "{}", renamed.content[0].text);
+        assert!(dir.join("c.jpg").exists());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
