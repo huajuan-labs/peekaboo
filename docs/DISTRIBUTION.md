@@ -1,6 +1,6 @@
 # Distribution
 
-Status: `v0.1.0` is the first tagged release (2026-12-23). Release artifacts are built by CI (`.github/workflows/release.yml`) on `v*` tags and `workflow_dispatch`; nothing is packaged by hand.
+Status: pre-1.0, no public tag yet. The early `v0.1.0` tag and GitHub Release (2026-12-23, built under MIT before public release) were retired on 2026-12-24 before making the repository public; the next tag will be the first public Apache-2.0 release. Release artifacts are built by `.github/workflows/release.yml` on `v*` tags and `workflow_dispatch`; nothing is packaged by hand.
 
 ## Artifacts
 
@@ -108,7 +108,7 @@ Signing changes the archive bytes — regenerate `dist/SHA256SUMS-windows-x86_64
 
 ## Package managers
 
-Manifests for the tagged `v0.1.0` release live in `packaging/`; each one installs the CI-built release artifact and verifies its SHA-256 (mirrored in `packaging/releases.json`):
+Manifests staged in `packaging/` still follow the retired `v0.1.0` version/asset layout until the first public release is cut: each installs the release artifact named there and verifies its SHA-256 (mirrored in `packaging/releases.json`). These links and hashes **must be regenerated** from the real first-release artifacts before any upstream submission:
 
 | Manager | Manifest | Installs | Checksum enforcement |
 | --- | --- | --- | --- |
@@ -119,7 +119,7 @@ Manifests for the tagged `v0.1.0` release live in `packaging/`; each one install
 
 `python3 packaging/validate.py` (run in CI) checks every manifest's version, artifact name, URL and SHA-256 against `packaging/releases.json`, which mirrors the published `SHA256SUMS-*.txt` files. Updating a release means updating `releases.json` and the four manifests together.
 
-Submission status: manifests are maintained in-repo and validated in CI; upstream channel submission (winget-pkgs, Scoop bucket, homebrew-cask, AUR) is deferred until after 1.0. The manifests now declare the project's `Apache-2.0` licence, whereas the historical `v0.1.0` tag and its release binaries predate the relicensing (they were built when the project was MIT); upstream submissions and `packaging/releases.json` checksum updates must therefore target the first `Apache-2.0` release tag rather than `v0.1.0`. When submitting later, note that the tokens `peekaboo` (cask) and `peekaboo-bin` (AUR) may need renaming if already taken upstream.
+Submission status: manifests are maintained in-repo and validated in CI; upstream channel submission (winget-pkgs, Scoop bucket, homebrew-cask, AUR) is deferred until after 1.0. The MIT-era `v0.1.0` tag and Release were deleted on 2026-12-24, so their download URLs are intentionally not live right now. The manifests declare the project's `Apache-2.0` licence and pass offline consistency checks against `packaging/releases.json`, but `version`/`sha256` and `releases.json` must be refreshed from the built assets of the first public Apache-2.0 tag before any upstream submission. When submitting later, note that the tokens `peekaboo` (cask) and `peekaboo-bin` (AUR) may need renaming if already taken upstream.
 
 ## Release checklist
 
