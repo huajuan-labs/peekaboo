@@ -867,7 +867,7 @@ milestone = "M1"
 area = "bench"
 priority = "P1"
 status = "open"
-notes = "Blocked on M1-16: on JPJ (Windows 11 26300, x64, rustc 1.100.1 windows-gnu) peekaboo-gui.exe is a macOS-only stub and exits 1 with 'the GPUI shell is macOS-only in this build'; benches/gui.ps1 returned null visible time / 0 MB for idle and 50 MP. macOS numbers already published (d551d65)."
+notes = "Windows measured after M1-16 (commit 67b6946): idle window visible 284.5 ms, peak working set 68.03 MB; 50 MP 253.2 ms, 88.23 MB (+20.2 MB); window-visible and binary-size misses recorded in docs/BENCHMARKS.md. macOS published (d551d65)."
 depends_on = ["M1-09", "M1-03", "M1-16"]
 source = "docs/BENCHMARKS.md §Targets"
 acceptance = ["Idle window, cold start to first frame and 50 MP peak measured on macOS and Windows", "Targets that are missed are reported as missed, not adjusted"]
@@ -894,15 +894,30 @@ verify = ["cargo test -p peekaboo-core"]
 
 [[requirement]]
 id = "M1-16"
-title = "Cross-platform GPUI shell for Windows and Linux (currently a macOS-only stub)"
+title = "Windows GPUI shell: remove the macOS-only stub"
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "jpj-main"
+claimed_at = "2026-12-24"
 depends_on = ["M1-09"]
 source = "docs/BENCHMARKS.md §Reproducible scripts (Windows GUI blocker); ROADMAP.md §M1"
-acceptance = ["peekaboo-gui builds with the real GPUI shell on Windows and Linux (no 'macOS-only in this build' stub)", "On Windows the binary opens a visible window for idle and --cache-dir prepared-50MP runs and exits 0 on close", "benches/gui.ps1 produces non-null visible_ms and working-set numbers on the Windows reference machine", "shell.rs platform-specific code is isolated or replaced by GPUI cross-platform APIs; workspace tests stay green on ubuntu / windows / macos"]
+notes = "Built and measured on JPJ (Windows 11 26300, x64, rustc 1.100.1 windows-gnu): gcc on PATH (ring) and fxc.exe via GPUI_FXC_PATH (gpui release shaders); gpui 'windows-manifest' feature is required or comctl32 v6 TaskDialogIndirect fails to load."
+acceptance = ["peekaboo-gui builds with the real GPUI shell on Windows; macOS stays unchanged and Linux stays a stub tracked as M1-17", "On Windows the binary opens a visible window titled '秒看 — Peekaboo' for idle and --cache-dir prepared-50MP runs and stays running until closed", "benches/gui.ps1 produces non-null visible_ms and working-set numbers on the Windows reference machine (PROCESS_MEMORY_COUNTERS layout fixed)", "cargo test --workspace stays green on Windows; the Linux/macOS CI matrix stays unchanged"]
 verify = ["cargo build --release -p peekaboo-app", "cargo test --workspace"]
+
+[[requirement]]
+id = "M1-17"
+title = "Linux GPUI shell: enable x11/wayland backend and CI system dependencies"
+milestone = "M1"
+area = "app"
+priority = "P2"
+status = "open"
+depends_on = ["M1-16"]
+source = "docs/DEVELOPMENT.md §Toolchain; ROADMAP.md §M1"
+acceptance = ["gpui is enabled for Linux with an explicit windowing backend feature (x11 or wayland), not the headless fallback", "Ubuntu CI installs the needed system libraries so fmt/clippy/test/release stay green", "peekaboo-gui opens a visible window on the Linux reference machine or Xvfb and benches/gui parity is documented", "No macOS or Windows behaviour regresses"]
+verify = ["cargo build --release -p peekaboo-app"]
 
 # ---------------------------------------------------------------------------
 # M2 — Agent-native

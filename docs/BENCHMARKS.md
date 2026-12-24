@@ -58,7 +58,7 @@ pwsh benches/gui.ps1 -Binary target/release/peekaboo-gui.exe -Runs 5 -Out target
 pwsh benches/gui.ps1 -Binary target/release/peekaboo-gui.exe -Runs 5 -CacheDir target/fixtures/prepared50mp -Out target/fixtures/gui-50mp.json
 ```
 
-Windows GUI numbers are **blocked, not yet measurable**: on commit `4fa5c42` the Windows `peekaboo-gui.exe` is a stub (`crates/peekaboo-app/Cargo.toml` gates `gpui` to `target_os = "macos"`), exits with code 1 and prints `peekaboo-gui: the GPUI shell is macOS-only in this build`. Attempted on JPJ (Windows 11 build 26300, x64, `rustc 1.100.1` `x86_64-pc-windows-gnu`, release build) on 2026-12-24: `benches/gen_prepared.py` built the 8688×5792 fixture (206 files) and both `benches/gui.ps1` scenarios returned `visible_ms_median = null` and `peak/steady_working_set_mb = 0` because the stub exits before any window exists. M1-14 stays open and depends on **M1-16** (cross-platform GPUI shell for Windows and Linux); re-run the commands above once M1-16 lands.
+Windows build prerequisites for `peekaboo-app` (needed since M1-16): a MinGW-w64 `gcc` on PATH, because `gpui` → `ring` compiles C/asm, and for release builds an `fxc.exe` from the Windows SDK (on PATH or via `GPUI_FXC_PATH`), because gpui 0.2.2 compiles its HLSL shaders at build time in release. On JPJ (no admin) these are `E:\tools\winlibs-gcc\mingw64\bin\gcc.exe` (WinLibs GCC 16.2.0 UCRT) and `E:\tools\windows-sdk\fxc.exe` (Windows SDK 10.0.28000). Debug builds skip the release shader step.
 
 ### Version baseline
 
@@ -108,9 +108,24 @@ macOS 27.0.0, Apple M4, Retina (scale 2.0), release build, commit `d551d65`, 5 r
 
 The 50 MP footprint regression is attributed to the M3-03 background histogram pass walking all 204 mmap'd prepared tiles (the idle footprint *improved* from 141.0 to 108.0 MB). The 189.0 MB steady figure still sits inside the ADR 0001 amended ceiling (≤ 199 MB steady / ≤ 249 MB peak), but breaches the ≤ 160 MB regression gate and the ≤ 150 MB product target; both are recorded here as misses without changing them. The first run of each scenario is cold-FS (e.g. 732.0 ms idle window, 384.4 ms `info`) and the medians above are the warm 5-run medians.
 
+### v0.1.0+post-M3 — Windows GUI baseline (M1-14, Windows)
+
+Windows 11† build 26300, Intel i5-11400, x64, release build (`x86_64-pc-windows-gnu`, rustc 1.100.1), commit `67b6946` (GPUI shell on Windows, M1-16), 5 runs, 2026-12-24. Raw data: [docs/benchmarks/v0.1.0-post-m3-windows.json](benchmarks/v0.1.0-post-m3-windows.json). Same 8688×5792 prepared tile directory as the macOS run (`benches/gen_prepared.py`, 206 files); `benches/gui.ps1` now reports working set instead of macOS `phys_footprint`, so memory figures are not directly comparable across platforms.
+
+| Surface | Metric | Measured | Target / gate | Verdict |
+| --- | --- | --- | --- | --- |
+| GUI | idle peak working set (steady) | **68.03 MB** (62.98 MB) | ≤ 40 MB idle window; ≤ 140 MB default profile | **MISS** on 40 MB (same GPUI baseline class as macOS); PASS on 140 MB |
+| GUI | process start → window visible, idle | **284.5 ms** (min 257.6) | < 200 ms; ≤ 200 ms gate | **MISS** — reported, not adjusted |
+| GUI | process start → window visible, 50 MP prepared tiles | **253.2 ms** (min 249.1) | < 200 ms; ≤ 230 ms gate | **MISS** on both — reported, not adjusted |
+| GUI | 50 MP peak working set (steady) | **88.23 MB** (83.12 MB) | ≤ 150 MB peak; ≤ 160 MB gate | PASS on Windows working set (metric differs from macOS `phys_footprint`) |
+| GUI | 50 MP working set over idle | **+20.2 MB** peak (+20.1 MB steady) | ≤ 5 MB stretch; ≤ 60 MB ADR 0001 relative | MISS on stretch; PASS on ADR 0001 relative |
+| Binaries | `peekaboo-gui` | **4.58 MiB** (4,797,440 bytes) | ≤ 4.0 MiB | **MISS** — reported, not adjusted |
+
+No CLI/MCP numbers were re-measured on Windows in this refresh; the earlier Windows CLI rows below (commit `801a142`) remain the reference for the CLI. The window-visible runs were 257.6–330.5 ms (idle) and 249.1–285.7 ms (50 MP) with no ~4 s Huorong stall in this sample; the † caveat still applies to this machine.
+
 ### Regression gates (ceilings)
 
-These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. The current HEAD records a miss on the GUI 50 MP `phys_footprint` ceiling (189.0 MB vs ≤ 160 MB) in [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14-macos); all other gates pass.
+These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. The current HEAD records a miss on the macOS GUI 50 MP `phys_footprint` ceiling (189.0 MB vs ≤ 160 MB) in [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14-macos). The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.
 
 | Surface | Metric | Gate |
 | --- | --- | --- |
@@ -179,6 +194,8 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 | 2026-12-23 | d551d65 | macOS 27.0.0, Apple M4, release build | `peekaboo` binary size | **3.08 MiB** (3,231,792 bytes) |
 | 2026-12-23 | d551d65 | macOS 27.0.0, Apple M4, release build | `info` on deterministic 1024×1024 PNG, peak RSS / wall | median **3.06 MB** / **6.00 ms**, 5 runs |
 | 2026-12-23 | d551d65 | macOS 27.0.0, Apple M4, release build | GUI window visible idle / 50 MP prepared; `phys_footprint` idle / 50 MP | **164.2 / 219.6 ms**; **108.0 / 189.0 MB**, 5 runs |
+| 2026-12-24 | 67b6946 | Windows 11† build 26300, i5-11400, release (`x86_64-pc-windows-gnu`, rustc 1.100.1) | `peekaboo-gui` binary size (GPUI shell on Windows, M1-16) | **4.58 MiB** (4,797,440 bytes) |
+| 2026-12-24 | 67b6946 | Windows 11† build 26300, i5-11400, release | GUI window visible idle / 50 MP prepared; peak working set idle / 50 MP | **284.5 / 253.2 ms**; **68.03 / 88.23 MB** (steady 62.98 / 83.12 MB), 5 runs |
 | 2026-12-23 | 1cd9872 | macOS, release build | binary size | 848 KB |
 | 2026-12-23 | 1cd9872 | macOS, release build | `info` on a 1024×1024 PNG, peak RSS | 2.4 MB |
 | 2026-12-23 | 1cd9872 | macOS, release build | `info` wall time | 0.28 s |
@@ -215,7 +232,7 @@ bash benches/mem.sh --runs 5 target/release/peekaboo budget
 
 Raw `mem.sh` JSON is saved in [benchmarks/linux-ci-4253d38.json](benchmarks/linux-ci-4253d38.json). Both peak-RSS medians (3.32 MB and 3.28 MB) are well below the Linux CI ceiling (≤ 12 MB); wall times include `/usr/bin/time -v` spawn overhead and are ~1.4–1.5 ms on the Xeon 6975P-C runner. Local Linux hardware numbers may be added separately when measured.
 
-**Windows measurement caveat (applies only to the Windows rows marked † above):** Huorong (`HipsDaemon`) on the JPJ machine intermittently holds process execution for ~4.0 s on random launches — reproduced on a 3-line `println!` hello-world binary too. Peak working set is unaffected (8.41–8.54 MB across runs), but wall-time medians and maxima on this machine include security-software scheduling stalls and must not be read as pure startup cost. The Linux CI numbers above were collected on GitHub-hosted Ubuntu runners without Huorong and do not carry this caveat; neither Windows nor these Linux CLI numbers satisfy the macOS Retina GUI gate.
+**Windows measurement caveat (applies only to the Windows rows marked † above):** Huorong (`HipsDaemon`) on the JPJ machine intermittently holds process execution for ~4.0 s on random launches — reproduced on a 3-line `println!` hello-world binary too. Peak working set is unaffected (8.41–8.54 MB across runs), but wall-time medians and maxima on this machine include security-software scheduling stalls and must not be read as pure startup cost. GUI window-visible times can absorb the same stall; the M1-14 sample recorded 249–331 ms across 10 runs with no ~4 s stall. The Linux CI numbers above were collected on GitHub-hosted Ubuntu runners without Huorong and do not carry this caveat; neither Windows nor these Linux CLI numbers satisfy the macOS Retina GUI gate.
 
 **50 MP JPEG thumbnail numbers** use the synthetic fixture `target/fixtures/synthetic50mp.jpg` (8688×5792, 22,565,318 bytes), generated with `spikes/m05b-gpui/target/release/gpui_viewer --gen-jpeg target/fixtures/synthetic50mp.jpg --width 8688 --height 5792`, and measured with `bash benches/mem.sh --runs 5 --out target/fixtures/thumb.json target/release/peekaboo thumb target/fixtures/synthetic50mp.jpg --size 128 --out target/fixtures/synthetic50mp_thumb.png`. The 39babd6 row is the same command on the previous full-decode implementation; 97ac4a1 decodes at 1/8 IDCT scale.
 
@@ -236,7 +253,7 @@ Raw `mem.sh` JSON is saved in [benchmarks/linux-ci-4253d38.json](benchmarks/linu
 
 **Target misses (recorded, not adjusted):** the GPUI shell baseline on the reference Retina Mac already exceeds the idle-window target (102 MB bare 800×600 vs ≤ 40 MB) and the 50 MP peak target (139 MB steady / 189 MB peak with the framebuffer and no image, vs ≤ 150 MB). [ADR 0001](adr/0001-ui-stack-and-architecture.md) Amendment 2026-12-23 replaces the absolute 60 MB gate with a baseline-relative criterion: image working set ≤ 60 MB over the measured GPUI baseline, total ≤ 199 MB steady / ≤ 249 MB peak.
 
-On current HEAD `d551d65` (M1-14 refresh), idle `phys_footprint` is **108.0 MB** (still a miss on ≤ 40 MB, PASS on ≤ 140 MB), idle cold start **164.2 ms** (PASS < 200 ms), 50 MP cold start **219.6 ms** (**miss** on < 200 ms, PASS on ≤ 230 ms gate), and 50 MP `phys_footprint` **189.0 MB** (**miss** on ≤ 150 MB target and ≤ 160 MB gate; +81.0 MB over idle after the M3-03 background histogram pass). All three misses are reported in [README.md](../README.md) and [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14-macos); none of the targets were adjusted. Windows GUI numbers are still pending: the JPJ attempt on 2026-12-24 found that `peekaboo-gui.exe` is a macOS-only stub (M1-16), so `benches/gui.ps1` cannot measure anything yet (no CI runner is used for GUI numbers).
+On current HEAD macOS `d551d65` (M1-14 refresh), idle `phys_footprint` is **108.0 MB** (still a miss on ≤ 40 MB, PASS on ≤ 140 MB), idle cold start **164.2 ms** (PASS < 200 ms), 50 MP cold start **219.6 ms** (**miss** on < 200 ms, PASS on ≤ 230 ms gate), and 50 MP `phys_footprint` **189.0 MB** (**miss** on ≤ 150 MB target and ≤ 160 MB gate; +81.0 MB over idle after the M3-03 background histogram pass). On Windows `67b6946` (JPJ, M1-14 Windows run), idle peak working set is **68.03 MB** (still a miss on ≤ 40 MB, PASS on ≤ 140 MB), idle window visible **284.5 ms** (**miss** on < 200 ms and ≤ 200 ms gate), 50 MP window visible **253.2 ms** (**miss** on < 200 ms and ≤ 230 ms gate), 50 MP peak working set **88.23 MB** (+20.2 MB over idle; PASS on ≤ 150 MB working set, metric differs from macOS `phys_footprint`), and `peekaboo-gui` **4.58 MiB** (**miss** on ≤ 4.0 MiB). All these misses are reported in [README.md](../README.md) and the two baseline sections; none of the targets were adjusted. Windows numbers were collected after **M1-16** removed the macOS-only stub (Windows release builds need `gcc` + `fxc.exe`, see above); no CI runner is used for GUI numbers.
 
 **100k thumbnail scroll target:** met for the strip subsystem — the headless harness peaks at 23.59 MB RSS / 21.55 MiB footprint while sweeping 100k entries (cache bounded at 12.0 MiB, 202 entries). The full GPUI shell baseline is tracked separately in the version baselines; with a 100k folder the shell adds +7.5 MB RSS / +19 MB footprint over its idle baseline (measured with the display locked, see note above).
 

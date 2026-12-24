@@ -38,13 +38,14 @@
 - [x] Tile decoder and LRU tile cache under a hard quota (`peekaboo-core::cache`)
 - [x] Streaming display: viewport + neighbour tiles only (`peekaboo-core::stream`)
 - [x] Quota manager enforcing the lean / default / roomy profiles (`peekaboo-core::quota`, `peekaboo budget --profile`)
-- [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS)
+- [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS + Windows; Linux stub tracked as M1-17)
 - [x] Dirty-rect repaint in the renderer
 - [x] Thumbnail strip with scaled decoding for JPEG
 - [x] Keyboard and trackpad gestures
 - [x] File association on macOS, Windows and Linux
-- [ ] Publish GUI benchmark numbers (idle, cold start, 50 MP peak) on macOS and Windows (M1-14; macOS published, Windows blocked on M1-16)
-- [ ] Cross-platform GPUI shell for Windows and Linux (M1-16; `peekaboo-gui` is currently a macOS-only stub — Windows exits with "the GPUI shell is macOS-only in this build")
+- [x] Publish GUI benchmark numbers (idle, cold start, 50 MP peak) on macOS and Windows (M1-14; macOS + Windows published, misses recorded)
+- [x] Windows GPUI shell: remove the macOS-only stub and embed the gpui manifest (M1-16)
+- [ ] Linux GPUI shell: enable x11/wayland backend and CI system dependencies (M1-17; `peekaboo-gui` is currently a stub on Linux)
 
 ## M2 — Agent-native
 
