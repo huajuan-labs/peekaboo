@@ -1748,7 +1748,14 @@ title = "Viewing excellence spec: five dimensions, human/agent parity matrix, sh
 milestone = "M3"
 area = "docs"
 priority = "P1"
-status = "open"
+status = "done"
+session = "mac-viewing"
+claimed_at = "2026-12-24"
+verified_at = "2026-12-24"
+verified_head = "a69a217"
+done_at = "2026-12-24"
+commit = "a69a217"
+notes = "docs/VIEWING.md landed (2ac44ae, 6242e09), merged into main via 1a10909, linked from README documentation table in a69a217; lint passes"
 source = "docs/VIEWING.md"
 acceptance = [
   "docs/VIEWING.md states the five viewing dimensions (fast, clear, exact, complete, frugal) with a human/agent column for each",
