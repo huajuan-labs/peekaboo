@@ -11,9 +11,16 @@ use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
 /// Logical-pixel step for one arrow-key pan.
 pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
-    Budget, ExifData, Framebuffer, Histogram, ImageInfo, IngestCache, IngestFirstFrame,
-    PreparedImage, Profile, ThumbnailCacheStats, ThumbnailImage, ThumbnailStrip, TileGrid,
-    Viewport, ingest_first_frame, inspect, read_exif,
+    Adjust, AdjustLut, Budget, EditOp, EditRect, ExifData, Framebuffer, Histogram, ImageInfo,
+    IngestCache, IngestFirstFrame, PreparedImage, Profile, ThumbnailCacheStats, ThumbnailImage,
+    ThumbnailStrip, TileGrid, Viewport, ingest_first_frame, inspect, read_exif,
+};
+
+/// Neutral edit parameters (no brightness/contrast change, colour kept).
+const DEFAULT_ADJUST: Adjust = Adjust {
+    brightness: 0,
+    contrast: 0,
+    grayscale: false,
 };
 
 use crate::theme;
@@ -39,6 +46,17 @@ pub enum Command {
     ToggleFullscreen,
     CycleScanScope,
     ToggleGrouping,
+    EditCrop,
+    EditMosaic,
+    ToggleGrayscale,
+    BrightnessDown,
+    BrightnessUp,
+    ContrastDown,
+    ContrastUp,
+    UndoEdit,
+    RedoEdit,
+    ClearEdits,
+    ExportEdited,
     Quit,
 }
 
@@ -196,6 +214,17 @@ impl Command {
             "F" => Some(Command::ToggleFullscreen),
             "g" => Some(Command::CycleScanScope),
             "G" => Some(Command::ToggleGrouping),
+            "c" => Some(Command::EditCrop),
+            "m" => Some(Command::EditMosaic),
+            "t" => Some(Command::ToggleGrayscale),
+            "j" => Some(Command::BrightnessDown),
+            "k" => Some(Command::BrightnessUp),
+            "n" => Some(Command::ContrastDown),
+            "N" => Some(Command::ContrastUp),
+            "z" => Some(Command::UndoEdit),
+            "Z" => Some(Command::RedoEdit),
+            "x" => Some(Command::ClearEdits),
+            "e" => Some(Command::ExportEdited),
             "escape" => Some(Command::Quit),
             _ => None,
         }
@@ -319,6 +348,61 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::ToggleGrouping,
     },
     Shortcut {
+        key: "C",
+        label: "裁剪（拖拽选区 · Enter 应用）",
+        command: Command::EditCrop,
+    },
+    Shortcut {
+        key: "M",
+        label: "马赛克（拖拽选区）",
+        command: Command::EditMosaic,
+    },
+    Shortcut {
+        key: "T",
+        label: "灰度开关",
+        command: Command::ToggleGrayscale,
+    },
+    Shortcut {
+        key: "J",
+        label: "亮度 −",
+        command: Command::BrightnessDown,
+    },
+    Shortcut {
+        key: "K",
+        label: "亮度 +",
+        command: Command::BrightnessUp,
+    },
+    Shortcut {
+        key: "N",
+        label: "对比度 −",
+        command: Command::ContrastDown,
+    },
+    Shortcut {
+        key: "⇧N",
+        label: "对比度 +",
+        command: Command::ContrastUp,
+    },
+    Shortcut {
+        key: "Z",
+        label: "撤销编辑",
+        command: Command::UndoEdit,
+    },
+    Shortcut {
+        key: "⇧Z",
+        label: "重做编辑",
+        command: Command::RedoEdit,
+    },
+    Shortcut {
+        key: "X",
+        label: "清除全部编辑",
+        command: Command::ClearEdits,
+    },
+    Shortcut {
+        key: "E",
+        label: "导出编辑副本",
+        command: Command::ExportEdited,
+    },
+    Shortcut {
         key: "Esc",
         label: "关闭",
         command: Command::Quit,
@@ -375,6 +459,16 @@ pub struct ShellState {
     scan_scope: ScanScope,
     /// Whether folder separators are shown in the strip.
     grouping: Grouping,
+    /// Non-destructive edit parameters (EDIT-02): brightness/contrast/grayscale.
+    edit_adjust: Adjust,
+    /// Crop / mosaic ops in source-image pixels, applied after the adjust.
+    edit_ops: Vec<EditOp>,
+    /// Undo history snapshots of `(edit_adjust, edit_ops)`.
+    edit_undo: Vec<(Adjust, Vec<EditOp>)>,
+    /// Redo history snapshots.
+    edit_redo: Vec<(Adjust, Vec<EditOp>)>,
+    /// Interactive crop selection currently outlined on the canvas (not yet committed).
+    pub pending_crop_overlay: Option<EditRect>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -408,6 +502,11 @@ impl ShellState {
             immersive: false,
             scan_scope: ScanScope::Folder,
             grouping: Grouping::Flat,
+            edit_adjust: DEFAULT_ADJUST,
+            edit_ops: Vec::new(),
+            edit_undo: Vec::new(),
+            edit_redo: Vec::new(),
+            pending_crop_overlay: None,
         }
     }
 
@@ -563,6 +662,7 @@ impl ShellState {
             .and_then(|path| read_exif(path).ok().flatten())
             .filter(|data| !data.entries.is_empty());
         self.histogram = None;
+        self.reset_edits();
         self.viewport = Viewport::new(grid.image_w, grid.image_h);
         self.image = Some(prepared);
         self.zoom_initialized = false;
@@ -668,6 +768,7 @@ impl ShellState {
         self.info = Some(info);
         self.exif = None;
         self.histogram = None;
+        self.reset_edits();
         self.reset_viewport(width, height);
         self.image = Some(prepared);
         self.dirty = true;
@@ -686,8 +787,15 @@ impl ShellState {
             .info
             .as_ref()
             .is_none_or(|current| (current.width, current.height) != (info.width, info.height));
+        let same_source = self
+            .info
+            .as_ref()
+            .is_some_and(|current| current.path == info.path);
         let (width, height) = (info.width, info.height);
         let source_path = PathBuf::from(&info.path);
+        if !same_source {
+            self.reset_edits();
+        }
         self.info = Some(info);
         self.histogram = None;
         if dims_changed || self.image.is_none() {
@@ -957,6 +1065,40 @@ impl ShellState {
             }
             Command::PrevThumbnail => return self.step_thumbnail(-1),
             Command::NextThumbnail => return self.step_thumbnail(1),
+            Command::ToggleGrayscale => {
+                if self.info.is_none() {
+                    return false;
+                }
+                return self.toggle_grayscale();
+            }
+            Command::BrightnessDown => {
+                if self.info.is_none() {
+                    return false;
+                }
+                return self.nudge_brightness(-10);
+            }
+            Command::BrightnessUp => {
+                if self.info.is_none() {
+                    return false;
+                }
+                return self.nudge_brightness(10);
+            }
+            Command::ContrastDown => {
+                if self.info.is_none() {
+                    return false;
+                }
+                return self.nudge_contrast(-10);
+            }
+            Command::ContrastUp => {
+                if self.info.is_none() {
+                    return false;
+                }
+                return self.nudge_contrast(10);
+            }
+            Command::UndoEdit => return self.undo_edit(),
+            Command::RedoEdit => return self.redo_edit(),
+            Command::ClearEdits => return self.clear_edits(),
+            Command::EditCrop | Command::EditMosaic | Command::ExportEdited => return false,
             Command::PanLeft => return self.pan_by(ARROW_PAN_STEP, 0.0),
             Command::PanRight => return self.pan_by(-ARROW_PAN_STEP, 0.0),
             Command::PanUp => return self.pan_by(0.0, ARROW_PAN_STEP),
@@ -997,6 +1139,17 @@ impl ShellState {
             | Command::ToggleFullscreen
             | Command::CycleScanScope
             | Command::ToggleGrouping
+            | Command::EditCrop
+            | Command::EditMosaic
+            | Command::ToggleGrayscale
+            | Command::BrightnessDown
+            | Command::BrightnessUp
+            | Command::ContrastDown
+            | Command::ContrastUp
+            | Command::UndoEdit
+            | Command::RedoEdit
+            | Command::ClearEdits
+            | Command::ExportEdited
             | Command::Quit => unreachable!("handled above"),
         }
         self.viewport.clamp_center(image_w, image_h);
@@ -1011,12 +1164,21 @@ impl ShellState {
     /// that must be uploaded. An idle frame returns `None`: nothing is drawn and nothing is
     /// uploaded. With no image open the canvas stays cleared and the shell keeps showing
     /// its empty-state placeholder, so nothing is uploaded either.
+    ///
+    /// When non-destructive edits or a pending crop selection are active the framebuffer
+    /// is repainted in full and the preview layer is applied on top (adjust LUT, mosaic
+    /// blocks, crop dim overlay), so the preview never compounds edits frame after frame.
     pub fn render_frame(&mut self) -> Option<PixelRect> {
+        let repaint_all = self.edits_active() || self.pending_crop_overlay.is_some();
         if let Some(image) = &mut self.image {
+            if repaint_all {
+                self.framebuffer.mark_all_dirty();
+            }
             let _ = image.render_dirty(&mut self.framebuffer, &self.viewport, self.scale_factor);
         } else {
             self.framebuffer.clear(peekaboo_core::BACKGROUND_RGB);
         }
+        self.apply_preview_edits();
         self.dirty = false;
         if self.image.is_some() {
             self.framebuffer.take_dirty_rect()
@@ -1026,12 +1188,467 @@ impl ShellState {
         }
     }
 
+    fn edit_snapshot(&self) -> (Adjust, Vec<EditOp>) {
+        (self.edit_adjust, self.edit_ops.clone())
+    }
+
+    fn push_edit_history(&mut self) {
+        self.edit_undo.push(self.edit_snapshot());
+        self.edit_redo.clear();
+    }
+
+    fn mark_edits_changed(&mut self) {
+        self.dirty = true;
+        self.framebuffer.mark_all_dirty();
+    }
+
+    pub fn edit_adjust(&self) -> Adjust {
+        self.edit_adjust
+    }
+
+    /// Number of active edits shown in the sidebar (adjust counts as one).
+    pub fn edit_op_count(&self) -> usize {
+        self.edit_ops.len() + usize::from(self.edit_adjust != DEFAULT_ADJUST)
+    }
+
+    pub fn edits_active(&self) -> bool {
+        self.edit_adjust != DEFAULT_ADJUST || !self.edit_ops.is_empty()
+    }
+
+    /// Full ordered op list for export: a single Adjust op (when non-neutral) followed by
+    /// the crop/mosaic ops in the order they were added.
+    pub fn all_edit_ops(&self) -> Vec<EditOp> {
+        let mut ops = Vec::with_capacity(self.edit_ops.len() + 1);
+        if self.edit_adjust != DEFAULT_ADJUST {
+            ops.push(EditOp::Adjust {
+                brightness: self.edit_adjust.brightness,
+                contrast: self.edit_adjust.contrast,
+                grayscale: self.edit_adjust.grayscale,
+            });
+        }
+        ops.extend(self.edit_ops.iter().copied());
+        ops
+    }
+
+    pub fn can_undo_edit(&self) -> bool {
+        !self.edit_undo.is_empty()
+    }
+
+    pub fn can_redo_edit(&self) -> bool {
+        !self.edit_redo.is_empty()
+    }
+
+    pub fn undo_edit(&mut self) -> bool {
+        let Some(previous) = self.edit_undo.pop() else {
+            return false;
+        };
+        self.edit_redo.push(self.edit_snapshot());
+        self.edit_adjust = previous.0;
+        self.edit_ops = previous.1;
+        self.mark_edits_changed();
+        true
+    }
+
+    pub fn redo_edit(&mut self) -> bool {
+        let Some(next) = self.edit_redo.pop() else {
+            return false;
+        };
+        self.edit_undo.push(self.edit_snapshot());
+        self.edit_adjust = next.0;
+        self.edit_ops = next.1;
+        self.mark_edits_changed();
+        true
+    }
+
+    pub fn clear_edits(&mut self) -> bool {
+        if !self.edits_active() {
+            return false;
+        }
+        self.push_edit_history();
+        self.edit_adjust = DEFAULT_ADJUST;
+        self.edit_ops.clear();
+        self.mark_edits_changed();
+        true
+    }
+
+    /// Drops the edit stack and history when a different image is opened.
+    pub fn reset_edits(&mut self) {
+        self.edit_adjust = DEFAULT_ADJUST;
+        self.edit_ops.clear();
+        self.edit_undo.clear();
+        self.edit_redo.clear();
+        self.pending_crop_overlay = None;
+    }
+
+    /// Updates the interactive crop outline (in source-image pixels) shown on the canvas.
+    pub fn set_pending_crop_overlay(&mut self, rect: Option<EditRect>) {
+        self.pending_crop_overlay = rect;
+        self.dirty = true;
+        self.framebuffer.mark_all_dirty();
+    }
+
+    /// After committing a crop, centres and fits the view on the cropped area so the
+    /// user immediately sees the result while the full original stays exportable.
+    pub fn focus_crop_region(&mut self, rect: EditRect) {
+        let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+        if fb_w < 16 || fb_h < 16 {
+            return;
+        }
+        let canvas_w = fb_w as f32 / self.scale_factor.max(0.01) * 0.85;
+        let canvas_h = fb_h as f32 / self.scale_factor.max(0.01) * 0.85;
+        let fit_x = canvas_w / rect.width.max(1) as f32;
+        let fit_y = canvas_h / rect.height.max(1) as f32;
+        self.viewport.zoom = fit_x.min(fit_y).clamp(0.02, 8.0);
+        self.viewport.center_x = rect.x as f32 + rect.width as f32 * 0.5;
+        self.viewport.center_y = rect.y as f32 + rect.height as f32 * 0.5;
+        if let Some(info) = &self.info {
+            self.viewport.clamp_center(info.width, info.height);
+        }
+        self.dirty = true;
+        self.framebuffer.mark_all_dirty();
+    }
+
+    pub fn nudge_brightness(&mut self, delta: i16) -> bool {
+        let value = (self.edit_adjust.brightness + delta).clamp(-100, 100);
+        if value == self.edit_adjust.brightness {
+            return false;
+        }
+        self.push_edit_history();
+        self.edit_adjust.brightness = value;
+        self.mark_edits_changed();
+        true
+    }
+
+    pub fn nudge_contrast(&mut self, delta: i16) -> bool {
+        let value = (self.edit_adjust.contrast + delta).clamp(-100, 100);
+        if value == self.edit_adjust.contrast {
+            return false;
+        }
+        self.push_edit_history();
+        self.edit_adjust.contrast = value;
+        self.mark_edits_changed();
+        true
+    }
+
+    pub fn toggle_grayscale(&mut self) -> bool {
+        self.push_edit_history();
+        self.edit_adjust.grayscale = !self.edit_adjust.grayscale;
+        self.mark_edits_changed();
+        true
+    }
+
+    pub fn add_crop(&mut self, rect: EditRect) -> Result<(), String> {
+        let info = self.info.as_ref().ok_or_else(|| "未打开图片".to_string())?;
+        let rect = clamp_edit_rect(rect, info.width, info.height)
+            .ok_or_else(|| "裁剪区域无效".to_string())?;
+        self.push_edit_history();
+        self.edit_ops.push(EditOp::Crop {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        });
+        self.mark_edits_changed();
+        Ok(())
+    }
+
+    pub fn add_mosaic(&mut self, rect: EditRect, block: u32) -> Result<(), String> {
+        if block < peekaboo_core::MIN_MOSAIC_BLOCK {
+            return Err("马赛克块太小".into());
+        }
+        let info = self.info.as_ref().ok_or_else(|| "未打开图片".to_string())?;
+        let rect = clamp_edit_rect(rect, info.width, info.height)
+            .ok_or_else(|| "马赛克区域无效".to_string())?;
+        self.push_edit_history();
+        self.edit_ops.push(EditOp::Mosaic {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            block,
+        });
+        self.mark_edits_changed();
+        Ok(())
+    }
+
+    /// Last (winning) crop rect in source-image pixels, clamped to the image.
+    pub fn last_crop(&self) -> Option<EditRect> {
+        let info = self.info.as_ref()?;
+        self.edit_ops.iter().rev().find_map(|op| match *op {
+            EditOp::Crop {
+                x,
+                y,
+                width,
+                height,
+            } => clamp_edit_rect(
+                EditRect {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                info.width,
+                info.height,
+            ),
+            _ => None,
+        })
+    }
+
+    /// Inputs for exporting an edited copy: `(tiles_dir, grid, ops, source_path)`.
+    pub fn export_edit_job(&self) -> Result<(PathBuf, TileGrid, Vec<EditOp>, PathBuf), String> {
+        let info = self.info.as_ref().ok_or_else(|| "未打开图片".to_string())?;
+        let image = self
+            .image
+            .as_ref()
+            .ok_or_else(|| "没有可导出的图片".to_string())?;
+        if image.is_preview_only() {
+            return Err("高清瓦片还在准备中，请稍后再导出".into());
+        }
+        if !self.edits_active() {
+            return Err("还没有编辑内容".into());
+        }
+        Ok((
+            image.tiles_dir().to_path_buf(),
+            image.grid(),
+            self.all_edit_ops(),
+            PathBuf::from(&info.path),
+        ))
+    }
+
+    /// Applies the edit stack to the framebuffer for live preview.
+    fn apply_preview_edits(&mut self) {
+        if !self.edits_active() && self.pending_crop_overlay.is_none() {
+            return;
+        }
+        let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+        if fb_w == 0 || fb_h == 0 {
+            return;
+        }
+        let Some(info) = &self.info else {
+            return;
+        };
+        let (image_w, image_h) = (info.width, info.height);
+        let adjust = self.edit_adjust;
+        let ops = self.edit_ops.clone();
+        let viewport = self.viewport;
+        let scale_factor = self.scale_factor;
+        let crop = self.pending_crop_overlay;
+        let rgba = self.framebuffer.rgba_mut();
+        if adjust.brightness != 0 || adjust.contrast != 0 || adjust.grayscale {
+            AdjustLut::from_adjust(&adjust).apply(rgba);
+        }
+        for op in &ops {
+            if let EditOp::Mosaic {
+                x,
+                y,
+                width,
+                height,
+                block,
+            } = *op
+            {
+                apply_mosaic_preview(
+                    rgba,
+                    (fb_w, fb_h),
+                    (image_w, image_h),
+                    &viewport,
+                    scale_factor,
+                    EditRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    block,
+                );
+            }
+        }
+        if let Some(crop) = crop {
+            apply_crop_overlay(rgba, fb_w, fb_h, &viewport, scale_factor, crop);
+        }
+    }
+
     pub fn zoom_percent(&self) -> i32 {
         (self.viewport.zoom * 100.0).round() as i32
     }
 
     pub fn framebuffer_mb(&self) -> f64 {
         self.framebuffer.rgba().len() as f64 / (1024.0 * 1024.0)
+    }
+}
+
+/// Clamps a source-image rect to the image, returning `None` when it is empty or starts
+/// outside the image.
+fn clamp_edit_rect(rect: EditRect, image_w: u32, image_h: u32) -> Option<EditRect> {
+    if rect.width == 0 || rect.height == 0 || rect.x >= image_w || rect.y >= image_h {
+        return None;
+    }
+    let x1 = rect.x.saturating_add(rect.width).min(image_w);
+    let y1 = rect.y.saturating_add(rect.height).min(image_h);
+    (x1 > rect.x && y1 > rect.y).then_some(EditRect {
+        x: rect.x,
+        y: rect.y,
+        width: x1 - rect.x,
+        height: y1 - rect.y,
+    })
+}
+
+/// Maps a source-image rect to a clamped framebuffer rect `(x0, y0, x1, y1)` (handles
+/// 90-degree rotation and zoom).
+fn source_rect_to_fb(
+    viewport: &Viewport,
+    fb_w: u32,
+    fb_h: u32,
+    scale_factor: f32,
+    rect: EditRect,
+) -> Option<(u32, u32, u32, u32)> {
+    let (min_x, min_y, max_x, max_y) = viewport.image_rect_to_fb_bounds(
+        (rect.x, rect.y, rect.width, rect.height),
+        fb_w,
+        fb_h,
+        scale_factor,
+    );
+    let x0 = (min_x.floor().clamp(0.0, fb_w as f32)) as u32;
+    let y0 = (min_y.floor().clamp(0.0, fb_h as f32)) as u32;
+    let x1 = (max_x.ceil().clamp(0.0, fb_w as f32)) as u32;
+    let y1 = (max_y.ceil().clamp(0.0, fb_h as f32)) as u32;
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// Pixelates a source rect directly on the framebuffer for live preview.
+fn apply_mosaic_preview(
+    rgba: &mut [u8],
+    fb_size: (u32, u32),
+    image_size: (u32, u32),
+    viewport: &Viewport,
+    scale_factor: f32,
+    rect: EditRect,
+    block: u32,
+) {
+    let (fb_w, fb_h) = fb_size;
+    let (image_w, image_h) = image_size;
+    if block < peekaboo_core::MIN_MOSAIC_BLOCK {
+        return;
+    }
+    let Some(rect) = clamp_edit_rect(rect, image_w, image_h) else {
+        return;
+    };
+    let (vis_l, vis_t, vis_r, vis_b) = viewport.visible_rect(fb_w, fb_h, scale_factor);
+    let x0 = (vis_l.floor().max(0.0) as u32).max(rect.x);
+    let y0 = (vis_t.floor().max(0.0) as u32).max(rect.y);
+    let x1 = (vis_r.ceil().max(0.0) as u32).min(rect.x + rect.width);
+    let y1 = (vis_b.ceil().max(0.0) as u32).min(rect.y + rect.height);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let first_bx = (x0 - rect.x) / block;
+    let last_bx = (x1 - 1 - rect.x) / block;
+    let first_by = (y0 - rect.y) / block;
+    let last_by = (y1 - 1 - rect.y) / block;
+    let stride = fb_w as usize * 4;
+    for by in first_by..=last_by {
+        let sy = rect.y + by * block;
+        let sh = block.min(rect.y + rect.height - sy);
+        for bx in first_bx..=last_bx {
+            let sx = rect.x + bx * block;
+            let sw = block.min(rect.x + rect.width - sx);
+            let Some((fx0, fy0, fx1, fy1)) = source_rect_to_fb(
+                viewport,
+                fb_w,
+                fb_h,
+                scale_factor,
+                EditRect {
+                    x: sx,
+                    y: sy,
+                    width: sw,
+                    height: sh,
+                },
+            ) else {
+                continue;
+            };
+            let (mut sr, mut sg, mut sb, mut sa, mut count) = (0_u64, 0_u64, 0_u64, 0_u64, 0_u64);
+            for fy in fy0..fy1 {
+                let row = fy as usize * stride;
+                for fx in fx0..fx1 {
+                    let i = row + fx as usize * 4;
+                    sr += u64::from(rgba[i]);
+                    sg += u64::from(rgba[i + 1]);
+                    sb += u64::from(rgba[i + 2]);
+                    sa += u64::from(rgba[i + 3]);
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let avg = [
+                ((sr + count / 2) / count) as u8,
+                ((sg + count / 2) / count) as u8,
+                ((sb + count / 2) / count) as u8,
+                ((sa + count / 2) / count) as u8,
+            ];
+            for fy in fy0..fy1 {
+                let row = fy as usize * stride;
+                for fx in fx0..fx1 {
+                    let i = row + fx as usize * 4;
+                    rgba[i..i + 4].copy_from_slice(&avg);
+                }
+            }
+        }
+    }
+}
+
+/// Dims everything outside the crop rect and draws a thin light border around it.
+fn apply_crop_overlay(
+    rgba: &mut [u8],
+    fb_w: u32,
+    fb_h: u32,
+    viewport: &Viewport,
+    scale_factor: f32,
+    crop: EditRect,
+) {
+    let Some((x0, y0, x1, y1)) = source_rect_to_fb(viewport, fb_w, fb_h, scale_factor, crop) else {
+        return;
+    };
+    let stride = fb_w as usize * 4;
+    for fy in 0..fb_h {
+        let row = fy as usize * stride;
+        let inside_y = fy >= y0 && fy < y1;
+        for fx in 0..fb_w {
+            if inside_y && fx >= x0 && fx < x1 {
+                continue;
+            }
+            let i = row + fx as usize * 4;
+            for channel in &mut rgba[i..i + 3] {
+                *channel = (u32::from(*channel) * 35 / 100) as u8;
+            }
+        }
+    }
+    let thickness = 2_u32;
+    let set_white = |rgba: &mut [u8], fx: u32, fy: u32| {
+        if fx < fb_w && fy < fb_h {
+            let i = fy as usize * stride + fx as usize * 4;
+            rgba[i..i + 3].copy_from_slice(&[245, 245, 247]);
+        }
+    };
+    for fy in y0.saturating_sub(thickness)..y0.min(fb_h) {
+        for fx in x0.saturating_sub(thickness)..(x1 + thickness).min(fb_w) {
+            set_white(rgba, fx, fy);
+        }
+    }
+    for fy in y1.min(fb_h)..(y1 + thickness).min(fb_h) {
+        for fx in x0.saturating_sub(thickness)..(x1 + thickness).min(fb_w) {
+            set_white(rgba, fx, fy);
+        }
+    }
+    for fx in x0.saturating_sub(thickness)..x0.min(fb_w) {
+        for fy in y0..y1.min(fb_h) {
+            set_white(rgba, fx, fy);
+        }
+    }
+    for fx in x1.min(fb_w)..(x1 + thickness).min(fb_w) {
+        for fy in y0..y1.min(fb_h) {
+            set_white(rgba, fx, fy);
+        }
     }
 }
 
@@ -1104,6 +1721,17 @@ mod tests {
             Command::ToggleFullscreen,
             Command::CycleScanScope,
             Command::ToggleGrouping,
+            Command::EditCrop,
+            Command::EditMosaic,
+            Command::ToggleGrayscale,
+            Command::BrightnessDown,
+            Command::BrightnessUp,
+            Command::ContrastDown,
+            Command::ContrastUp,
+            Command::UndoEdit,
+            Command::RedoEdit,
+            Command::ClearEdits,
+            Command::ExportEdited,
             Command::Quit,
         ] {
             assert!(
@@ -1676,6 +2304,217 @@ mod tests {
         assert_eq!(state.render_frame(), None);
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&cache_root).unwrap();
+    }
+
+    #[test]
+    fn edits_adjust_undo_redo_clear_and_reset_behave_non_destructively() {
+        let mut state = ShellState::new(Profile::Lean);
+        // Without an image, adjust shortcuts do nothing.
+        assert!(!state.apply(Command::BrightnessUp));
+        assert!(!state.apply(Command::ToggleGrayscale));
+        assert!(!state.edits_active());
+
+        state.info = Some(test_image_info(1024, 1024));
+        assert!(state.apply(Command::BrightnessUp));
+        assert_eq!(state.edit_adjust().brightness, 10);
+        assert!(state.apply(Command::ContrastDown));
+        assert_eq!(state.edit_adjust().contrast, -10);
+        assert!(state.apply(Command::ToggleGrayscale));
+        assert!(state.edit_adjust().grayscale);
+        assert_eq!(state.edit_op_count(), 1);
+        assert_eq!(state.all_edit_ops().len(), 1);
+
+        // Clamps at +/-100.
+        for _ in 0..20 {
+            state.nudge_brightness(10);
+        }
+        assert_eq!(state.edit_adjust().brightness, 100);
+        assert!(!state.nudge_brightness(10));
+
+        let crop = EditRect {
+            x: 100,
+            y: 120,
+            width: 300,
+            height: 200,
+        };
+        state.add_crop(crop).unwrap();
+        state.add_mosaic(crop, 8).unwrap();
+        assert_eq!(state.edit_op_count(), 3);
+        assert!(state.can_undo_edit());
+        assert!(state.undo_edit());
+        assert!(state.can_redo_edit());
+        assert!(state.redo_edit());
+        assert!(state.clear_edits());
+        assert!(!state.edits_active());
+        // Clear is itself undoable.
+        assert!(state.undo_edit());
+        assert!(state.edits_active());
+
+        state.reset_edits();
+        assert!(!state.edits_active());
+        assert!(!state.can_undo_edit());
+        assert!(!state.can_redo_edit());
+        assert!(state.pending_crop_overlay.is_none());
+    }
+
+    #[test]
+    fn crop_rects_clamp_and_focus_viewport_and_export_job_requires_tiles() {
+        let mut state = ShellState::new(Profile::Lean);
+        assert!(state.export_edit_job().is_err());
+        state.info = Some(test_image_info(1024, 1024));
+        assert!(
+            state
+                .add_crop(EditRect {
+                    x: 1000,
+                    y: 0,
+                    width: 100,
+                    height: 50,
+                })
+                .is_ok()
+        );
+        assert_eq!(
+            state.last_crop(),
+            Some(EditRect {
+                x: 1000,
+                y: 0,
+                width: 24,
+                height: 50,
+            })
+        );
+        assert!(
+            state
+                .add_crop(EditRect {
+                    x: 2000,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                })
+                .is_err()
+        );
+        assert!(
+            state
+                .add_mosaic(
+                    EditRect {
+                        x: 10,
+                        y: 10,
+                        width: 50,
+                        height: 50,
+                    },
+                    1,
+                )
+                .is_err()
+        );
+
+        state.set_canvas(800, 600, 1.0);
+        state.focus_crop_region(EditRect {
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 100,
+        });
+        assert!((state.viewport.center_x - 200.0).abs() < 0.01);
+        assert!((state.viewport.center_y - 150.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn preview_edits_apply_once_per_frame_and_do_not_compound_on_redraw() {
+        let dir = temp_dir("edit-preview-src");
+        let cache_root = temp_dir("edit-preview-cache");
+        let cache = IngestCache::new(&cache_root);
+        let png_path = dir.join("input.png");
+        image::RgbImage::from_pixel(64, 64, image::Rgb([100, 100, 100]))
+            .save(&png_path)
+            .unwrap();
+        let mut state = ShellState::new(Profile::Lean);
+        state
+            .open_image_sync(&png_path, &cache)
+            .expect("sync open fixture");
+        state.set_canvas(320, 240, 1.0);
+        let _ = state.render_frame();
+
+        assert!(state.toggle_grayscale());
+        assert!(state.nudge_brightness(20));
+        assert!(state.needs_render());
+        let first = state.render_frame().expect("edited frame repaints");
+        assert!(first.width() > 0);
+        let after_first = state.framebuffer.rgba().to_vec();
+        // Re-render with unchanged view must produce identical pixels (no compounding).
+        state.dirty = true;
+        state.framebuffer.mark_all_dirty();
+        let second = state.render_frame().expect("second repaint");
+        assert_eq!(second, first);
+        assert_eq!(state.framebuffer.rgba(), after_first.as_slice());
+
+        // Pending crop overlay dims corners, and clearing it restores base image.
+        assert!(state.clear_edits());
+        let _ = state.render_frame();
+        let clean = state.framebuffer.rgba().to_vec();
+        state.set_pending_crop_overlay(Some(EditRect {
+            x: 16,
+            y: 16,
+            width: 32,
+            height: 32,
+        }));
+        let _ = state.render_frame();
+        assert_ne!(state.framebuffer.rgba(), clean.as_slice());
+        state.set_pending_crop_overlay(None);
+        let _ = state.render_frame();
+        assert_eq!(state.framebuffer.rgba(), clean.as_slice());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&cache_root).unwrap();
+    }
+
+    #[test]
+    fn export_job_rejects_preview_only_and_switching_images_resets_edits() {
+        let dir = temp_dir("edit-preview-only-src");
+        let cache_root = temp_dir("edit-preview-only-cache");
+        let cache = IngestCache::new(&cache_root);
+        let png_path = dir.join("preview.png");
+        image::RgbImage::from_pixel(256, 256, image::Rgb([10, 200, 30]))
+            .save(&png_path)
+            .unwrap();
+        let mut state = ShellState::new(Profile::Lean);
+        if let Ok(IngestFirstFrame::Preview { info, preview, .. }) =
+            ingest_first_frame(&png_path, &cache, Profile::Lean)
+        {
+            state.show_preview(info, &preview, &png_path);
+            assert!(state.is_preview_only());
+            assert!(state.export_edit_job().is_err());
+            state
+                .add_crop(EditRect {
+                    x: 0,
+                    y: 0,
+                    width: 100,
+                    height: 100,
+                })
+                .unwrap();
+            let err = state.export_edit_job().unwrap_err();
+            assert!(err.contains("高清瓦片"), "unexpected error: {err}");
+        }
+        // Switching to a different image clears the edit stack.
+        assert!(state.edits_active());
+        let other_path = dir.join("other.png");
+        image::RgbImage::from_pixel(128, 128, image::Rgb([50, 60, 70]))
+            .save(&other_path)
+            .unwrap();
+        state
+            .open_image_sync(&other_path, &cache)
+            .expect("sync open other image");
+        assert!(!state.edits_active());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&cache_root).unwrap();
+    }
+
+    fn test_image_info(w: u32, h: u32) -> ImageInfo {
+        ImageInfo {
+            path: String::new(),
+            width: w,
+            height: h,
+            format: "PNG".to_string(),
+            bytes: 0,
+            color_type: "RGBA8".to_string(),
+        }
     }
 
     /// Acceptance: the shell contains no decoding, caching or viewport math.

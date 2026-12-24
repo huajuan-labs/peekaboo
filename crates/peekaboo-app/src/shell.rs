@@ -20,11 +20,13 @@ use gpui::{
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
-    DecodeLimits, Histogram, IngestCache, IngestFirstFrame, PixelRect, Profile, StripScan,
-    ThumbnailStrip, histogram_tiles, ingest_first_frame, is_supported_image_name, read_exif,
+    DecodeLimits, EditRect, Histogram, IngestCache, IngestFirstFrame, PixelRect, Profile,
+    StripScan, ThumbnailStrip, histogram_tiles, ingest_first_frame, is_supported_image_name,
+    read_exif,
 };
 
 use crate::codec_bridge;
+use crate::edit_export;
 use crate::parent_dir;
 use crate::plugins;
 use crate::state::{
@@ -35,6 +37,13 @@ use crate::theme;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
 const STRIP_OVERSCAN: usize = 2;
+
+/// Active canvas editing tool (EDIT-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditTool {
+    Crop,
+    Mosaic,
+}
 
 /// Upper bound for one local OCR run (Vision's first model load can take a few seconds).
 const OCR_TIMEOUT: Duration = Duration::from_secs(120);
@@ -219,6 +228,21 @@ struct ShellView {
     last_prefs_save: Option<Instant>,
     /// Last window frame seen by the bounds observer (initial frame is not saved).
     last_observed_bounds: Option<crate::prefs::WindowBounds>,
+    /// Active editing tool (crop / mosaic drag selection).
+    edit_tool: Option<EditTool>,
+    /// Selection rectangle in source-image pixels while dragging or awaiting Enter.
+    edit_selection: Option<EditRect>,
+    /// Framebuffer-space drag anchor while selecting with an edit tool.
+    edit_drag_start: Option<(f32, f32)>,
+    /// Export/edit status message shown in the sidebar.
+    edit_message: Option<String>,
+    export_in_flight: bool,
+    /// Canvas origin in window logical pixels and physical scale for pointer mapping.
+    canvas_origin_x: f32,
+    canvas_origin_y: f32,
+    canvas_scale: f32,
+    canvas_fb_w: u32,
+    canvas_fb_h: u32,
     focus_handle: FocusHandle,
 }
 
@@ -255,6 +279,16 @@ impl ShellView {
             prefs: crate::prefs::Preferences::default(),
             last_prefs_save: None,
             last_observed_bounds: None,
+            edit_tool: None,
+            edit_selection: None,
+            edit_drag_start: None,
+            edit_message: None,
+            export_in_flight: false,
+            canvas_origin_x: 0.0,
+            canvas_origin_y: 0.0,
+            canvas_scale: 1.0,
+            canvas_fb_w: 0,
+            canvas_fb_h: 0,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -427,6 +461,19 @@ impl ShellView {
     }
 
     fn dispatch(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(command, Command::EditCrop | Command::EditMosaic) {
+            let tool = if command == Command::EditCrop {
+                EditTool::Crop
+            } else {
+                EditTool::Mosaic
+            };
+            self.toggle_edit_tool(tool, window, cx);
+            return;
+        }
+        if command == Command::ExportEdited {
+            self.export_edited(cx);
+            return;
+        }
         if command == Command::ToggleFullscreen {
             window.toggle_fullscreen();
             self.state.toggle_immersive();
@@ -505,6 +552,11 @@ impl ShellView {
         self.open_epoch = self.open_epoch.wrapping_add(1);
         let epoch = self.open_epoch;
         self.reset_ocr();
+        self.edit_tool = None;
+        self.edit_selection = None;
+        self.edit_drag_start = None;
+        self.edit_message = None;
+        self.state.pending_crop_overlay = None;
         self.opening_path = Some(path.clone());
         self.state.set_selected_path(path.clone());
         self.state.set_open_error(None);
@@ -1017,9 +1069,42 @@ impl ShellView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.platform && event.keystroke.key.eq_ignore_ascii_case("o") {
-            self.open_dialog(false, cx);
-            return;
+        if event.keystroke.modifiers.platform {
+            let key = event.keystroke.key.as_str();
+            if key.eq_ignore_ascii_case("o") {
+                self.open_dialog(false, cx);
+                return;
+            }
+            if key.eq_ignore_ascii_case("z") && self.state.info.is_some() {
+                self.state.apply(if event.keystroke.modifiers.shift {
+                    Command::RedoEdit
+                } else {
+                    Command::UndoEdit
+                });
+                if self.state.needs_render()
+                    && let Some(dirty) = self.state.render_frame()
+                {
+                    self.upload(dirty, window);
+                }
+                cx.notify();
+                return;
+            }
+            if key.eq_ignore_ascii_case("z") {
+                return;
+            }
+        }
+        if self.edit_tool.is_some() || self.state.pending_crop_overlay.is_some() {
+            if event.keystroke.key == "escape" {
+                self.cancel_edit_tool(cx);
+                return;
+            }
+            if event.keystroke.key == "enter"
+                && self.edit_tool == Some(EditTool::Crop)
+                && self.edit_selection.is_some()
+            {
+                self.apply_pending_crop(window, cx);
+                return;
+            }
         }
         let command = Command::from_key(event.keystroke.key.as_str()).or_else(|| {
             event
@@ -1037,9 +1122,27 @@ impl ShellView {
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window);
+        if let Some(tool) = self.edit_tool {
+            if self.state.info.is_none() {
+                return;
+            }
+            if let Some(fb) = self.window_to_fb(event.position, false) {
+                self.edit_drag_start = Some(fb);
+                if tool == EditTool::Crop {
+                    self.edit_selection = None;
+                    self.state.set_pending_crop_overlay(None);
+                } else {
+                    self.edit_selection = None;
+                }
+                cx.notify();
+                return;
+            }
+            // Click on the surrounding chrome area in edit mode neither pans nor draws.
+            return;
+        }
         self.drag_last = Some(event.position);
     }
 
@@ -1057,6 +1160,17 @@ impl ShellView {
                 cx.notify();
             }
         }
+        if self.edit_drag_start.is_some() {
+            if let Some(fb) = self.window_to_fb(event.position, true) {
+                let sel = self.selection_from_fb_points(self.edit_drag_start.unwrap_or(fb), fb);
+                self.edit_selection = sel;
+                if self.edit_tool == Some(EditTool::Crop) {
+                    self.state.set_pending_crop_overlay(sel);
+                }
+                cx.notify();
+            }
+            return;
+        }
         let Some(last) = self.drag_last else {
             return;
         };
@@ -1070,10 +1184,60 @@ impl ShellView {
 
     fn on_window_mouse_up(
         &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        event: &MouseUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
+        if let Some(start) = self.edit_drag_start.take() {
+            let end = self.window_to_fb(event.position, true).unwrap_or(start);
+            let selection = self
+                .selection_from_fb_points(start, end)
+                .filter(|rect| rect.width >= 2 && rect.height >= 2);
+            match self.edit_tool {
+                Some(EditTool::Mosaic) => {
+                    self.edit_selection = None;
+                    self.edit_tool = None;
+                    match selection {
+                        Some(rect) => {
+                            let min_side = rect.width.min(rect.height).max(2);
+                            let block = (min_side / 12).clamp(8, 64);
+                            match self.state.add_mosaic(rect, block) {
+                                Ok(()) => {
+                                    self.edit_message = Some(format!(
+                                        "已加马赛克 {}×{} · 再按 M 可继续涂抹",
+                                        rect.width, rect.height
+                                    ));
+                                }
+                                Err(err) => self.edit_message = Some(err),
+                            }
+                        }
+                        None => {
+                            self.edit_message =
+                                Some("选区太小，请拖出一个更大的区域再打码".to_string());
+                        }
+                    }
+                    if self.state.needs_render()
+                        && let Some(dirty) = self.state.render_frame()
+                    {
+                        self.upload(dirty, window);
+                    }
+                    cx.notify();
+                    return;
+                }
+                Some(EditTool::Crop) => {
+                    self.edit_selection = selection;
+                    self.state.set_pending_crop_overlay(selection);
+                    self.edit_message = Some(if selection.is_some() {
+                        "选好了：按 Enter 或点「应用裁剪」，Esc 取消重选".to_string()
+                    } else {
+                        "在画面上拖拽框选要保留的区域".to_string()
+                    });
+                    cx.notify();
+                    return;
+                }
+                None => {}
+            }
+        }
         self.drag_last = None;
     }
 
@@ -1510,6 +1674,461 @@ impl ShellView {
         body.into_any_element()
     }
 
+    fn toggle_edit_tool(&mut self, tool: EditTool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.info.is_none() {
+            self.edit_message = Some("先打开一张图片再编辑".to_string());
+            cx.notify();
+            return;
+        }
+        self.focus_handle.focus(window);
+        if self.edit_tool == Some(tool) {
+            self.cancel_edit_tool(cx);
+            return;
+        }
+        self.edit_tool = Some(tool);
+        self.edit_selection = None;
+        self.edit_drag_start = None;
+        self.state.set_pending_crop_overlay(None);
+        self.edit_message = Some(match tool {
+            EditTool::Crop => "裁剪：在图片上拖拽框选保留区域".to_string(),
+            EditTool::Mosaic => "马赛克：在图片上拖拽要模糊的区域".to_string(),
+        });
+        cx.notify();
+    }
+
+    fn cancel_edit_tool(&mut self, cx: &mut Context<Self>) {
+        self.edit_tool = None;
+        self.edit_selection = None;
+        self.edit_drag_start = None;
+        self.state.set_pending_crop_overlay(None);
+        self.edit_message = None;
+        cx.notify();
+    }
+
+    fn apply_pending_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window);
+        let Some(rect) = self.edit_selection else {
+            self.edit_message = Some("请先在画面上拖拽框选要保留的区域".to_string());
+            cx.notify();
+            return;
+        };
+        match self.state.add_crop(rect) {
+            Ok(()) => {
+                self.state.set_pending_crop_overlay(None);
+                self.state.focus_crop_region(rect);
+                self.edit_selection = None;
+                self.edit_tool = None;
+                self.edit_message = Some(format!(
+                    "已裁剪为 {}×{}（原图未改，可撤销）",
+                    rect.width, rect.height
+                ));
+            }
+            Err(err) => self.edit_message = Some(err),
+        }
+        if self.state.needs_render()
+            && let Some(dirty) = self.state.render_frame()
+        {
+            self.upload(dirty, window);
+        }
+        cx.notify();
+    }
+
+    fn export_edited(&mut self, cx: &mut Context<Self>) {
+        if self.export_in_flight {
+            return;
+        }
+        let job = self.state.export_edit_job();
+        let (tiles_dir, grid, ops, source_path) = match job {
+            Ok(job) => job,
+            Err(err) => {
+                self.edit_message = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        self.export_in_flight = true;
+        self.edit_message = Some("正在导出编辑副本…".to_string());
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    edit_export::export_edited_copy(
+                        &tiles_dir,
+                        grid,
+                        &ops,
+                        &source_path,
+                        edit_export::MAX_EXPORT_BYTES,
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.export_in_flight = false;
+                view.edit_message = Some(match result {
+                    Ok(exported) => {
+                        view.refresh_strip_after_export();
+                        format!(
+                            "已导出 {}（{}×{}），原图未改",
+                            exported.path.display(),
+                            exported.width,
+                            exported.height
+                        )
+                    }
+                    Err(err) => format!("导出失败：{err}"),
+                });
+                cx.notify();
+            });
+        });
+        task.detach();
+    }
+
+    fn refresh_strip_after_export(&mut self) {
+        if self.state.folder().is_some() {
+            self.state.invalidate_strip();
+            self.strip_requested = None;
+        }
+    }
+
+    /// Window point → framebuffer physical point. When `clamp_to_canvas` is false, returns
+    /// `None` if the pointer is outside the canvas rectangle.
+    fn window_to_fb(&self, position: Point<Pixels>, clamp_to_canvas: bool) -> Option<(f32, f32)> {
+        let lx = position.x.to_f64() as f32 - self.canvas_origin_x;
+        let ly = position.y.to_f64() as f32 - self.canvas_origin_y;
+        let scale = self.canvas_scale.max(0.01);
+        let w = self.canvas_fb_w as f32 / scale;
+        let h = self.canvas_fb_h as f32 / scale;
+        if !clamp_to_canvas && (lx < 0.0 || ly < 0.0 || lx > w || ly > h) {
+            return None;
+        }
+        if self.canvas_fb_w == 0 || self.canvas_fb_h == 0 {
+            return None;
+        }
+        Some((
+            (lx * scale).clamp(0.0, self.canvas_fb_w as f32),
+            (ly * scale).clamp(0.0, self.canvas_fb_h as f32),
+        ))
+    }
+
+    /// Two framebuffer points → axis-aligned source-image pixel rect (clamped, non-empty).
+    fn selection_from_fb_points(&self, a: (f32, f32), b: (f32, f32)) -> Option<EditRect> {
+        let info = self.state.info.as_ref()?;
+        let (x, y, width, height) = self.state.viewport.fb_drag_to_image_rect(
+            a,
+            b,
+            self.canvas_fb_w,
+            self.canvas_fb_h,
+            self.canvas_scale.max(0.01),
+            (info.width, info.height),
+        )?;
+        Some(EditRect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    /// Active selection outline in canvas-local logical pixels `(x, y, w, h)`.
+    fn selection_logical_bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let rect = self.edit_selection?;
+        if rect.width == 0 || rect.height == 0 {
+            return None;
+        }
+        let (min_x, min_y, max_x, max_y) = self.state.viewport.image_rect_to_fb_bounds(
+            (rect.x, rect.y, rect.width, rect.height),
+            self.canvas_fb_w,
+            self.canvas_fb_h,
+            self.canvas_scale.max(0.01),
+        );
+        let sf = self.canvas_scale.max(0.01);
+        Some((
+            min_x / sf,
+            min_y / sf,
+            (max_x - min_x) / sf,
+            (max_y - min_y) / sf,
+        ))
+    }
+
+    fn edit_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_image = self.state.info.is_some();
+        let has_selection = self.edit_selection.is_some() && self.edit_tool == Some(EditTool::Crop);
+        let adjust = self.state.edit_adjust();
+        let mut row1 = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .child(self.sidebar_action(
+                "edit-crop",
+                if self.edit_tool == Some(EditTool::Crop) {
+                    "裁剪中…"
+                } else {
+                    "裁剪 C"
+                },
+                has_image,
+                cx,
+                |this, window, cx| this.dispatch(Command::EditCrop, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-mosaic",
+                if self.edit_tool == Some(EditTool::Mosaic) {
+                    "打码中…"
+                } else {
+                    "马赛克 M"
+                },
+                has_image,
+                cx,
+                |this, window, cx| this.dispatch(Command::EditMosaic, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-export",
+                if self.export_in_flight {
+                    "导出中…"
+                } else {
+                    "导出副本"
+                },
+                has_image && !self.export_in_flight,
+                cx,
+                |this, _window, cx| this.export_edited(cx),
+            ));
+        let mut row2 = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .child(self.sidebar_action(
+                "edit-bright-down",
+                "亮度− J",
+                has_image && adjust.brightness > -100,
+                cx,
+                |this, window, cx| this.dispatch(Command::BrightnessDown, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-bright-up",
+                "亮度+ K",
+                has_image && adjust.brightness < 100,
+                cx,
+                |this, window, cx| this.dispatch(Command::BrightnessUp, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-contrast-down",
+                "对比− N",
+                has_image && adjust.contrast > -100,
+                cx,
+                |this, window, cx| this.dispatch(Command::ContrastDown, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-contrast-up",
+                "对比+ ⇧N",
+                has_image && adjust.contrast < 100,
+                cx,
+                |this, window, cx| this.dispatch(Command::ContrastUp, window, cx),
+            ));
+        row2 = row2.child(self.sidebar_action(
+            "edit-grayscale",
+            if adjust.grayscale {
+                "彩色 T"
+            } else {
+                "灰度 T"
+            },
+            has_image,
+            cx,
+            |this, window, cx| this.dispatch(Command::ToggleGrayscale, window, cx),
+        ));
+        let mut row3 = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .child(self.sidebar_action(
+                "edit-undo",
+                "撤销",
+                self.state.can_undo_edit(),
+                cx,
+                |this, window, cx| this.dispatch(Command::UndoEdit, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-redo",
+                "重做",
+                self.state.can_redo_edit(),
+                cx,
+                |this, window, cx| this.dispatch(Command::RedoEdit, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-clear",
+                "清除",
+                self.state.edits_active(),
+                cx,
+                |this, window, cx| this.dispatch(Command::ClearEdits, window, cx),
+            ));
+        if has_selection {
+            row1 = row1.child(self.sidebar_action(
+                "edit-apply-crop",
+                "应用裁剪",
+                true,
+                cx,
+                |this, window, cx| this.apply_pending_crop(window, cx),
+            ));
+            row3 = row3.child(self.sidebar_action(
+                "edit-cancel-tool",
+                "取消",
+                true,
+                cx,
+                |this, _window, cx| this.cancel_edit_tool(cx),
+            ));
+        }
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(row1)
+            .child(row2)
+            .child(row3);
+        if has_image {
+            let crop_info = self
+                .state
+                .last_crop()
+                .map(|rect| format!(" · 裁剪后 {}×{}", rect.width, rect.height))
+                .unwrap_or_default();
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(format!(
+                        "亮度 {:+} · 对比度 {:+} · 已编辑 {} 项{}",
+                        adjust.brightness,
+                        adjust.contrast,
+                        self.state.edit_op_count(),
+                        crop_info
+                    )),
+            );
+        }
+        if let Some(message) = &self.edit_message {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(message.clone()),
+            );
+        }
+        body.child(
+            div()
+                .text_size(px(theme::TYPE_MICRO))
+                .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                .child("非破坏性编辑 · 导出为新文件（…-edited.png/jpg），不覆盖原图"),
+        )
+        .into_any_element()
+    }
+
+    /// High-contrast floating edit toolbar on the canvas so light editing is reachable
+    /// without first opening the sidebar.
+    fn edit_toolbar_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.state.info.is_none() || (self.state.immersive() && !self.immersive_reveal) {
+            return None;
+        }
+        let active = |tool: EditTool| self.edit_tool == Some(tool);
+        let tool_button =
+            |id: &'static str, label: &'static str, command: Command, is_active: bool| {
+                div()
+                    .id(id)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(theme::CONTROL_MD))
+                    .px(px(theme::SPACE_3))
+                    .rounded_md()
+                    .bg(rgb(if is_active {
+                        theme::ACCENT
+                    } else {
+                        theme::BG_CONTROL
+                    }))
+                    .border_1()
+                    .border_color(rgb(if is_active {
+                        theme::ACCENT
+                    } else {
+                        theme::BORDER_SUBTLE
+                    }))
+                    .cursor_pointer()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                        this.dispatch(command, window, cx);
+                    }))
+                    .child(label)
+            };
+        let mut pill = div()
+            .id("canvas-edit-pill")
+            .absolute()
+            .top(px(theme::CANVAS_OVERLAY_INSET
+                + theme::CONTROL_MD
+                + theme::SPACE_2))
+            .left(px(theme::CANVAS_OVERLAY_INSET))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_1))
+            .p(px(theme::SPACE_1))
+            .rounded_md()
+            .bg(rgb(theme::BG_CONTROL_ACTIVE))
+            .border_1()
+            .border_color(rgb(theme::BORDER_STRONG))
+            .child(tool_button(
+                "pill-crop",
+                if active(EditTool::Crop) {
+                    "退出裁剪"
+                } else {
+                    "裁剪"
+                },
+                Command::EditCrop,
+                active(EditTool::Crop),
+            ))
+            .child(tool_button(
+                "pill-mosaic",
+                if active(EditTool::Mosaic) {
+                    "退出打码"
+                } else {
+                    "马赛克"
+                },
+                Command::EditMosaic,
+                active(EditTool::Mosaic),
+            ))
+            .child(tool_button("pill-undo", "撤销", Command::UndoEdit, false))
+            .child(tool_button(
+                "pill-export",
+                "导出副本",
+                Command::ExportEdited,
+                false,
+            ));
+        if self.state.edits_active() {
+            pill = pill.child(
+                div()
+                    .px(px(theme::SPACE_2))
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(format!("已编辑 {}", self.state.edit_op_count())),
+            );
+        }
+        if self.edit_selection.is_some() && active(EditTool::Crop) {
+            pill = pill.child(
+                div()
+                    .id("pill-apply-crop")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(theme::CONTROL_MD))
+                    .px(px(theme::SPACE_3))
+                    .rounded_md()
+                    .bg(rgb(theme::ACCENT))
+                    .cursor_pointer()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
+                        this.apply_pending_crop(window, cx);
+                    }))
+                    .child("应用裁剪"),
+            );
+        }
+        Some(pill.into_any_element())
+    }
+
     fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement =
             match &self.image {
@@ -1665,6 +2284,37 @@ impl ShellView {
             );
         }
 
+        if let Some(pill) = self.edit_toolbar_pill(cx) {
+            canvas = canvas.child(pill);
+        }
+        if self.edit_tool == Some(EditTool::Mosaic)
+            && let Some((x, y, w, h)) = self.selection_logical_bounds()
+        {
+            canvas = canvas.child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(w))
+                    .h(px(h))
+                    .border_2()
+                    .border_color(rgb(theme::ACCENT)),
+            );
+        }
+
+        let hint = match self.edit_tool {
+            Some(EditTool::Crop) => {
+                "裁剪：在图片上拖拽框选 · Enter / 点「应用裁剪」确认 · Esc 取消 · ⌘Z 撤销"
+                    .to_string()
+            }
+            Some(EditTool::Mosaic) => {
+                "马赛克：在要模糊的区域按住拖一下松开即可 · Esc 退出打码".to_string()
+            }
+            None => {
+                "左上角可轻编辑/打码 · 右下角缩放/适应 · 拖拽平移 · 空格 适应 · 1 实际大小 · R 旋转"
+                    .to_string()
+            }
+        };
         canvas.child(
             div()
                 .absolute()
@@ -1672,7 +2322,7 @@ impl ShellView {
                 .left(px(theme::CANVAS_OVERLAY_INSET))
                 .text_size(px(theme::TYPE_CAPTION))
                 .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                .child("右下角可缩放/适应 · 拖拽平移 · 滚轮/捏合缩放 · 空格 适应 · 1 实际大小 · R 旋转 · Esc 关闭"),
+                .child(hint),
         )
     }
 
@@ -1827,6 +2477,7 @@ impl ShellView {
             ));
 
         let mut sections: Vec<AnyElement> = vec![
+            section("编辑", self.edit_section_body(cx)).into_any_element(),
             section("视图与交互", view_settings).into_any_element(),
             section("图像信息", info_body).into_any_element(),
         ];
@@ -2284,6 +2935,15 @@ impl Render for ShellView {
         let canvas_h = (win_h - titlebar_h - strip_bottom).max(1.0);
         let fb_w = (canvas_w * scale).round().max(1.0) as u32;
         let fb_h = (canvas_h * scale).round().max(1.0) as u32;
+        self.canvas_origin_x = if strip_visible && strip_position == StripPosition::Left {
+            strip_side
+        } else {
+            0.0
+        };
+        self.canvas_origin_y = titlebar_h;
+        self.canvas_scale = scale;
+        self.canvas_fb_w = fb_w;
+        self.canvas_fb_h = fb_h;
         self.state.set_canvas(fb_w, fb_h, scale);
         if self.state.needs_render()
             && let Some(dirty) = self.state.render_frame()

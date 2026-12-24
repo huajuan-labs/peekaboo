@@ -219,6 +219,56 @@ impl Viewport {
         (self.center_x + ux, self.center_y + uy)
     }
 
+    /// Image-space axis-aligned rect `(x, y, w, h)` → physical framebuffer bounds
+    /// `(left, top, right, bottom)` (not clamped; handles rotation and zoom).
+    pub fn image_rect_to_fb_bounds(
+        &self,
+        rect: (u32, u32, u32, u32),
+        fb_w: u32,
+        fb_h: u32,
+        scale_factor: f32,
+    ) -> (f32, f32, f32, f32) {
+        let (rx, ry, rw, rh) = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
+        let corners = [(rx, ry), (rx + rw, ry), (rx, ry + rh), (rx + rw, ry + rh)];
+        let mut left = f32::INFINITY;
+        let mut top = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        let mut bottom = f32::NEG_INFINITY;
+        for (ix, iy) in corners {
+            let (fx, fy) = self.image_to_fb(ix, iy, fb_w, fb_h, scale_factor);
+            left = left.min(fx);
+            top = top.min(fy);
+            right = right.max(fx);
+            bottom = bottom.max(fy);
+        }
+        (left, top, right, bottom)
+    }
+
+    /// Two framebuffer points (e.g. mouse drag start/end) → clamped integer image rect
+    /// `(x, y, w, h)` in source-image pixels. Returns `None` when the drag is degenerate
+    /// or lies completely outside the image.
+    pub fn fb_drag_to_image_rect(
+        &self,
+        a: (f32, f32),
+        b: (f32, f32),
+        fb_w: u32,
+        fb_h: u32,
+        scale_factor: f32,
+        image_size: (u32, u32),
+    ) -> Option<(u32, u32, u32, u32)> {
+        let (image_w, image_h) = image_size;
+        if image_w == 0 || image_h == 0 {
+            return None;
+        }
+        let (ax, ay) = self.fb_to_image(a.0, a.1, fb_w, fb_h, scale_factor);
+        let (bx, by) = self.fb_to_image(b.0, b.1, fb_w, fb_h, scale_factor);
+        let x0 = ax.min(bx).floor().clamp(0.0, image_w as f32) as u32;
+        let y0 = ay.min(by).floor().clamp(0.0, image_h as f32) as u32;
+        let x1 = ax.max(bx).ceil().clamp(0.0, image_w as f32) as u32;
+        let y1 = ay.max(by).ceil().clamp(0.0, image_h as f32) as u32;
+        (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+    }
+
     /// Axis-aligned image-space bounding box of the visible framebuffer:
     /// `(left, top, right, bottom)`. Under 90° / 270° rotation width and height swap.
     pub fn visible_rect(&self, fb_w: u32, fb_h: u32, scale_factor: f32) -> (f32, f32, f32, f32) {

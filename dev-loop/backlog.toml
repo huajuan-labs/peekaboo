@@ -2076,7 +2076,7 @@ title = "GUI light editing: live preview, crop overlay, mosaic drag selection, a
 milestone = "M1"
 area = "app"
 priority = "P0"
-status = "open"
+status = "done"
 depends_on = ["EDIT-01"]
 source = "docs/VIEWING.md §2; 2026-12-24 user request: 轻度图片编辑 / 马赛克 / 滤镜"
 acceptance = [
@@ -2086,6 +2086,7 @@ acceptance = [
   "Undo/redo restores the previous preview state; the UI clearly marks 已编辑 and never writes to the source file",
   "No new dependency is added to peekaboo-app; the edit model lives in peekaboo-core",
 ]
+notes = "Sidebar 编辑 section + high-contrast canvas edit pill, crop drag dim/border + Enter/Esc, mosaic drag pixelation, LUT adjust + undo/redo/clear, switch-image reset, Cmd+Z/Shift+Z; 61 app tests, clippy and audit pass."
 verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python3 dev-loop/audit.py"]
 
 [[requirement]]
@@ -2094,7 +2095,7 @@ title = "Export edited copy as PNG/JPEG next to the source without overwriting a
 milestone = "M1"
 area = "app"
 priority = "P0"
-status = "open"
+status = "done"
 depends_on = ["EDIT-01", "EDIT-02"]
 source = "2026-12-24 user request: 导出另存不改原图"
 acceptance = [
@@ -2104,6 +2105,7 @@ acceptance = [
   "HEIC/AVIF/WebP sources export through their decoded proxy without re-encoding the original format",
   "Tests cover PNG and JPEG export, no-overwrite naming, source immutability and cancel/error paths",
 ]
+notes = "edit_export::export_edited_copy composes from prepared tiles (bounded 256 MiB cap), JPEG q92 or lossless PNG, unique -edited/-edited-N naming, atomic temp+rename, never overwrites source, HEIC/AVIF/WebP export via proxy tiles to PNG; tests cover PNG/JPEG/alpha/caps/no-overwrite/immutability/preview-only errors. Installed to /Applications/Peekaboo.app and rebuilt DMG/ZIP."
 verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
 
 [[requirement]]
