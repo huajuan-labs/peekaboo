@@ -64,6 +64,7 @@
 - [x] Histogram (M3-03): tile-bounded RGB + luma histogram in `core`, `peekaboo histogram` JSON and GUI sidebar chart computed from prepared tiles
 - [ ] Color management (ICC, HDR tone mapping)
 - [ ] RAW / HEIC / AVIF / JPEG XL codecs as optional plugins or platform decoders
+  - [x] M3-06: magic-number sniffing, `unsupported_format` error and `peekaboo formats` capability report ([CODECS.md](docs/CODECS.md)); decoders still open (M3-05)
 
 ## M4 — Optional AI packs (sidecar processes)
 

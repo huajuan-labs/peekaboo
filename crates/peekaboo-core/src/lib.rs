@@ -4,6 +4,7 @@ pub mod analysis;
 pub mod cache;
 pub mod decode;
 pub mod exif;
+pub mod formats;
 pub mod histogram;
 pub mod ops;
 pub mod prepared;
@@ -21,6 +22,9 @@ pub use cache::{
 };
 pub use decode::{DecodeError, DecodeLimits, decode_limited, inspect_limited};
 pub use exif::{ExifData, ExifEntry, read_exif};
+pub use formats::{
+    FormatCapability, OptionalFormat, format_capabilities, sniff_format, sniff_path,
+};
 pub use histogram::{
     HISTOGRAM_BINS, Histogram, histogram_file, histogram_file_with_stride, histogram_from_tiles,
     histogram_tiles,

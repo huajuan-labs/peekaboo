@@ -11,6 +11,7 @@ use std::path::Path;
 
 use image::{DynamicImage, ImageDecoder, ImageReader};
 
+use crate::formats::sniff_path;
 use crate::{Budget, ImageInfo, Profile, color_name};
 
 /// Hard ceiling on either image dimension, independent of the byte budget.
@@ -102,6 +103,13 @@ pub enum DecodeError {
     },
     /// The pixel buffer the decoder would allocate exceeds the byte cap.
     AllocationExceeded { bytes: u64, max_bytes: u64 },
+    /// The file is in a format this build has no decoder for (HEIC, AVIF, JPEG XL, RAW).
+    UnsupportedFormat {
+        /// Format family name, e.g. `HEIC`.
+        format: &'static str,
+        /// Where an optional decoder can come from.
+        hint: &'static str,
+    },
     /// The underlying codec failed (truncated header, corrupt stream, codec limit, ...).
     Image(image::ImageError),
     /// The file could not be read.
@@ -124,6 +132,9 @@ impl fmt::Display for DecodeError {
                 f,
                 "decode buffer {bytes} bytes exceeds limit {max_bytes} bytes"
             ),
+            DecodeError::UnsupportedFormat { format, hint } => {
+                write!(f, "unsupported format {format}: {hint}")
+            }
             DecodeError::Image(err) => write!(f, "image decode failed: {err}"),
             DecodeError::Io(err) => write!(f, "image read failed: {err}"),
         }
@@ -152,8 +163,12 @@ impl From<std::io::Error> for DecodeError {
     }
 }
 
-/// Reads only the image header under `limits`; no pixel buffer is decoded.
+/// Reads only the image header under `limits`; no pixel buffer is decoded. Files in optional
+/// format families (HEIC, AVIF, JPEG XL, RAW) fail with [`DecodeError::UnsupportedFormat`].
 pub fn inspect_limited(path: &Path, limits: DecodeLimits) -> Result<ImageInfo, DecodeError> {
+    if let Some(format) = sniff_path(path)? {
+        return Err(format.error());
+    }
     let bytes = std::fs::metadata(path)?.len();
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     reader.limits(limits.image_limits());
@@ -176,6 +191,9 @@ pub fn inspect_limited(path: &Path, limits: DecodeLimits) -> Result<ImageInfo, D
 
 /// Decodes a full image under `limits`, checking dimensions and buffer size before allocating.
 pub fn decode_limited(path: &Path, limits: DecodeLimits) -> Result<DynamicImage, DecodeError> {
+    if let Some(format) = sniff_path(path)? {
+        return Err(format.error());
+    }
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     reader.limits(limits.image_limits());
     let decoder = reader.into_decoder()?;
@@ -340,6 +358,31 @@ mod tests {
                 "truncated header ({len} bytes) must fail cleanly, got {err}"
             );
             assert!(err.to_string().starts_with("image "));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn optional_formats_fail_with_a_named_unsupported_error() {
+        let dir = temp_dir("heic");
+        // Minimal ISO-BMFF header advertising the HEIC brand.
+        let mut heic = Vec::new();
+        heic.extend_from_slice(&24u32.to_be_bytes());
+        heic.extend_from_slice(b"ftypheic");
+        heic.extend_from_slice(&0u32.to_be_bytes());
+        heic.extend_from_slice(b"mif1heic");
+        let path = dir.join("photo.heic");
+        std::fs::write(&path, &heic).unwrap();
+
+        for err in [
+            inspect_limited(&path, DecodeLimits::default()).unwrap_err(),
+            decode_limited(&path, DecodeLimits::default()).unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, DecodeError::UnsupportedFormat { format: "HEIC", .. }),
+                "HEIC must be named as unsupported, got {err}"
+            );
+            assert!(err.to_string().starts_with("unsupported format HEIC:"));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -206,7 +206,7 @@ mod tests {
         for ty in 0..grid.tile_count_y() {
             for tx in 0..grid.tile_count_x() {
                 let mut tile = vec![0u8; 8 * 8 * 4];
-                for px in tile.chunks_exact_mut(4) {
+                for px in tile.as_chunks_mut::<4>().0 {
                     px.copy_from_slice(&[120, 60, 240, 255]);
                 }
                 std::fs::write(dir.join(format!("tile_{tx}_{ty}.rgba")), tile).unwrap();
@@ -232,7 +232,7 @@ mod tests {
             for tx in 0..grid.tile_count_x() {
                 let (w, h) = grid.tile_dims(tx, ty);
                 let mut tile = vec![0u8; (w * h * 4) as usize];
-                for px in tile.chunks_exact_mut(4) {
+                for px in tile.as_chunks_mut::<4>().0 {
                     px.copy_from_slice(&[tx as u8 * 50, ty as u8 * 60, 255, 255]);
                 }
                 std::fs::write(dir.join(format!("tile_{tx}_{ty}.rgba")), tile).unwrap();

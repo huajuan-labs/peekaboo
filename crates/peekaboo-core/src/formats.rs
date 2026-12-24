@@ -1,0 +1,348 @@
+//! Magic-number sniffing and a capability report for formats Peekaboo does not decode
+//! in-process (HEIC, AVIF, JPEG XL and camera RAW).
+//!
+//! `peekaboo-core` decodes JPEG and PNG with its built-in decoders. Files from the optional
+//! format families are recognised here from their header bytes so that every decode entry
+//! point fails with a clear [`DecodeError::UnsupportedFormat`] naming the format and the
+//! optional decoder routes, instead of a generic "failed to guess format" error. No decoder
+//! is linked into this crate; see `docs/CODECS.md` for the selection rationale.
+
+use std::io::Read;
+use std::path::Path;
+
+use serde::Serialize;
+
+use crate::decode::DecodeError;
+
+/// Number of leading bytes read when sniffing a file.
+pub const SNIFF_BYTES: usize = 64;
+
+/// Format families that need an optional decoder (OS codec or sidecar pack).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OptionalFormat {
+    /// HEIC / HEIF still images (HEVC-coded).
+    Heic,
+    /// AVIF still images (AV1-coded).
+    Avif,
+    /// JPEG XL (container or naked codestream).
+    JpegXl,
+    /// Camera RAW containers (CR2/CR3, NEF, ARW, DNG, RAF, RW2, ORF, ...).
+    Raw,
+}
+
+impl OptionalFormat {
+    /// Human- and JSON-facing format name.
+    pub fn name(self) -> &'static str {
+        match self {
+            OptionalFormat::Heic => "HEIC",
+            OptionalFormat::Avif => "AVIF",
+            OptionalFormat::JpegXl => "JPEG XL",
+            OptionalFormat::Raw => "RAW",
+        }
+    }
+
+    /// Where a decoder can come from when this build does not have one.
+    pub fn hint(self) -> &'static str {
+        match self {
+            OptionalFormat::Heic => {
+                "HEIC/HEIF is not decoded by this build; install the optional codec pack or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)"
+            }
+            OptionalFormat::Avif => {
+                "AVIF is not decoded by this build; install the optional codec pack or use an OS codec (macOS 13+ ImageIO; Windows HEIF Image Extension + AV1 Video Extension)"
+            }
+            OptionalFormat::JpegXl => {
+                "JPEG XL is not decoded by this build; install the optional codec pack or use an OS codec (Windows JPEG XL Image Extension)"
+            }
+            OptionalFormat::Raw => {
+                "camera RAW is not decoded by this build; use an OS codec (macOS ImageIO; Windows Raw Image Extension) or an external sidecar: LGPL RAW decoders never link into this binary"
+            }
+        }
+    }
+
+    /// The structured error every decode entry point returns for this format.
+    pub fn error(self) -> DecodeError {
+        DecodeError::UnsupportedFormat {
+            format: self.name(),
+            hint: self.hint(),
+        }
+    }
+}
+
+/// Extensions that mark a TIFF-based container as camera RAW rather than plain TIFF.
+const RAW_TIFF_EXTENSIONS: &[&str] = &[
+    "3fr", "ari", "arw", "cr2", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "nef", "nrw",
+    "orf", "pef", "raw", "rw2", "rwl", "sr2", "srf", "srw",
+];
+
+/// JPEG XL container signature: a 12-byte box `\0\0\0\x0cJXL \r\n\x87\n`.
+const JXL_CONTAINER_SIGNATURE: [u8; 12] = [
+    0x00, 0x00, 0x00, 0x0C, b'J', b'X', b'L', b' ', 0x0D, 0x0A, 0x87, 0x0A,
+];
+
+fn is_jxl(bytes: &[u8]) -> bool {
+    bytes.starts_with(&JXL_CONTAINER_SIGNATURE) || bytes.starts_with(&[0xFF, 0x0A])
+}
+
+/// Classify an ISO base media file (`ftyp` box): HEIC/HEIF, AVIF or Canon CR3 RAW.
+fn classify_ftyp(bytes: &[u8]) -> Option<OptionalFormat> {
+    if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    // Major brand at 8..12, minor version at 12..16, then 4-byte compatible brands.
+    let end = box_size.clamp(16, bytes.len());
+    let compatible = &bytes[16..end];
+    let (chunks, _) = compatible.as_chunks::<4>();
+    let mut crx = false;
+    let mut avif = false;
+    let mut heif = false;
+    let brands = std::iter::once(&bytes[8..12]).chain(chunks.iter().map(|chunk| chunk.as_slice()));
+    for brand in brands {
+        if brand == b"crx " || brand == b"crx\0" {
+            crx = true;
+        } else if brand == b"avif" || brand == b"avis" {
+            avif = true;
+        } else if matches!(
+            brand,
+            b"heic"
+                | b"heix"
+                | b"hevc"
+                | b"hevx"
+                | b"heim"
+                | b"heis"
+                | b"hevm"
+                | b"hevs"
+                | b"mif1"
+                | b"msf1"
+        ) {
+            heif = true;
+        }
+    }
+    if crx {
+        Some(OptionalFormat::Raw)
+    } else if avif {
+        Some(OptionalFormat::Avif)
+    } else if heif {
+        Some(OptionalFormat::Heic)
+    } else {
+        None
+    }
+}
+
+/// Camera RAW containers that are identifiable from magic bytes alone, plus TIFF-based RAW
+/// formats identified by a RAW extension (`.cr2`, `.nef`, `.dng`, ...).
+fn is_raw(bytes: &[u8], extension: Option<&str>) -> bool {
+    if bytes.starts_with(b"FUJIFILMCCD-RAW ")
+        || bytes.starts_with(b"FOVb")
+        || bytes.starts_with(b"\0MRM")
+    {
+        return true;
+    }
+    let tiff_based = bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*");
+    tiff_based && extension.is_some_and(|ext| RAW_TIFF_EXTENSIONS.contains(&ext))
+}
+
+/// Sniff header bytes (and an optional lowercase extension without the dot) for an optional
+/// format family. Returns `None` for formats outside this list (including JPEG and PNG).
+pub fn sniff_format(bytes: &[u8], extension: Option<&str>) -> Option<OptionalFormat> {
+    if is_jxl(bytes) {
+        return Some(OptionalFormat::JpegXl);
+    }
+    if let Some(format) = classify_ftyp(bytes) {
+        return Some(format);
+    }
+    if is_raw(bytes, extension) {
+        return Some(OptionalFormat::Raw);
+    }
+    None
+}
+
+/// Read the first [`SNIFF_BYTES`] of `path` and sniff it. Opening or reading errors are
+/// returned as [`DecodeError::Io`] so the existing error contract for missing files holds.
+pub fn sniff_path(path: &Path) -> Result<Option<OptionalFormat>, DecodeError> {
+    let mut head = Vec::with_capacity(SNIFF_BYTES);
+    std::fs::File::open(path)?
+        .take(SNIFF_BYTES as u64)
+        .read_to_end(&mut head)?;
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase());
+    Ok(sniff_format(&head, extension.as_deref()))
+}
+
+/// One row of the `peekaboo formats` capability report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FormatCapability {
+    /// Format family name.
+    pub format: &'static str,
+    /// Lowercase file extensions without the dot.
+    pub extensions: &'static [&'static str],
+    /// Decoder route: `builtin` (linked into this build) or `optional` (OS codec or codec pack).
+    pub decoder: &'static str,
+    /// Whether this build can decode the format right now.
+    pub available: bool,
+    /// Why the format is unavailable and where a decoder can come from; omitted when available.
+    #[serde(skip_serializing_if = "is_empty_hint")]
+    pub hint: &'static str,
+}
+
+fn is_empty_hint(hint: &&'static str) -> bool {
+    hint.is_empty()
+}
+
+const fn builtin(format: &'static str, extensions: &'static [&'static str]) -> FormatCapability {
+    FormatCapability {
+        format,
+        extensions,
+        decoder: "builtin",
+        available: true,
+        hint: "",
+    }
+}
+
+fn optional(format: OptionalFormat, extensions: &'static [&'static str]) -> FormatCapability {
+    FormatCapability {
+        format: format.name(),
+        extensions,
+        decoder: "optional",
+        available: false,
+        hint: format.hint(),
+    }
+}
+
+/// Built-in and optional format families with their decoder route and availability.
+///
+/// `available` is a build-time fact, not a runtime probe: no OS codec or sidecar pack is
+/// invoked here (see `docs/CODECS.md` for the planned platform probe).
+pub fn format_capabilities() -> Vec<FormatCapability> {
+    vec![
+        builtin("JPEG", &["jpg", "jpeg"]),
+        builtin("PNG", &["png"]),
+        optional(OptionalFormat::Heic, &["heic", "heif"]),
+        optional(OptionalFormat::Avif, &["avif"]),
+        optional(OptionalFormat::JpegXl, &["jxl"]),
+        optional(
+            OptionalFormat::Raw,
+            &[
+                "3fr", "ari", "arw", "cr2", "cr3", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos",
+                "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
+            ],
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ftyp(major: &[u8; 4], compatible: &[&[u8; 4]]) -> Vec<u8> {
+        let size = 16 + 4 * compatible.len();
+        let mut out = Vec::new();
+        out.extend_from_slice(&(size as u32).to_be_bytes());
+        out.extend_from_slice(b"ftyp");
+        out.extend_from_slice(major);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        for brand in compatible {
+            out.extend_from_slice(*brand);
+        }
+        out
+    }
+
+    #[test]
+    fn sniff_heic_avif_and_cr3_from_the_ftyp_box() {
+        assert_eq!(
+            sniff_format(&ftyp(b"heic", &[b"mif1", b"heic"]), Some("heic")),
+            Some(OptionalFormat::Heic)
+        );
+        assert_eq!(
+            sniff_format(&ftyp(b"avif", &[b"avif", b"mif1", b"miaf"]), Some("avif")),
+            Some(OptionalFormat::Avif)
+        );
+        // Generic HEIF major brand: the compatible brands decide between AVIF and HEIC.
+        assert_eq!(
+            sniff_format(&ftyp(b"mif1", &[b"avif", b"miaf"]), Some("heic")),
+            Some(OptionalFormat::Avif)
+        );
+        assert_eq!(
+            sniff_format(&ftyp(b"mif1", &[b"heic"]), Some("heic")),
+            Some(OptionalFormat::Heic)
+        );
+        // Canon CR3 uses the same container with the `crx ` brand.
+        assert_eq!(
+            sniff_format(&ftyp(b"crx ", &[b"isom", b"crx "]), Some("cr3")),
+            Some(OptionalFormat::Raw)
+        );
+        // Unrelated ISO-BMFF files (MP4) are not claimed.
+        assert_eq!(
+            sniff_format(&ftyp(b"isom", &[b"mp41", b"avc1"]), Some("mp4")),
+            None
+        );
+    }
+
+    #[test]
+    fn sniff_jpeg_xl_container_and_naked_codestream() {
+        let mut container = JXL_CONTAINER_SIGNATURE.to_vec();
+        container.extend_from_slice(&[0; 16]);
+        assert_eq!(
+            sniff_format(&container, Some("jxl")),
+            Some(OptionalFormat::JpegXl)
+        );
+        assert_eq!(
+            sniff_format(&[0xFF, 0x0A, 0x00, 0x01], Some("jxl")),
+            Some(OptionalFormat::JpegXl)
+        );
+        // JPEG (FF D8 FF) must never be confused with the JPEG XL codestream (FF 0A).
+        assert_eq!(
+            sniff_format(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0], Some("jpg")),
+            None
+        );
+    }
+
+    #[test]
+    fn sniff_raw_magic_and_tiff_extensions() {
+        assert_eq!(
+            sniff_format(b"FUJIFILMCCD-RAW 0200", Some("raf")),
+            Some(OptionalFormat::Raw)
+        );
+        assert_eq!(
+            sniff_format(b"FOVb0001", Some("x3f")),
+            Some(OptionalFormat::Raw)
+        );
+        let tiff = [b'I', b'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00];
+        assert_eq!(sniff_format(&tiff, Some("nef")), Some(OptionalFormat::Raw));
+        assert_eq!(sniff_format(&tiff, Some("dng")), Some(OptionalFormat::Raw));
+        // Plain TIFF (or TIFF without a RAW extension) is left to the normal decoder path.
+        assert_eq!(sniff_format(&tiff, Some("tif")), None);
+        assert_eq!(sniff_format(&tiff, None), None);
+    }
+
+    #[test]
+    fn supported_and_too_short_inputs_are_not_claimed() {
+        assert_eq!(sniff_format(&[], None), None);
+        assert_eq!(sniff_format(&[0xFF], Some("jpg")), None);
+        assert_eq!(
+            sniff_format(
+                &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A],
+                Some("png")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn capability_report_lists_builtin_and_optional_formats() {
+        let caps = format_capabilities();
+        let jpeg = caps.iter().find(|c| c.format == "JPEG").unwrap();
+        assert!(jpeg.available && jpeg.decoder == "builtin" && jpeg.hint.is_empty());
+        let png = caps.iter().find(|c| c.format == "PNG").unwrap();
+        assert!(png.available && png.decoder == "builtin");
+        for name in ["HEIC", "AVIF", "JPEG XL", "RAW"] {
+            let row = caps.iter().find(|c| c.format == name).unwrap();
+            assert_eq!(row.decoder, "optional");
+            assert!(!row.available);
+            assert!(!row.hint.is_empty(), "{name} needs a decoder hint");
+            assert!(!row.extensions.is_empty());
+        }
+    }
+}

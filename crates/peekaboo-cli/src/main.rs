@@ -41,6 +41,9 @@ struct ErrorOutput {
 struct ErrorDetail {
     code: &'static str,
     message: String,
+    /// Optional format family name for `unsupported_format` errors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<&'static str>,
 }
 
 /// Error with a stable machine-readable code (see docs/CLI.md).
@@ -67,21 +70,26 @@ impl fmt::Display for CliError {
 
 impl Error for CliError {}
 
-/// Classify a runtime error into a stable code and message.
-fn classify(err: &(dyn Error + 'static)) -> (&'static str, String) {
+/// Classify a runtime error into a stable code, message and optional format name.
+fn classify(err: &(dyn Error + 'static)) -> (&'static str, String, Option<&'static str>) {
     if let Some(cli) = err.downcast_ref::<CliError>() {
-        return (cli.code, cli.message.clone());
+        return (cli.code, cli.message.clone(), None);
     }
+    let mut format = None;
     let code = match err.downcast_ref::<peekaboo_core::DecodeError>() {
         Some(peekaboo_core::DecodeError::Io(_)) => "io_error",
         Some(peekaboo_core::DecodeError::DimensionsExceeded { .. })
         | Some(peekaboo_core::DecodeError::AllocationExceeded { .. }) => "limit_error",
+        Some(peekaboo_core::DecodeError::UnsupportedFormat { format: name, .. }) => {
+            format = Some(*name);
+            "unsupported_format"
+        }
         Some(peekaboo_core::DecodeError::Image(_)) => "decode_error",
         None if err.downcast_ref::<std::io::Error>().is_some() => "io_error",
         None if err.downcast_ref::<image::ImageError>().is_some() => "decode_error",
         _ => "error",
     };
-    (code, err.to_string())
+    (code, err.to_string(), format)
 }
 
 pub(crate) fn emit<T: Serialize>(value: &T, pretty: bool) {
@@ -119,6 +127,12 @@ enum Command {
     /// No pixel data is decoded.
     Info {
         path: PathBuf,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Report built-in and optional image formats with decoder route and availability.
+    Formats {
         /// Pretty-print JSON output
         #[arg(long)]
         pretty: bool,
@@ -224,6 +238,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Info { path, pretty } => {
             let info = peekaboo_core::inspect(&path)?;
             emit(&info, pretty && !compact);
+        }
+        Command::Formats { pretty } => {
+            emit(
+                &json!({
+                    "platform": std::env::consts::OS,
+                    "formats": peekaboo_core::format_capabilities(),
+                }),
+                pretty && !compact,
+            );
         }
         Command::List { dir } => {
             let images = collect_images(&dir)?;
@@ -341,11 +364,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
 fn main() {
     let cli = Cli::parse();
     if let Err(err) = run(cli) {
-        let (code, message) = classify(&*err);
+        let (code, message, format) = classify(&*err);
         eprintln!(
             "{}",
             serde_json::to_string(&ErrorOutput {
-                error: ErrorDetail { code, message },
+                error: ErrorDetail {
+                    code,
+                    message,
+                    format,
+                },
                 schema_version: SCHEMA_VERSION,
             })
             .expect("serialize error json")

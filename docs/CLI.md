@@ -2,14 +2,15 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0/M1/M2/M3/M4. Thirteen subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
+Status: M0/M1/M2/M3/M4. Fourteen subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
 
 ## Conventions
 
 - **stdout carries data only.** Every subcommand emits JSON by default; `--json` is accepted on any subcommand (before or after the name) and forces single-line compact JSON.
 - **Every JSON object carries `schema_version` (currently `1`).** Field names are stable; changes are additive within a minor version.
 - **stderr carries diagnostics as structured error JSON.** On a runtime failure the process prints `{"schema_version":1,"error":{"code":"<code>","message":"<text>"}}` to stderr and exits with code 1; stdout stays empty. Argument-parse errors from clap exit 2 with plain text.
-  - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_error`, `error` (fallback).
+  - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_error`, `error` (fallback).
+  - `unsupported_format` errors also carry `"format"` (e.g. `"HEIC"`).
 - **No pixel data is decoded unless the command says so.** `info`, `list` and `budget` are header-only; `compare` and `pick-color` decode through `DecodeLimits` / the tile pipeline.
 - Exit codes: `0` success, `1` runtime error, `2` usage/argument error.
 
@@ -42,7 +43,40 @@ Reads only the image header — width, height, colour type, format, file size �
 
 `--pretty` pretty-prints the JSON.
 
-Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Any other format fails with a `decode_error` until codecs land in M3.
+Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Other formats fail with `decode_error`; files recognised as an optional format family fail with `unsupported_format` (see [`peekaboo formats`](#peekaboo-formats---pretty)).
+
+### `peekaboo formats [--pretty]`
+
+Reports the built-in and optional image format families with their decoder route and availability. No pixel data is decoded and no OS codec or pack is invoked — `available` is a build-time fact.
+
+```json
+{
+  "platform": "windows",
+  "formats": [
+    {"format": "JPEG", "extensions": ["jpg", "jpeg"], "decoder": "builtin", "available": true},
+    {"format": "PNG", "extensions": ["png"], "decoder": "builtin", "available": true},
+    {"format": "HEIC", "extensions": ["heic", "heif"], "decoder": "optional", "available": false, "hint": "HEIC/HEIF is not decoded by this build; …"}
+  ],
+  "schema_version": 1
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `platform` | string | `std::env::consts::OS` (`windows`, `macos`, `linux`) |
+| `formats[].format` | string | family name: `JPEG`, `PNG`, `HEIC`, `AVIF`, `JPEG XL`, `RAW` |
+| `formats[].extensions` | array | lowercase extensions without the dot |
+| `formats[].decoder` | string | `builtin` or `optional` (OS codec or sidecar pack) |
+| `formats[].available` | bool | whether this build can decode the format right now |
+| `formats[].hint` | string | present only when unavailable: where a decoder can come from |
+
+Files in an optional family are detected by magic bytes and fail with:
+
+```json
+{"schema_version":1,"error":{"code":"unsupported_format","message":"unsupported format HEIC: …","format":"HEIC"}}
+```
+
+See [CODECS.md](CODECS.md) for the byte signatures and the codec selection rationale.
 
 ### `peekaboo list <DIR>`
 

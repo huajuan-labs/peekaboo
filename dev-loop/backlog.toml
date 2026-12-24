@@ -1253,6 +1253,24 @@ source = "ROADMAP.md §M3; docs/CLI.md §info"
 acceptance = ["Each codec is optional and does not grow the core binary by default", "Platform decoders are preferred where they exist", "Unsupported formats still fail cleanly"]
 verify = ["python3 dev-loop/dev_loop.py show M1-03"]
 
+[[requirement]]
+id = "M3-06"
+title = "Magic-number sniffing and capability report for HEIC / AVIF / JPEG XL / RAW"
+milestone = "M3"
+area = "core"
+priority = "P2"
+status = "in_progress"
+session = "jpj-codecs"
+claimed_at = "2026-12-24"
+depends_on = ["M1-15"]
+source = "ROADMAP.md §M3; docs/CLI.md §info; M3-05 selection draft (2026-12-24)"
+acceptance = [
+  "peekaboo info recognises HEIC / AVIF / JPEG XL / RAW by magic bytes and fails with a structured unsupported_format error naming the format and a hint, not a generic decode error",
+  "peekaboo formats reports built-in and optional formats with decoder route and availability, using no new dependencies",
+  "Tests cover the magic-number probes and the CLI error contract",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli"]
+
 # ---------------------------------------------------------------------------
 # M4 — Optional AI packs (sidecar processes)
 # ---------------------------------------------------------------------------

@@ -828,3 +828,72 @@ fn pack_commands_are_offline_opt_in_and_structured() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn formats_report_and_unsupported_format_error() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-formats-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    let formats = Command::new(bin).arg("formats").output().unwrap();
+    assert!(formats.status.success(), "stderr: {:?}", formats.stderr);
+    let report: Value = serde_json::from_slice(&formats.stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert!(!report["platform"].as_str().unwrap().is_empty());
+    let rows = report["formats"].as_array().unwrap();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|r| r["format"] == name)
+            .unwrap_or_else(|| panic!("formats report is missing {name}"))
+            .clone()
+    };
+    assert_eq!(row("JPEG")["decoder"], "builtin");
+    assert_eq!(row("JPEG")["available"], true);
+    assert!(
+        row("JPEG").get("hint").is_none(),
+        "available formats carry no hint"
+    );
+    assert_eq!(row("PNG")["available"], true);
+    for name in ["HEIC", "AVIF", "JPEG XL", "RAW"] {
+        let r = row(name);
+        assert_eq!(r["decoder"], "optional", "{name}");
+        assert_eq!(r["available"], false, "{name}");
+        assert!(
+            r["hint"]
+                .as_str()
+                .unwrap()
+                .contains("not decoded by this build"),
+            "{name} hint must explain the missing decoder"
+        );
+    }
+
+    // A HEIC header must fail with a named structured error, not a generic decode error.
+    let mut heic = Vec::new();
+    heic.extend_from_slice(&24u32.to_be_bytes());
+    heic.extend_from_slice(b"ftypheic");
+    heic.extend_from_slice(&0u32.to_be_bytes());
+    heic.extend_from_slice(b"mif1heic");
+    let path = dir.join("photo.heic");
+    std::fs::write(&path, &heic).unwrap();
+    let out = Command::new(bin)
+        .args(["info", path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let err = assert_error_json(&out, "unsupported_format");
+    assert_eq!(err["error"]["format"], "HEIC");
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("unsupported format HEIC:")
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
