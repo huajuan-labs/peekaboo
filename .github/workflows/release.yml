@@ -32,22 +32,11 @@ jobs:
           VERSION="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
           sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Info.plist"
       - name: Icon
+        # Pre-generated from vector design/logo/peekaboo.svg via design/logo/export_icons.swift
+        # (each iconset size rendered natively, never upscaled from 256px).
         run: |
           APP=dist/Peekaboo.app/Contents
-          ICONSET=dist/Peekaboo.iconset
-          mkdir -p "$ICONSET"
-          SRC=packaging/linux/peekaboo.png
-          sips -z 16 16 "$SRC" --out "$ICONSET/icon_16x16.png" >/dev/null
-          sips -z 32 32 "$SRC" --out "$ICONSET/icon_16x16@2x.png" >/dev/null
-          sips -z 32 32 "$SRC" --out "$ICONSET/icon_32x32.png" >/dev/null
-          sips -z 64 64 "$SRC" --out "$ICONSET/icon_32x32@2x.png" >/dev/null
-          sips -z 128 128 "$SRC" --out "$ICONSET/icon_128x128.png" >/dev/null
-          sips -z 256 256 "$SRC" --out "$ICONSET/icon_128x128@2x.png" >/dev/null
-          sips -z 256 256 "$SRC" --out "$ICONSET/icon_256x256.png" >/dev/null
-          sips -z 512 512 "$SRC" --out "$ICONSET/icon_256x256@2x.png" >/dev/null
-          sips -z 512 512 "$SRC" --out "$ICONSET/icon_512x512.png" >/dev/null
-          sips -z 1024 1024 "$SRC" --out "$ICONSET/icon_512x512@2x.png" >/dev/null
-          iconutil -c icns "$ICONSET" -o "$APP/Resources/Peekaboo.icns"
+          cp packaging/macos/Peekaboo.icns "$APP/Resources/Peekaboo.icns"
       - name: Ad-hoc sign and package
         run: |
           codesign --force --deep --sign - dist/Peekaboo.app
@@ -143,7 +132,7 @@ jobs:
           Copy-Item target/release/peekaboo.exe dist/Peekaboo/
           Copy-Item target/release/peekaboo-mcp.exe dist/Peekaboo/
           if (Test-Path target/release/peekaboo-gui.exe) { Copy-Item target/release/peekaboo-gui.exe dist/Peekaboo/ }
-          Copy-Item README.md, LICENSE, NOTICE, packaging/windows/associate.ps1 dist/Peekaboo/
+          Copy-Item README.md, LICENSE, NOTICE, packaging/windows/associate.ps1, packaging/windows/peekaboo.ico dist/Peekaboo/
           Compress-Archive -Path dist/Peekaboo -DestinationPath dist/Peekaboo-windows-x86_64.zip -Force
           $hash = (Get-FileHash dist/Peekaboo-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  Peekaboo-windows-x86_64.zip" | Set-Content dist/SHA256SUMS-windows-x86_64.txt

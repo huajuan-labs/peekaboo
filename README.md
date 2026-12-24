@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="design/logo/peekaboo.png" alt="Peekaboo logo" width="160" height="160">
+</p>
+
 # Peekaboo
 
 **English** | [简体中文](README.zh-CN.md)
