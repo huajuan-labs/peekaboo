@@ -78,6 +78,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md) | UI stack decision: GPUI confirmed, CPUI gated out, gate criteria and amendments |
 | [docs/CLI.md](docs/CLI.md) | every subcommand, JSON fields, exit codes |
 | [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md) | CLI/MCP contract, read-only default, planned MCP tools |
+| [docs/VIEWING.md](docs/VIEWING.md) | viewing excellence: five dimensions, human/agent parity, shared view state, scanning / index / cache / associations / zoom / format policy |
 | [`skills/peekaboo/SKILL.md`](skills/peekaboo/SKILL.md) | host-neutral agent skill for the JSON CLI and MCP stdio server |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | toolchain, commands, layout, dependency rules, fixtures |
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | how to measure, version baselines, regression gates, stretch targets, optimization log |
