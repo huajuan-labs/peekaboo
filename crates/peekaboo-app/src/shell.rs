@@ -1625,9 +1625,10 @@ impl ShellView {
             );
         }
 
-        if self.state.info.is_some() && !self.state.immersive() {
+        if self.state.info.is_some() && (!self.state.immersive() || self.immersive_reveal) {
             canvas = canvas.child(
                 div()
+                    .id("canvas-zoom-pill")
                     .absolute()
                     .bottom(px(theme::CANVAS_OVERLAY_INSET))
                     .right(px(theme::CANVAS_OVERLAY_INSET))
@@ -1637,9 +1638,17 @@ impl ShellView {
                     .gap(px(theme::SPACE_1))
                     .p(px(theme::SPACE_1))
                     .rounded_md()
-                    .bg(rgb(theme::BG_PANEL))
+                    .bg(rgb(theme::BG_CONTROL_ACTIVE))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(theme::BORDER_STRONG))
+                    .child(
+                        div()
+                            .pl(px(theme::SPACE_1))
+                            .pr(px(theme::SPACE_1))
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("缩放"),
+                    )
                     .child(self.toolbar_button("zoom-out", "−", Command::ZoomOut, cx))
                     .child(
                         div()
@@ -1647,10 +1656,11 @@ impl ShellView {
                             .text_center()
                             .text_size(px(theme::TYPE_CAPTION))
                             .font_family(theme::FONT_MONO)
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
                             .child(format!("{}%", self.state.zoom_percent())),
                     )
                     .child(self.toolbar_button("zoom-in", "+", Command::ZoomIn, cx))
+                    .child(self.toolbar_button("zoom-actual", "1:1", Command::ActualSize, cx))
                     .child(self.toolbar_button("zoom-fit", "适应", Command::Fit, cx)),
             );
         }
@@ -1662,7 +1672,7 @@ impl ShellView {
                 .left(px(theme::CANVAS_OVERLAY_INSET))
                 .text_size(px(theme::TYPE_CAPTION))
                 .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                .child("拖拽平移 · 滚轮/捏合缩放 · 方向键平移 · [ ] 缩略图 · 空格 适应 · 1 实际大小 · R 旋转 · Esc 关闭"),
+                .child("右下角可缩放/适应 · 拖拽平移 · 滚轮/捏合缩放 · 空格 适应 · 1 实际大小 · R 旋转 · Esc 关闭"),
         )
     }
 
