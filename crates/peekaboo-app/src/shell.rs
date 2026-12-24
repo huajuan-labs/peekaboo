@@ -36,8 +36,12 @@ pub fn run(
     folder: Option<PathBuf>,
     open_path: Option<PathBuf>,
     no_cache: bool,
+    debug: bool,
 ) -> Result<(), Box<dyn Error>> {
     let mut state = ShellState::new(profile);
+    if debug {
+        state.set_show_debug(true);
+    }
     if let Some(dir) = &cache_dir {
         state.open_prepared(dir)?;
     }
@@ -990,7 +994,9 @@ impl ShellView {
         if let Some(hist) = &self.state.histogram {
             sections.push(section("直方图", histogram_body(hist)).into_any_element());
         }
-        sections.push(section("内存预算", budget_body).into_any_element());
+        if self.state.show_debug() {
+            sections.push(section("内存预算", budget_body).into_any_element());
+        }
         sections.push(
             section(
                 "快捷键",

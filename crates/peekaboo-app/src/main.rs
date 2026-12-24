@@ -27,7 +27,7 @@ fn parent_dir(path: &Path) -> PathBuf {
 const USAGE: &str = "\
 peekaboo-gui — 秒看 viewer shell
 
-Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
+Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy] [--debug]
        peekaboo-gui --version
 
 Options:
@@ -36,6 +36,7 @@ Options:
   --folder DIR      show the image thumbnails in DIR in the thumbnail strip
   --no-cache        use a temporary ingest cache for this session (cleared on exit)
   --profile NAME    memory budget profile: lean, default (default), roomy
+  --debug           show developer diagnostics (memory budget) in the info sidebar
   -V, --version     print version
   -h, --help        print this help";
 
@@ -46,12 +47,14 @@ struct Args {
     open_path: Option<PathBuf>,
     no_cache: bool,
     profile: Profile,
+    debug: bool,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let mut cache_dir = None;
     let mut folder = None;
     let mut no_cache = false;
+    let mut debug = false;
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut profile = Profile::Default;
     while let Some(arg) = args.next() {
@@ -73,6 +76,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                 folder = Some(PathBuf::from(dir));
             }
             "--no-cache" => no_cache = true,
+            "--debug" => debug = true,
             "--profile" => {
                 let name = args.next().ok_or("--profile requires a value")?;
                 profile = match name.as_str() {
@@ -112,6 +116,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         open_path,
         no_cache,
         profile,
+        debug,
     }))
 }
 
@@ -135,6 +140,7 @@ fn main() {
             args.folder,
             args.open_path,
             args.no_cache,
+            args.debug,
         ) {
             eprintln!("peekaboo-gui: {err}");
             std::process::exit(1);
@@ -182,9 +188,12 @@ mod tests {
         assert_eq!(args.folder, None);
         assert_eq!(args.open_path, None);
         assert!(!args.no_cache);
+        assert!(!args.debug);
         assert_eq!(args.profile, Profile::Default);
         let args = parse(&["--no-cache"]).unwrap().unwrap();
         assert!(args.no_cache);
+        let args = parse(&["--debug"]).unwrap().unwrap();
+        assert!(args.debug);
     }
 
     #[test]

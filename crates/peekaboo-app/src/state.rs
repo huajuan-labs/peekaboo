@@ -173,7 +173,11 @@ pub struct ShellState {
     strip: Option<ThumbnailStrip>,
     strip_error: bool,
     /// Whether the info sidebar is shown; toggled by `Tab` / the toolbar button.
+    /// Hidden by default so opening the viewer gives a clean, distraction-free canvas.
     sidebar_visible: bool,
+    /// Whether developer-only diagnostics (memory budget breakdown) are shown in the
+    /// sidebar. Enabled via `PEEKABOO_DEBUG=1` or `--debug`.
+    show_debug: bool,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -197,12 +201,23 @@ impl ShellState {
             open_error: None,
             strip: None,
             strip_error: false,
-            sidebar_visible: true,
+            sidebar_visible: false,
+            show_debug: std::env::var("PEEKABOO_DEBUG")
+                .map(|v| !v.is_empty() && v != "0" && v != "false")
+                .unwrap_or(false),
         }
     }
 
     pub fn sidebar_visible(&self) -> bool {
         self.sidebar_visible
+    }
+
+    pub fn show_debug(&self) -> bool {
+        self.show_debug
+    }
+
+    pub fn set_show_debug(&mut self, enabled: bool) {
+        self.show_debug = enabled;
     }
 
     pub fn toggle_sidebar(&mut self) -> bool {
@@ -763,13 +778,13 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_toggles_visible_and_back_without_touching_the_image() {
+    fn sidebar_starts_hidden_and_toggles_visible_and_back() {
         let mut state = ShellState::new(Profile::Default);
+        assert!(!state.sidebar_visible(), "clean canvas by default");
+        assert!(state.apply(Command::ToggleSidebar));
         assert!(state.sidebar_visible());
         assert!(state.apply(Command::ToggleSidebar));
         assert!(!state.sidebar_visible());
-        assert!(state.apply(Command::ToggleSidebar));
-        assert!(state.sidebar_visible());
     }
 
     #[test]
