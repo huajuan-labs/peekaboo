@@ -42,7 +42,9 @@ public static class PeekabooWin32 {
         public uint PageFaultCount;
         public UIntPtr PeakWorkingSetSize;
         public UIntPtr WorkingSetSize;
+        public UIntPtr QuotaPeakPagedPoolUsage;
         public UIntPtr QuotaPagedPoolUsage;
+        public UIntPtr QuotaPeakNonPagedPoolUsage;
         public UIntPtr QuotaNonPagedPoolUsage;
         public UIntPtr PagefileUsage;
         public UIntPtr PeakPagefileUsage;
