@@ -38,12 +38,14 @@
 - [x] Tile decoder and LRU tile cache under a hard quota (`peekaboo-core::cache`)
 - [x] Streaming display: viewport + neighbour tiles only (`peekaboo-core::stream`)
 - [x] Quota manager enforcing the lean / default / roomy profiles (`peekaboo-core::quota`, `peekaboo budget --profile`)
-- [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS)
+- [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS + Windows; Linux stub tracked as M1-17)
 - [x] Dirty-rect repaint in the renderer
 - [x] Thumbnail strip with scaled decoding for JPEG
 - [x] Keyboard and trackpad gestures
 - [x] File association on macOS, Windows and Linux
-- [ ] Publish GUI benchmark numbers (idle, cold start, 50 MP peak) on macOS and Windows (M1-14; macOS published, Windows pending)
+- [x] Publish GUI benchmark numbers (idle, cold start, 50 MP peak) on macOS and Windows (M1-14; macOS + Windows published, misses recorded)
+- [x] Windows GPUI shell: remove the macOS-only stub and embed the gpui manifest (M1-16)
+- [ ] Linux GPUI shell: enable x11/wayland backend and CI system dependencies (M1-17; `peekaboo-gui` is currently a stub on Linux)
 
 ## M2 — Agent-native
 
@@ -62,6 +64,7 @@
 - [x] Histogram (M3-03): tile-bounded RGB + luma histogram in `core`, `peekaboo histogram` JSON and GUI sidebar chart computed from prepared tiles
 - [ ] Color management (ICC, HDR tone mapping)
 - [ ] RAW / HEIC / AVIF / JPEG XL codecs as optional plugins or platform decoders
+  - [x] M3-06: magic-number sniffing, `unsupported_format` error and `peekaboo formats` capability report ([CODECS.md](docs/CODECS.md)); decoders still open (M3-05)
 
 ## M4 — Optional AI packs (sidecar processes)
 
@@ -69,6 +72,20 @@
 - [ ] Upscale / denoise pack
 - [ ] Background removal pack
 - [x] Idle shutdown, on-demand download, no telemetry (M4-04): `peekaboo-packs` sidecar lifecycle + `peekaboo pack` CLI; core viewer stays offline
+
+## Design review follow-ups (2026-12-24)
+
+Full evidence, consequences and recommendations: [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md). All are recorded in `dev-loop/backlog.toml`.
+
+- [ ] Open arbitrary image files in the GUI through a bounded image-to-tile ingest pipeline (M1-18, P0)
+- [ ] Streaming tile decode for agent commands and real `QuotaManager` enforcement (M1-19, P0)
+- [ ] Normalise EXIF orientation across viewer, thumbnails and write paths (M1-20, P0)
+- [ ] Bound histogram cost: lazy sampling instead of scanning every tile on open (M1-21, P1)
+- [ ] Reduce GPU upload churn: partial texture update or frame coalescing (M1-22, P1)
+- [ ] Create the window first, load image/EXIF/histogram asynchronously; amend per-platform targets (M1-23, P1)
+- [ ] MCP parity: `exif`, `histogram`, `formats` read tools, opt-in `batch`, tool annotations (M2-14, P1)
+- [ ] Windows OCR sidecar using offline `Windows.Media.Ocr` (M4-05, P1)
+- [ ] Documentation truth pass and known-limitations section (INF-06, P1)
 
 ## Working the roadmap
 

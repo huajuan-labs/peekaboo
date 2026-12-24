@@ -1,0 +1,40 @@
+{
+  "label": "v0.1.0-post-m3-windows",
+  "date_utc": "2026-12-24T01:40:24Z",
+  "commit": "67b6946",
+  "platform": "Microsoft Windows NT 10.0.26300.0 (X64), Intel i5-11400, rustc 1.100.1 x86_64-pc-windows-gnu",
+  "cargo_profile": "release",
+  "runs_count": 5,
+  "binary": {
+    "peekaboo-gui": {
+      "bytes": 4797440,
+      "mib": 4.58
+    }
+  },
+  "fixture": {
+    "prepared_50mp": "benches/gen_prepared.py --width 8688 --height 5792 --out target/fixtures/prepared50mp",
+    "files": 206
+  },
+  "gui": {
+    "idle": {
+      "cache_dir": null,
+      "runs_count": 5,
+      "visible_ms_median": 284.5,
+      "visible_ms_min": 257.6,
+      "visible_ms_runs": [284.5, 330.5, 320.3, 257.6, 260.6],
+      "peak_working_set_mb_median": 68.03,
+      "steady_working_set_mb_median": 62.98,
+      "window_area_px2": 1323504.0
+    },
+    "prepared_50mp": {
+      "cache_dir": "target/fixtures/prepared50mp",
+      "runs_count": 5,
+      "visible_ms_median": 253.2,
+      "visible_ms_min": 249.1,
+      "visible_ms_runs": [285.7, 262.4, 252.6, 253.2, 249.1],
+      "peak_working_set_mb_median": 88.23,
+      "steady_working_set_mb_median": 83.12,
+      "window_area_px2": 1323504.0
+    }
+  }
+}

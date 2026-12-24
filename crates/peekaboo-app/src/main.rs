@@ -1,13 +1,14 @@
 //! Peekaboo GUI shell.
+//!
+//! The GPUI shell is built on macOS and Windows. Other targets (Linux for now, see M1-17)
+//! compile the state/viewport model and tests but ship a stub binary.
 
-// On non-macOS targets the binary is a stub: the state/viewport model stays compiled for
-// tests, but the macOS shell that consumes most of it is absent.
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 
 mod state;
 mod theme;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod shell;
 
 use std::path::{Path, PathBuf};
@@ -121,17 +122,17 @@ fn main() {
         return;
     };
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         if let Err(err) = shell::run(args.profile, args.cache_dir, args.folder, args.open_path) {
             eprintln!("peekaboo-gui: {err}");
             std::process::exit(1);
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = args;
-        eprintln!("peekaboo-gui: the GPUI shell is macOS-only in this build");
+        eprintln!("peekaboo-gui: the GPUI shell is not available on this platform yet (M1-17)");
         std::process::exit(1);
     }
 }

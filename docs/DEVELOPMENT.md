@@ -6,6 +6,7 @@
 - The UI shell is **GPUI** (confirmed after the CPUI M0.5 gate failed on macOS Retina and the M0.5b GPUI spike completed; see [ADR 0001](adr/0001-ui-stack-and-architecture.md)).
 - The CLI needs no system dependencies today. The GUI shell will add platform prerequisites; they are recorded in [SPIKE-M0.5.md](SPIKE-M0.5.md) when the spike runs.
 - GPUI spike (`spikes/m05b-gpui`): pins `gpui = "=0.2.2"` (0.3.0 needs nightly) with the `runtime_shaders` feature, so shaders compile through the Metal API at startup and Xcode's `metal` CLI / Metal Toolchain component is not required — stable Rust plus macOS is enough. First launch after a build is slower (shader compilation).
+- Windows GUI build (`peekaboo-app`): needs a MinGW-w64 `gcc` on PATH (`gpui` → `ring` compiles C/asm) and, for `--release`, an `fxc.exe` from the Windows SDK on PATH or via `GPUI_FXC_PATH` (gpui compiles HLSL shaders at build time). Debug builds skip the release shader step. On `windows-gnu` GNU ld prints `.rsrc merge failure: multiple non-default manifests` when gpui's manifest (comctl32 v6) and the compiler's default manifest meet; the gpui manifest wins and the binary runs. Linux is still a stub (`M1-17`).
 
 ## Everyday commands
 
@@ -27,7 +28,7 @@ Today the project is a Cargo workspace (see [ARCHITECTURE.md](ARCHITECTURE.md)):
 crates/peekaboo-core   lib          header inspection, thumbnails, memory budget policy (UI-free)
 crates/peekaboo-cli    bin peekaboo info, thumb, budget
 crates/peekaboo-mcp    bin peekaboo-mcp  MCP stdio JSON-RPC 2.0 adapter over core (M2)
-crates/peekaboo-app    bin peekaboo-gui  GPUI shell (macOS; window, toolbar, info sidebar, shortcuts)
+crates/peekaboo-app    bin peekaboo-gui  GPUI shell (macOS + Windows; window, toolbar, info sidebar, shortcuts)
 dev-loop/              requirement backlog (backlog.toml), dev_loop.py and iteration protocol
 docs/                  architecture, ADRs, references
 benches/               mem.ps1 / mem.sh peak-RSS scripts and gen_fixture.py
