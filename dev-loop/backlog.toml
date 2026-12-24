@@ -1737,3 +1737,291 @@ acceptance = [
   "BENCHMARKS.md lists pan p95 and frame interval for macOS, Windows and Linux with commit and command",
 ]
 verify = ["python benches/check_ceilings.py --self-test", "python dev-loop/dev_loop.py lint"]
+
+# ---------------------------------------------------------------------------
+# VIEW — Viewing excellence (docs/VIEWING.md)
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "VIEW-01"
+title = "Viewing excellence spec: five dimensions, human/agent parity matrix, shared view-state contract"
+milestone = "M3"
+area = "docs"
+priority = "P1"
+status = "open"
+source = "docs/VIEWING.md"
+acceptance = [
+  "docs/VIEWING.md states the five viewing dimensions (fast, clear, exact, complete, frugal) with a human/agent column for each",
+  "It contains a capability matrix of GUI vs CLI vs MCP as of 2026-12-24 and names M1-18 as the blocking gap",
+  "It contains a draft view-state JSON object with schema_version, source-pixel coordinate rules, scale semantics, bounds handling and the read-free / change-opt-in split",
+  "It lists guardrails (hard rules, binary-size and footprint gates, progressive disclosure, no daemon or network) and explicit non-goals",
+  "It is linked from the README documentation table",
+]
+verify = [
+  "python -c \"import pathlib,sys; sys.exit(0 if pathlib.Path('docs/VIEWING.md').is_file() else 1)\"",
+  "python dev-loop/dev_loop.py lint",
+]
+
+[[requirement]]
+id = "VIEW-02"
+title = "Inspection toolkit in the GUI: magnifier with pixel grid, minimap, channel view"
+milestone = "M3"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-18"]
+source = "docs/VIEWING.md §2, §3"
+acceptance = [
+  "A magnifier shows source pixels at 8x or more with a pixel grid at high zoom and reports the hovered source coordinate and RGBA value",
+  "A minimap shows the current viewport rectangle over the whole image and supports click-to-jump",
+  "A channel view can isolate R, G, B, alpha and luma using tiles only, with no full-frame allocation",
+  "Each tool has a discoverable shortcut, is off by default (progressive disclosure) and has a CLI/JSON equivalent or a documented exception",
+  "Pan p95, footprint and peekaboo-gui binary-size gates do not regress; any miss is recorded in BENCHMARKS.md instead of moving the gate",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python dev-loop/audit.py"]
+
+[[requirement]]
+id = "VIEW-03"
+title = "A/B comparison view: side-by-side and split slider"
+milestone = "M3"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-18"]
+source = "docs/VIEWING.md §2, §3; crates/peekaboo-core/src/analysis.rs"
+acceptance = [
+  "Two images, including images of different sizes, can be compared side by side and with a draggable split slider",
+  "Zoom, pan and rotation stay synchronised between both sides and the slider is keyboard operable",
+  "A difference highlight uses the existing core comparison without a full-frame allocation and reports the differing-pixel count and bounding box as JSON",
+  "The same comparison is available as a CLI/JSON command, and tests cover different sizes, identical images and a zero-size selection",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
+
+[[requirement]]
+id = "VIEW-04"
+title = "Region (ROI) parameter across read commands and MCP tools"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M1-19"]
+source = "docs/VIEWING.md §2, §4; docs/AGENT-NATIVE.md"
+acceptance = [
+  "pick-color, histogram, compare and thumb accept a region in source-image pixels (x, y, w, h integers after EXIF orientation normalisation)",
+  "An out-of-bounds or non-positive region returns a structured invalid_argument error and is never silently clamped",
+  "A region read decodes only the covering tiles and stays inside the selected memory profile on a 50 MP image",
+  "Every JSON result reports the region actually used and carries schema_version",
+  "The matching MCP tools expose the same parameter and contract tests cover in-bounds, out-of-bounds and missing-region cases",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli -p peekaboo-mcp"]
+
+[[requirement]]
+id = "VIEW-05"
+title = "Shared view state between human and agent: transport decision plus get/set viewport and selection"
+milestone = "M2"
+area = "mcp"
+priority = "P1"
+status = "open"
+depends_on = ["M1-18", "VIEW-01"]
+source = "docs/VIEWING.md §4"
+acceptance = [
+  "The transport is chosen and documented (stdio control channel on peekaboo view, file-based channel, or attach-to-session) and adds no daemon, no network listener and no background process",
+  "get_view_state returns path, image size, viewport (center, scale, rotation), selection and display info in source-image pixels with schema_version",
+  "set_view_state and set_selection move the window and selection; they never write to the image file and require an explicit opt-in flag",
+  "A selection made by the human is readable by the agent and a selection set by the agent is visible in the window",
+  "The same view-state object renders the same frame, and a test asserts round-trip get/set stability",
+]
+verify = ["cargo test -p peekaboo-app -p peekaboo-cli", "python dev-loop/audit.py"]
+
+[[requirement]]
+id = "VIEW-06"
+title = "Measurement and sampling tools: ruler, palette, region statistics, diff export"
+milestone = "M3"
+area = "core"
+priority = "P2"
+status = "open"
+depends_on = ["M1-19"]
+source = "docs/VIEWING.md §2, §3"
+acceptance = [
+  "A ruler reports pixel distance and angle between two source-pixel points",
+  "Palette extraction returns the top-N colours with counts for a region, computed from tiles under the active quota",
+  "Region statistics report mean and median luma, min/max and clipping percentage for a region as JSON",
+  "A diff image can be exported through the opt-in write path without touching the input files",
+  "CLI/JSON equivalents exist for every measurement, and tests cover single-pixel regions, full-image regions and out-of-bounds input",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli"]
+
+# ---------------------------------------------------------------------------
+# IDX / BRW / ASSOC / ZOOM / FMT — product surface around the canvas
+# (docs/VIEWING.md §9)
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "IDX-01"
+title = "Layered offline scan (L0 directory, L1 header, L2 thumbnails, L3 on open) with resumable bounded-parallel traversal"
+milestone = "M3"
+area = "core"
+priority = "P1"
+status = "open"
+source = "docs/VIEWING.md §9.1; crates/peekaboo-core/src/strip.rs; crates/peekaboo-core/src/formats.rs"
+acceptance = [
+  "L0 enumerates directory entries without opening files and yields path, size and mtime",
+  "L1 reads one buffer per file and reuses core::inspect, read_exif and the M3-06 sniffer; no pixel data is decoded",
+  "L2 thumbnails run through a bounded queue under the active memory profile; PNG full decode stays the only documented exception to hard rule 1",
+  "Each layer is resumable and re-runnable, and a lower layer never blocks a higher one",
+  "Traversal uses std threads with bounded channels, streams results while scanning, and honours an explicit include/exclude list with hidden, system and recycle directories skipped by default",
+  "Roots are always given by the user; there is no whole-disk default and no filesystem watcher or daemon",
+  "Scan statistics (files, bytes, skipped reasons, elapsed per layer) are emitted as JSON, and any published throughput number is recorded in BENCHMARKS.md with platform, commit and command",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "IDX-02"
+title = "Index storage format and incremental refresh with tombstones"
+milestone = "M3"
+area = "core"
+priority = "P1"
+status = "open"
+depends_on = ["IDX-01"]
+source = "docs/VIEWING.md §9.2"
+acceptance = [
+  "The storage format is chosen and recorded in docs with its binary-size, dependency-audit and GUI-gate justification; no SQLite-style dependency is added without that justification",
+  "The index is a rebuildable cache: deleting it loses no user data and no user file is ever modified, moved or renamed",
+  "Fingerprint is path, size and mtime; only changed entries are re-read at L1 and removed entries become tombstones",
+  "Content hashes are not computed unless the user opts in",
+  "Refresh is an explicit command with no daemon, and a partially written index is never read as valid",
+  "Tests cover first build, incremental update, deletion, a truncated index file and a path that changed size",
+]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "IDX-03"
+title = "Cache budgets for index, thumbnails and tiles with stats and purge"
+milestone = "M3"
+area = "core"
+priority = "P1"
+status = "open"
+depends_on = ["IDX-02"]
+source = "docs/VIEWING.md §9.3"
+acceptance = [
+  "Index, thumbnail and tile caches each have their own configurable cap; defaults are 64 MB, 256 MB and 512 MB with an option to clear tiles on exit",
+  "Exceeding a cap evicts by LRU (tiles additionally by TTL) and never grows the cache directory past the cap",
+  "Thumbnails are stored as JPEG or WebP, never PNG, and nothing is pre-generated outside the visible window plus overscan",
+  "peekaboo cache stats and peekaboo cache purge --what index|thumbs|tiles emit JSON, and the GUI settings surface shows the same numbers with a one-click clear",
+  "Caches live in the platform cache directory and deleting that directory is safe",
+  "Tests assert that a synthetic overflow of each cache stays within its cap",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli"]
+
+[[requirement]]
+id = "IDX-04"
+title = "Logical archiving by original directory plus virtual collections"
+milestone = "M3"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["IDX-02"]
+source = "docs/VIEWING.md §9.4"
+acceptance = [
+  "The default grouping is the directory an image already lives in, with overlays for capture date, format, resolution, camera and tags",
+  "Collections are virtual: they live in the index, reference paths, and never copy, move or rename files",
+  "Exporting a collection goes through the batch write path: opt-in write, dry-run and no overwrite",
+  "A test asserts that scanning, grouping and collection edits leave every source file byte-identical and in place",
+  "CLI and MCP expose grouping and collections as JSON with schema_version",
+]
+verify = ["cargo test -p peekaboo-cli"]
+
+[[requirement]]
+id = "BRW-01"
+title = "Global browsing: virtualised thumbnail wall, view switch, cross-folder navigation"
+milestone = "M3"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-18", "IDX-01"]
+source = "docs/VIEWING.md §9.5; crates/peekaboo-core/src/strip.rs"
+acceptance = [
+  "A two-dimensional virtualised thumbnail wall decodes only the visible window plus overscan and supports keyboard, wheel and trackpad navigation with a hold-to-preview gesture",
+  "View switch offers folder tree, timeline, format, resolution, camera and tags; filtering and search run against the index",
+  "Prev/next follows the current sort across folder boundaries instead of stopping at a directory edge",
+  "The browsing context (filter, folder, scroll position) is preserved when returning from a full-size view",
+  "L0 and L1 results are visible before thumbnails arrive, and thumbnails fill in without blocking navigation",
+  "Wall scrolling and filtering have measured numbers in BENCHMARKS.md at a 100k-image fixture, or the miss is recorded"
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
+
+[[requirement]]
+id = "ASSOC-01"
+title = "File associations: explicit default action, inspectable and reversible, fix the Windows launch command"
+milestone = "M1"
+area = "dist"
+priority = "P1"
+status = "open"
+source = "docs/VIEWING.md §9.6; packaging/windows/associate.ps1; packaging/validate.py; docs/DISTRIBUTION.md §File associations"
+acceptance = [
+  "The Windows registration launches the viewer: the command invokes peekaboo.exe view \"%1\" or peekaboo-gui.exe \"%1\", and a test or validation step proves a double-clicked image reaches the window",
+  "packaging/validate.py asserts the launch command, not only that \"%1\" and the extensions appear in the script",
+  "Nothing is registered at install time and no default is ever written: no UserChoice, no shell extension, no permanent context-menu handler, no autostart, no service, no scheduled task",
+  "Settings offers an explicit set-as-default action that hands off to the OS, and the app never nags",
+  "peekaboo assoc status emits JSON, changes support a dry-run preview, and a remove path deletes exactly what was written",
+  "A format whose codec pack is not installed is not associated",
+]
+verify = ["python packaging/validate.py", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "ZOOM-01"
+title = "Smooth zoom and view switching: anchored zoom, fit/1:1 toggle, kept tiles, measured frame time"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-18"]
+source = "docs/VIEWING.md §2; crates/peekaboo-core/src/viewport.rs; crates/peekaboo-core/src/stream.rs; tile-level dirty repaint and background prefetch (M1-30 in the 2026-12-24 code-review follow-ups)"
+acceptance = [
+  "Wheel, pinch and keyboard zoom keep the cursor or touch point anchored, step exponentially (default 1.25x, configurable) and never jump",
+  "Double-click toggles fit and 1:1, 1:1 snaps to whole pixels with no interpolation blur, and a key switches back to the previous zoom",
+  "Crossing the overview threshold does not flush resident tiles; quota eviction still bounds memory",
+  "While zooming, a lower-resolution level or the overview holds the frame and the sharp level arrives within 150 ms of the last input",
+  "The interaction map (wheel, ctrl+wheel, drag, double-click, space, arrows, +/-, 0, 1, Z) is documented and every command has a discoverable shortcut",
+  "Pan and zoom p95 frame time stay within the 16 ms gate on every measured platform, with numbers in BENCHMARKS.md",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python benches/check_ceilings.py --self-test"]
+
+[[requirement]]
+id = "FMT-01"
+title = "Format tiering policy: in-core, cargo feature, runtime pack"
+milestone = "M3"
+area = "docs"
+priority = "P1"
+status = "open"
+source = "docs/VIEWING.md §9.7; docs/CODECS.md; docs/PACKS.md"
+acceptance = [
+  "docs/CODECS.md records the three tiers (in-core, cargo feature, runtime pack) and lists which formats are in each",
+  "The entry rule is written down: a codec joins the default binary only if it adds at most 256 KiB to peekaboo-gui, the binary stays within its gate, the licence is MIT or Apache-2.0 and there is no patent encumbrance",
+  "The measured size cost of every non-core codec is recorded with platform, commit and command",
+  "An unsupported format names the pack it needs and its size and gives one install command; there is no automatic download and no silent install",
+  "The policy is consistent with the M3-05 codec selection draft and the M4-04 pack lifecycle",
+]
+verify = [
+  "python -c \"import pathlib,sys; sys.exit(0 if pathlib.Path('docs/CODECS.md').is_file() else 1)\"",
+  "python dev-loop/dev_loop.py lint",
+]
+
+[[requirement]]
+id = "FMT-02"
+title = "Codec pack contract on the M4-04 lifecycle"
+milestone = "M3"
+area = "core"
+priority = "P2"
+status = "open"
+depends_on = ["M3-05", "M4-04", "FMT-01"]
+source = "docs/VIEWING.md §9.7; docs/PACKS.md; packs/codec"
+acceptance = [
+  "A codec pack answers a capability handshake as JSON (formats, region and scaled-decode support, version)",
+  "Decode requests pass the source path, region, target size and DecodeLimits, and the pack streams raw tiles or frames without a full-frame allocation in the viewer",
+  "Timeouts, crashes and malformed output produce a structured error naming the pack; the viewer never shows a black canvas for a failed decode",
+  "Packs run on the M4-04 lifecycle: on-demand download with SHA-256 verification behind an explicit opt-in, idle reaping, no telemetry",
+  "Licence and patent isolation from the core binary is documented per pack",
+  "Contract tests cover the handshake, a region request, an unsupported format, a crashed pack and a missing pack",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-packs -p peekaboo-cli"]
