@@ -1,8 +1,10 @@
 # Optional image codecs (M3-05 / M3-06)
 
 Status: **M3-06 implemented** (magic-number sniffing, structured `unsupported_format`
-error, `peekaboo formats` capability report, no new dependencies). The decoders themselves
-are still open in **M3-05**.
+error, `peekaboo formats` capability report, no new dependencies) and **M3-07 implemented**
+(the opt-in local codec pack in `packs/codec/`: HEIC/AVIF via `heifer`, JPEG XL via
+`jxl-oxide`, line-JSON sidecar). The platform decoder shim and RAW remain open in
+**M3-05**.
 
 Peekaboo decodes **JPEG and PNG** with its built-in decoders (`image` features `jpeg`,
 `png`; `zune-jpeg` for the reduced-IDCT thumbnail path). HEIC, AVIF, JPEG XL and camera
@@ -128,11 +130,32 @@ reporting the capability.
 - **Thumbnail strip.** `peekaboo-core::strip` still lists only `jpg`/`jpeg`/`png`; when
   decoders land, the strip should switch to sniffing instead of the extension list.
 
+### Codec pack sidecar (M3-07 → the M3-05b step above)
+
+`packs/codec/` is the pure-Rust sidecar from step 2, built as a local pack:
+
+- Standalone crate (`peekaboo-codec`, empty `[workspace]`, excluded from the root workspace,
+  never linked into `peekaboo-core` / `peekaboo-gui` / `peekaboo-mcp`; `dev-loop/audit.py`
+  enforces this as check M3-07).
+- Dependencies: `heifer` 1.9 (`default-features = false`, features `heic`, `avif`),
+  `jxl-oxide` 0.12, `png` 0.18, `serde`/`serde_json` — all MIT/Apache-2.0.
+- Protocol: `ping`, `info` (header-only width/height) and `decode` (`path` → `out` PNG, plus
+  optional `max_pixels`, default 50 MP, hard cap 200 MP). Errors are structured replies and
+  never crash the sidecar; a decode above the pixel budget fails before anything is written.
+- Build/install: `bash packs/codec/build.sh` (macOS/Linux) or `powershell -File
+  packs\codec\build.ps1` (Windows) → `cargo build --release` → merge manifest → `peekaboo
+  pack install codec --allow-writes --from-local`. Details and the verified transcript are
+  in [PACKS.md](PACKS.md#local-codec-pack-m3-07).
+- The CLI/MCP do **not** invoke the pack automatically yet: `peekaboo info` still reports
+  `unsupported_format` for HEIC/AVIF/JPEG XL until a host-side route lands (candidate:
+  `peekaboo decode`-style hand-off or CLI fallback when the pack is installed).
+
 ## Next steps (M3-05)
 
 - `M3-05a` → **done as M3-06** (sniffing, `unsupported_format`, `peekaboo formats`).
-- `M3-05b`: `packs/codec` sidecar (`heifer` decode-only + `jxl-oxide`), following `packs/ocr`.
-- `M3-05c`: macOS ImageIO / Windows WIC platform shim with a runtime probe.
+- `M3-05b` → **done as M3-07** (`packs/codec` sidecar: `heifer` + `jxl-oxide` to PNG).
+- `M3-05c`: macOS ImageIO / Windows WIC platform shim with a runtime probe, plus wiring a
+  host-side route so `peekaboo info`/decode can use the installed codec pack.
 - `M3-05d`: RAW through the platform route and a Linux sidecar evaluation.
 
 ## References

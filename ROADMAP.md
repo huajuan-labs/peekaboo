@@ -64,7 +64,8 @@
 - [x] Histogram (M3-03): tile-bounded RGB + luma histogram in `core`, `peekaboo histogram` JSON and GUI sidebar chart computed from prepared tiles
 - [ ] Color management (ICC, HDR tone mapping)
 - [ ] RAW / HEIC / AVIF / JPEG XL codecs as optional plugins or platform decoders
-  - [x] M3-06: magic-number sniffing, `unsupported_format` error and `peekaboo formats` capability report ([CODECS.md](docs/CODECS.md)); decoders still open (M3-05)
+  - [x] M3-06: magic-number sniffing, `unsupported_format` error and `peekaboo formats` capability report ([CODECS.md](docs/CODECS.md))
+  - [x] M3-07: local codec pack sidecar (`packs/codec`: HEIC/AVIF via heifer, JPEG XL via jxl-oxide to PNG; [PACKS.md](docs/PACKS.md#local-codec-pack-m3-07)); platform decoders and RAW remain open (M3-05)
 
 ## M4 — Optional AI packs (sidecar processes)
 
@@ -86,6 +87,25 @@ Full evidence, consequences and recommendations: [docs/DESIGN-REVIEW-2026-12-24.
 - [ ] MCP parity: `exif`, `histogram`, `formats` read tools, opt-in `batch`, tool annotations (M2-14, P1)
 - [ ] Windows OCR sidecar using offline `Windows.Media.Ocr` (M4-05, P1)
 - [ ] Documentation truth pass and known-limitations section (INF-06, P1)
+
+## Code review follow-ups (2026-12-24)
+
+Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVIEW-2026-12-24.md](docs/CODE-REVIEW-2026-12-24.md). All are recorded in `dev-loop/backlog.toml`.
+
+- [ ] Surface render/decode failures in the GUI instead of swallowing them (M1-24, P1)
+- [ ] Viewport-aware pan clamping keeps image edges at viewport edges (M1-25, P1)
+- [ ] Harden prepared manifests and overview against corrupt or hostile input (M1-26, P1)
+- [ ] Stop the thumbnail strip behaving like dead navigation before M1-18 lands (M1-27, P1)
+- [ ] Move side effects out of `Render::render` and derive canvas size from laid-out bounds (M1-28, P2)
+- [ ] Thumbnail pipeline hygiene: bounded queue, key-based failure state, single BGRA copy (M1-29, P2)
+- [ ] Streaming renderer: tile-level dirty repaint, background prefetch, keep tiles across overview (M1-30, P2)
+- [ ] O(log n)/O(1) tile-cache eviction and reused tile fd or mmap (M1-31, P2)
+- [ ] Vectorised histogram accumulation and row-wise blit fast path (M1-32, P2)
+- [ ] Trim `peekaboo-gui` dependency bloat and gate GUI binary size (M1-33, P2)
+- [ ] Batch plans: typed validated ops, preflight, consistent overwrite policy, atomic writes (M2-15, P2)
+- [ ] Implement the watermark batch operation promised by M3-01 (M3-08, P2)
+- [ ] CI gate for the GUI: build, smoke open, footprint and binary size on macOS/Windows (INF-07, P2)
+- [ ] Windows CLI ceilings and cross-platform pan frame-time benchmark (`benches/frame.rs`) (INF-08, P2)
 
 ## Working the roadmap
 

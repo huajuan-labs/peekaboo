@@ -268,6 +268,40 @@ def check_m4_01() -> None:
     print("ok  M4-01: local Vision OCR sidecar, offline build, no network")
 
 
+CODEC_DIR = ROOT / "packs" / "codec"
+CODEC_DEPS = ("heifer", "jxl-oxide")
+
+
+def check_m3_07() -> None:
+    """The codec sidecar is a standalone local pack: never a workspace member, never linked into the viewer."""
+    for name in ("Cargo.toml", "Cargo.lock", "src/main.rs", "build.sh", "build.ps1"):
+        path = CODEC_DIR / name
+        if not path.is_file() or path.stat().st_size == 0:
+            fail(f"M3-07: missing or empty codec pack file '{path.relative_to(ROOT)}'")
+    manifest = (CODEC_DIR / "Cargo.toml").read_text(encoding="utf-8")
+    if "[workspace]" not in manifest:
+        fail("M3-07: packs/codec/Cargo.toml must declare an empty [workspace] to stay out of the root workspace")
+    for dep in CODEC_DEPS:
+        if dep not in manifest:
+            fail(f"M3-07: codec pack must depend on '{dep}'")
+    root_manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    if "packs/codec" in root_manifest:
+        fail("M3-07: packs/codec must not be listed in the root workspace manifest")
+    for crate in sorted((ROOT / "crates").iterdir()):
+        crate_manifest = crate / "Cargo.toml"
+        if crate_manifest.is_file():
+            text = crate_manifest.read_text(encoding="utf-8")
+            for dep in CODEC_DEPS:
+                if dep in text:
+                    fail(f"M3-07: viewer crate '{crate.name}' must not depend on '{dep}'")
+    for name in ("build.sh", "build.ps1"):
+        script = (CODEC_DIR / name).read_text(encoding="utf-8")
+        for marker in ("curl", "wget", "invoke-webrequest", "http://", "https://"):
+            if marker in script.lower():
+                fail(f"M3-07: codec build script {name} must not download anything (found '{marker}')")
+    print("ok  M3-07: codec sidecar is a standalone local pack, offline build, not linked into the viewer")
+
+
 def main() -> None:
     if "--self-test" in sys.argv:
         self_test()
@@ -278,6 +312,7 @@ def main() -> None:
     check_inf_03()
     check_m4_04(meta)
     check_m4_01()
+    check_m3_07()
     print("audit OK")
 
 

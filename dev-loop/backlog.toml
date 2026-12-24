@@ -1283,6 +1283,28 @@ acceptance = [
 ]
 verify = ["cargo test -p peekaboo-core -p peekaboo-cli"]
 
+[[requirement]]
+id = "M3-07"
+title = "Local codec pack sidecar: HEIC / AVIF (heifer) and JPEG XL (jxl-oxide)"
+milestone = "M3"
+area = "app"
+priority = "P2"
+status = "done"
+session = "jpj-codecs"
+claimed_at = "2026-12-24"
+verified_at = "2026-12-24"
+verified_head = "344f291"
+done_at = "2026-12-24"
+notes = "Standalone packs/codec sidecar (peekaboo-codec): heifer HEIC/AVIF + jxl-oxide JPEG XL to PNG over line-JSON; max_pixels guard; build.sh/build.ps1 install via --from-local; verified end to end through peekaboo pack run codec; audit M3-07 check; docs PACKS/CODECS/CHANGELOG/ROADMAP"
+depends_on = ["M3-06", "M4-04"]
+source = "docs/CODECS.md §Next steps (M3-05b)"
+acceptance = [
+  "Standalone Rust sidecar in packs/codec that decodes HEIC/AVIF with heifer and JPEG XL with jxl-oxide to PNG, speaking the line-JSON pack protocol (ping / decode), never linked into the core viewer",
+  "Enforces a pixel limit before allocating and returns structured errors instead of crashing on unsupported or malformed input",
+  "packs/codec/build.sh builds it, merges the manifest entry and installs it offline via pack install --from-local; verified end to end through peekaboo pack run codec",
+]
+verify = ["cargo test --manifest-path packs/codec/Cargo.toml"]
+
 # ---------------------------------------------------------------------------
 # M4 — Optional AI packs (sidecar processes)
 # ---------------------------------------------------------------------------
@@ -1346,6 +1368,7 @@ depends_on = ["M1-09"]
 source = "ROADMAP.md §M4; docs/ARCHITECTURE.md §Hard rules 7"
 acceptance = ["Packs download on demand and exit after idle", "The core viewer works fully offline with no packs installed", "No telemetry or update checks in the core binary"]
 verify = ["python3 dev-loop/dev_loop.py show M1-09"]
+
 # ---------------------------------------------------------------------------
 # Design review 2026-12-24 — docs/DESIGN-REVIEW-2026-12-24.md
 # ---------------------------------------------------------------------------
@@ -1392,7 +1415,7 @@ priority = "P0"
 status = "open"
 source = "docs/DESIGN-REVIEW-2026-12-24.md §3; crates/peekaboo-core/src/exif.rs:251"
 acceptance = [
-  "Juxtaposed test JPEGs with Orientation 2-8 render and count dimensions upright in viewer/prepared tiles, thumb, convert and batch",
+  "Test JPEGs with Orientation 2-8 render and count dimensions upright in prepared tiles, thumb, convert and batch",
   "pick-color coordinates and histogram operate on the display-oriented image",
   "Write paths do not double-rotate (orientation tag cleared or kept consistent)",
 ]
@@ -1490,3 +1513,226 @@ acceptance = [
   "New backlog verify commands are cross-platform (no Unix-only test -f)",
 ]
 verify = ["python dev-loop/audit.py", "python dev-loop/dev_loop.py lint"]
+
+# ---------------------------------------------------------------------------
+# Code review 2026-12-24 — docs/CODE-REVIEW-2026-12-24.md
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "M1-24"
+title = "Surface render/decode failures in the GUI instead of swallowing them"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §1.2; crates/peekaboo-app/src/state.rs:468; crates/peekaboo-core/src/stream.rs:204"
+acceptance = [
+  "render_dirty degrades a missing or corrupt tile to a placeholder and returns per-tile errors instead of aborting the whole frame with ?",
+  "ShellState records the last render, histogram and strip error; the shell shows a non-blocking error strip or sidebar row and never uploads an unexplained half-drawn frame",
+  "A failed histogram resets its request state and can be retried; folder-open failures show the concrete error text",
+  "Window creation and ImageBuffer construction failures exit with a readable message rather than panicking under panic=abort",
+  "Tests inject a missing tile and a corrupt tile and assert placeholder drawing, error reporting and no panic",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
+
+[[requirement]]
+id = "M1-25"
+title = "Viewport-aware pan clamping keeps image edges at viewport edges"
+milestone = "M1"
+area = "core"
+priority = "P1"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §1.4; crates/peekaboo-core/src/viewport.rs:313"
+acceptance = [
+  "Clamp uses the visible image extent derived from framebuffer size, scale and zoom, not [0, image_w]",
+  "When the displayed image is larger than the viewport its edges never move inside the viewport; when smaller it is centred or bounded by explicit rules",
+  "Tests cover zoomed pan to corners, fit mode and 90/270 degree rotation",
+]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M1-26"
+title = "Harden prepared manifests and overview against corrupt or hostile input"
+milestone = "M1"
+area = "core"
+priority = "P1"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §1.3; crates/peekaboo-core/src/prepared.rs:53; crates/peekaboo-core/src/cache.rs"
+acceptance = [
+  "PreparedImage::open validates image dimensions and tile size bounds and uses checked arithmetic for tile counts and origins",
+  "Overview decoding applies DecodeLimits before allocating pixel buffers",
+  "overview_file and source_file reject absolute paths and parent-directory traversal outside the prepared directory",
+  "TileGrid::new returns Result (or an equivalent non-panicking constructor) and callers handle it",
+  "Tests cover zero/huge dimensions, overflow, an oversized overview and ../ path traversal",
+]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M1-27"
+title = "Stop the thumbnail strip behaving like dead navigation before M1-18 lands"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §1.1; crates/peekaboo-app/src/state.rs:328; crates/peekaboo-app/src/shell.rs:895"
+acceptance = [
+  "Clicking a thumbnail and pressing prev/next either load that file into the canvas or leave selection unchanged",
+  "If ingest is not wired yet the strip is explicitly non-interactive with a visible label explaining that choosing a file only marks its name",
+  "Tests assert select/step do not report a view change without a matching image load",
+]
+verify = ["cargo test -p peekaboo-app"]
+
+[[requirement]]
+id = "M1-28"
+title = "Move side effects out of Render::render and derive canvas size from laid-out bounds"
+milestone = "M1"
+area = "app"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §2.2; crates/peekaboo-app/src/shell.rs:952"
+acceptance = [
+  "Canvas framebuffer size comes from the canvas element's actual pixel bounds, not window size minus theme constants",
+  "Render::render does not resize the framebuffer, upload GPU textures or spawn background tasks directly",
+  "The sidebar scrolls vertically so memory-budget and shortcut sections remain reachable in short windows",
+  "A test or layout probe confirms a padding/gap change does not desynchronise canvas size",
+]
+verify = ["cargo test -p peekaboo-app"]
+
+[[requirement]]
+id = "M1-29"
+title = "Thumbnail pipeline hygiene: bounded queue, key-based failure state, single BGRA copy"
+milestone = "M1"
+area = "app"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §2.3; crates/peekaboo-app/src/shell.rs:199"
+acceptance = [
+  "Thumbnail decodes run through a bounded queue or worker pool instead of one detached task per visible index per frame",
+  "Pending and failed state is keyed by stable entry key and cleared when thumbnail pixel size or folder changes; failures are shown as an explicit state",
+  "Each thumbnail is converted to BGRA once and not kept as duplicated RGBA copies in both strip storage and GPU texture map",
+  "Tests cover scale-change retry of previously failed entries",
+]
+verify = ["cargo test -p peekaboo-app"]
+
+[[requirement]]
+id = "M1-30"
+title = "Streaming renderer: tile-level dirty repaint, background prefetch, keep tiles across overview"
+milestone = "M1"
+area = "app"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §2.1; crates/peekaboo-core/src/stream.rs:173"
+acceptance = [
+  "Panning repaints only newly exposed or invalidated tiles instead of clearing and re-blitting the union of old and new image rectangles",
+  "Neighbour-ring prefetch decodes off the UI thread and backfills the cache without blocking render_dirty",
+  "Crossing the overview zoom threshold does not flush resident tiles; quota eviction still bounds memory",
+  "Unit tests assert drawn_tiles for a pan smaller than one tile and resident_tiles across overview transitions",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
+
+[[requirement]]
+id = "M1-31"
+title = "O(log n)/O(1) tile-cache eviction and reused tile fd or mmap"
+milestone = "M1"
+area = "core"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §2.4; crates/peekaboo-core/src/cache.rs"
+acceptance = [
+  "TileCache eviction no longer scans the whole HashMap per eviction",
+  "RawTileDecoder avoids File::open + metadata + mmap per tile (reuses an fd or maps a packed tile file)",
+  "Cache tests cover LRU ordering, quota eviction and decode error propagation",
+]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M1-32"
+title = "Vectorised histogram accumulation and row-wise blit fast path"
+milestone = "M1"
+area = "core"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §2.4; crates/peekaboo-core/src/histogram.rs:51; crates/peekaboo-core/src/render.rs:206"
+acceptance = [
+  "Histogram accumulation processes contiguous row slices without per-pixel bounds-checked indexing and has a micro-benchmark recorded in BENCHMARKS",
+  "Tile blit hoists per-row transform setup (incremental coordinates or row plan) instead of recomputing float transforms for every pixel",
+  "Rendered output is byte-identical to current tests and pan p95 does not regress on any measured platform",
+]
+verify = ["cargo test -p peekaboo-core", "python benches/check_ceilings.py --self-test"]
+
+[[requirement]]
+id = "M1-33"
+title = "Trim peekaboo-gui dependency bloat and gate GUI binary size"
+milestone = "M1"
+area = "dist"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §2.5; gpui 0.2.2 image default features; docs/BENCHMARKS.md"
+acceptance = [
+  "peekaboo-gui no longer pulls image encoders (ravif/rav1e/avif-serialize) transitively through gpui default features, or the exception is documented with measured size cost",
+  "Release binary sizes for peekaboo-gui are recorded per platform with a ceiling alongside the CLI binaries",
+  "cargo tree diff and binary size comparison are noted in the closing note",
+]
+verify = ["cargo test -p peekaboo-app", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "M2-15"
+title = "Batch plans: typed validated ops, preflight, consistent overwrite policy, atomic writes"
+milestone = "M2"
+area = "cli"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §3.1; crates/peekaboo-cli/src/batch.rs:144"
+acceptance = [
+  "Batch ops deserialise into typed variants and execute receives already-validated values; no unwrap/unreachable! on plan fields in the write path",
+  "With --allow-writes the whole plan is preflighted before any write, including cross-op output conflicts",
+  "convert and resize follow the same existing-destination policy as rename (refuse unless an explicit force flag is given)",
+  "Writes go to a temp file in the destination directory and rename into place so failures leave no truncated output",
+  "CLI tests cover malformed ops, existing outputs, a failure in the middle of a batch and structured error JSON",
+]
+verify = ["cargo test -p peekaboo-cli"]
+
+[[requirement]]
+id = "M3-08"
+title = "Implement the watermark batch operation promised by M3-01"
+milestone = "M3"
+area = "cli"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §3.2; dev-loop/backlog.toml M3-01 title; crates/peekaboo-cli/src/batch.rs"
+acceptance = [
+  "A batch plan accepts a watermark operation with explicit parameters (text or overlay image, anchor/position, opacity) and validates it in dry-run",
+  "Watermarked output is written through the same opt-in write and no-overwrite rules as other batch ops",
+  "docs/CLI.md documents the watermark schema and exit behaviour and CLI tests cover dry-run, success and validation failure",
+]
+verify = ["cargo test -p peekaboo-cli"]
+
+[[requirement]]
+id = "INF-07"
+title = "CI gate for the GUI: build, smoke open, footprint and binary size on macOS/Windows"
+milestone = "INF"
+area = "infra"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §3.3; .github/workflows/ci.yml; benches/gui.ps1"
+acceptance = [
+  "CI builds peekaboo-gui on macos-latest and windows-latest and opens a generated prepared directory in a smoke run or headless check",
+  "The job records or checks GUI binary size and peak footprint against published ceilings",
+  "Failure of the GUI build or smoke check fails the workflow",
+]
+verify = ["python dev-loop/audit.py", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "INF-08"
+title = "Windows CLI ceilings and cross-platform pan frame-time benchmark (benches/frame.rs)"
+milestone = "INF"
+area = "bench"
+priority = "P2"
+status = "open"
+source = "docs/CODE-REVIEW-2026-12-24.md §3.3; docs/BENCHMARKS.md; benches/README.md"
+acceptance = [
+  "The memory-ceiling CI job also runs on windows-latest for the CLI commands with published ceilings",
+  "benches/frame.rs exists and measures pan p95 and frame interval on Windows and Linux (or benches/README.md is corrected and gui.ps1 records p95)",
+  "BENCHMARKS.md lists pan p95 and frame interval for macOS, Windows and Linux with commit and command",
+]
+verify = ["python benches/check_ceilings.py --self-test", "python dev-loop/dev_loop.py lint"]

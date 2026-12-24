@@ -5,10 +5,11 @@ or `peekaboo-mcp` links `peekaboo-packs`, no HTTP/TLS crate is linked anywhere, 
 pack is downloaded, unpacked or started unless a caller explicitly asks for one. There
 is no telemetry, no update check and no background daemon.
 
-AI capabilities (OCR, upscaling/denoising, background removal — M4-01…M4-03) are
-**opt-in sidecar processes** managed by `crates/peekaboo-packs`. The local OCR pack
-(M4-01) is implemented in `packs/ocr/`; upscaling/denoising and background removal
-remain future packs.
+AI capabilities (OCR, upscaling/denoising, background removal — M4-01…M4-03) and optional
+image codecs (HEIC / AVIF / JPEG XL — M3-07) are **opt-in sidecar processes** managed by
+`crates/peekaboo-packs`. The local OCR pack (M4-01) is implemented in `packs/ocr/`, the
+codec pack (M3-07) in `packs/codec/`; upscaling/denoising and background removal remain
+future packs.
 
 ## Lifecycle
 
@@ -111,6 +112,55 @@ The same binary speaks both protocols:
 Verified on macOS 27 with a 1200×400 PNG containing English and Simplified Chinese:
 both `peekaboo pack run ocr` and the MCP `ocr` tool return
 `"Hello Peekaboo\n你好 世界 2026"` with two blocks; subsequent calls take ~80 ms.
+
+## Local codec pack (M3-07)
+
+`packs/codec/` is a standalone Rust sidecar (`peekaboo-codec`, its own `[workspace]`, never
+a member of the root workspace) that decodes the optional format families recognised by
+[`peekaboo formats`](CLI.md#peekaboo-formats---pretty) into 8-bit PNG:
+
+| Format | Decoder | Crate / licence |
+| --- | --- | --- |
+| HEIC / HEIF, AVIF | `heifer` 1.9 (`heic` + `avif` features, decode only, `#![forbid(unsafe_code)]`) | MIT OR Apache-2.0 |
+| JPEG XL (container or naked codestream) | `jxl-oxide` 0.12 | MIT OR Apache-2.0 |
+
+It speaks the line-JSON protocol on stdin/stdout:
+
+| Request | Reply |
+| --- | --- |
+| `{"op":"ping"}` | `{"schema_version":1,"pong":true,"pack":"codec","version":"0.1.0","decoders":["HEIC","AVIF","JPEG XL"]}` |
+| `{"op":"info","path":"photo.heic"}` | `{"schema_version":1,"op":"info","format":"HEIC","width":4032,"height":3024}` (header only) |
+| `{"op":"decode","path":"photo.heic","out":"photo.png"}` | `{"schema_version":1,"op":"decode","format":"HEIC","width":4032,"height":3024,"color_type":"rgb","out":"photo.png","png_bytes":…}` |
+| `{"op":"decode",…,"max_pixels":N}` | optional pixel budget; default 50 000 000, hard cap 200 000 000 |
+
+Failures (invalid JSON, unknown op, missing file, unsupported bytes, pixel budget exceeded,
+malformed image) reply `{"schema_version":1,"error":"…"}` and keep the process alive for the
+supervisor to reuse. `out` must differ from `path` and is only written after the decode
+succeeded. Opaque HEIC/AVIF photos are written as RGB PNG; with alpha as RGBA; JPEG XL keeps
+its channel layout (`gray`, `gray_alpha`, `rgb`, `rgba`). HEVC/AV1 are patent-encumbered;
+this pack is for internal/opt-in use (see [CODECS.md](CODECS.md#risks-and-open-questions)).
+
+Build and install it as a local pack (no `url` in the manifest, no network involved):
+
+```bash
+cargo build --release -p peekaboo-cli
+bash packs/codec/build.sh          # macOS / Linux
+powershell -File packs\codec\build.ps1   # Windows
+```
+
+The build script compiles the sidecar with `cargo build --release`, computes its SHA-256,
+merges the `codec` entry into `<packs>/packs.json` (`idle_secs: 15`, `timeout_secs: 120`)
+and installs it through `peekaboo pack install codec --allow-writes --from-local <built>`.
+Override `PEEKABOO_PACKS_DIR`, `PEEKABOO_PACKS_MANIFEST`, `PEEKABOO_BIN` or
+`PEEKABOO_CODEC_BUILD_DIR` as needed. On Windows the manifest is written as UTF-8 without
+a BOM (the manifest parser rejects a leading BOM).
+
+Verified on Windows 11 (JPJ, 2026-12-24) with the `packs/codec/testdata/` fixtures (a 16×12
+solid-colour HEIC, AVIF and lossless JPEG XL, generated with `heifer`'s and `jxl-encoder`'s
+encoders): `peekaboo pack run codec` answered `ping`, decoded all three files to PNG
+(92/92/96 bytes) and `peekaboo info` read the PNGs back as `Png 16×12 Rgb8`.
+`cargo test --manifest-path packs/codec/Cargo.toml` covers header detection, the protocol
+errors, the pixel budget and all three fixture decodes.
 
 ## Verification
 
