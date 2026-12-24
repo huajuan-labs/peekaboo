@@ -21,6 +21,7 @@ use peekaboo_core::{
     histogram_tiles, ingest_first_frame, read_exif, thumbnail_rgba,
 };
 
+use crate::parent_dir;
 use crate::state::{Command, SHORTCUTS, ShellState, zoom_factor_from_scroll};
 use crate::theme;
 
@@ -55,7 +56,20 @@ pub fn run(
     } else {
         IngestCache::default_location().unwrap_or_else(|_| IngestCache::ephemeral())
     };
-    Application::new().run(move |cx: &mut App| {
+    let os_open_paths: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::default();
+    let app = Application::new();
+    {
+        let queue = Arc::clone(&os_open_paths);
+        app.on_open_urls(move |urls| {
+            let mut queue = queue.lock().expect("os open queue lock");
+            for url in urls {
+                if let Some(path) = file_url_to_path(&url) {
+                    queue.push(path);
+                }
+            }
+        });
+    }
+    app.run(move |cx: &mut App| {
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -79,8 +93,10 @@ pub fn run(
                 ..Default::default()
             },
             |window, cx| {
+                let os_open = Arc::clone(&os_open_paths);
                 cx.new(|cx| {
-                    let view = ShellView::new(state, cache, cx);
+                    let mut view = ShellView::new(state, cache, cx);
+                    view.os_open_paths = Some(os_open);
                     view.focus_handle.focus(window);
                     view
                 })
@@ -121,6 +137,8 @@ struct ShellView {
     reveal_selection: bool,
     /// Window coordinates of the last mouse-down while dragging the canvas.
     drag_last: Option<Point<Pixels>>,
+    /// Paths delivered via macOS LaunchServices / OS file association (`open -a`, Finder).
+    os_open_paths: Option<Arc<std::sync::Mutex<Vec<PathBuf>>>>,
     focus_handle: FocusHandle,
 }
 
@@ -143,6 +161,7 @@ impl ShellView {
             histogram_epoch: 0,
             reveal_selection: false,
             drag_last: None,
+            os_open_paths: None,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -1168,8 +1187,52 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Converts a `file://` URL (as delivered by macOS LaunchServices) into a local path.
+/// Percent-encoded bytes are decoded so spaces and non-ASCII filenames work.
+fn file_url_to_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let path_part = match rest.find('/') {
+        Some(idx) => &rest[idx..],
+        None => return None,
+    };
+    let mut bytes = Vec::with_capacity(path_part.len());
+    let mut chars = path_part.as_bytes().iter().copied();
+    while let Some(byte) = chars.next() {
+        if byte == b'%' {
+            let hi = chars.next()?;
+            let lo = chars.next()?;
+            let hex = |c: u8| (c as char).to_digit(16);
+            bytes.push(((hex(hi)? << 4) | hex(lo)?) as u8);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(PathBuf::from(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+}
+
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(queue) = &self.os_open_paths {
+            let paths = std::mem::take(&mut *queue.lock().expect("os open queue lock"));
+            if let Some(path) = paths.into_iter().last()
+                && path.is_file()
+            {
+                if self.state.folder().is_none()
+                    && let Some(parent) = parent_dir(&path).canonicalize().ok()
+                {
+                    self.state.set_folder(&parent);
+                }
+                self.state.set_pending_open(path);
+            }
+        }
         if let Some(path) = self.state.take_pending_open() {
             self.request_open(path, cx);
         }
@@ -1351,5 +1414,20 @@ fn format_bytes(bytes: u64) -> String {
         format!("{:.1} KB", value / KB)
     } else {
         format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_url_to_path_decodes_percent_escapes_and_rejects_non_file_urls() {
+        assert_eq!(
+            file_url_to_path("file:///tmp/my%20photo%20%E4%B8%AD.png"),
+            Some(PathBuf::from("/tmp/my photo 中.png"))
+        );
+        assert_eq!(file_url_to_path("https://example.com/a.png"), None);
+        assert_eq!(file_url_to_path("file://localhost"), None);
     }
 }
