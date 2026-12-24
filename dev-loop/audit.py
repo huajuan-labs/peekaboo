@@ -302,6 +302,29 @@ def check_m3_07() -> None:
     print("ok  M3-07: codec sidecar is a standalone local pack, offline build, not linked into the viewer")
 
 
+def check_readme_sync() -> None:
+    """Keep README.md (English) and README.zh-CN.md structurally in sync."""
+    en = (ROOT / "README.md").read_text(encoding="utf-8")
+    zh = (ROOT / "README.zh-CN.md").read_text(encoding="utf-8")
+    if "](README.zh-CN.md)" not in en or "](README.md)" not in zh:
+        fail("README.md and README.zh-CN.md must link to each other at the top")
+    for marker in ("中文：", "中文版：", "中文索引："):
+        if marker in en:
+            fail(f"README.md should stay English-only (found '{marker}'); move Chinese text to README.zh-CN.md")
+    en_sections = len(re.findall(r"^## ", en, re.M))
+    zh_sections = len(re.findall(r"^## ", zh, re.M))
+    if en_sections != zh_sections:
+        fail(f"README section count drifted: README.md has {en_sections}, README.zh-CN.md has {zh_sections} (update both together)")
+    link_re = re.compile(r"\]\(([^)]+)\)")
+    en_links = {u for u in link_re.findall(en) if u not in ("README.zh-CN.md", "README.md")}
+    zh_links = {u for u in link_re.findall(zh) if u not in ("README.zh-CN.md", "README.md")}
+    if en_links != zh_links:
+        missing_zh = sorted(en_links - zh_links)
+        extra_zh = sorted(zh_links - en_links)
+        fail(f"README links out of sync (missing in zh: {missing_zh}, extra in zh: {extra_zh})")
+    print(f"ok  README.md / README.zh-CN.md in sync ({en_sections} sections, {len(en_links)} doc links)")
+
+
 def main() -> None:
     if "--self-test" in sys.argv:
         self_test()
@@ -313,6 +336,7 @@ def main() -> None:
     check_m4_04(meta)
     check_m4_01()
     check_m3_07()
+    check_readme_sync()
     print("audit OK")
 
 

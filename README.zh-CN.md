@@ -1,0 +1,118 @@
+# Peekaboo
+
+[English](README.md) | **简体中文**
+
+**极省资源、零广告零弹窗、为 AI agent 时代而生的 Rust 看图工具。**
+
+> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在已可用，GPUI 查看器外壳可在 macOS 和 Windows 上构建（Linux 仍是占位 stub，M1-17）。当前已知的 alpha 限制记录在 [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md)：GUI 目前渲染的是**预先切好的瓦片目录**（`--cache-dir`），还不能直接渲染任意原图文件（有界图片导入管线在 M1-18 推进）；部分像素命令仍会全帧解码（M1-19）；EXIF 显示方向尚未统一（M1-20）。下列数字全部为实测基线，未达到目标的项目均如实记录，不作调低处理。
+>
+> 2026-12-23（M0.5b GPUI 门槛重测）：帧时间 p95 **4.14 ms**（通过，≤ 16 ms），图像工作集比同构建基线增加 **12 MB**（通过，≤ 60 MB），50 MP 1:1 总内存 **峰值 251 MB / 稳态 240 MB**，窗口可见时间 **183 ms**（**未通过**，目标 ≤ 150 ms；纯 GPUI 窗口为 140.7 ms）。[ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) 已修订为相对基线的标准（图像工作集 ≤ 60 MB；本机总内存 ≤ 299 MB 峰值 / ≤ 275 MB 稳态）。自研软件渲染器的帧时间门槛已通过：3.83 ms p95（CPUI）与 4.14 ms p95（GPUI）。详见 [M0.5 报告](docs/spikes/m0.5-report.md) 与 [M0.5b 报告](docs/spikes/m0.5b-report.md)。
+>
+> 2026-12-23（**v0.1.0 基线**，提交 `dcdbadb`，release 构建）：GUI 窗口可见时间 **140.2 ms**（现已通过 ≤ 150 ms；50 MP 为 **165.6 ms**），空闲 `phys_footprint` **141.0 MB**，50 MP **144.0 MB**（**比空闲增加 3.0 MB**），二进制大小 2.87 / 2.84 / 3.47 MiB；CLI `info` **2.91 MB / 4.56 ms**，50 MP `thumb` **31.95 MB / 283.3 ms**，MCP 单次往返 **2.59 MB / 5.02 ms**。冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json)；回归门槛、冲刺目标与逐版本优化记录见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。该里程碑还包含提交 `aa72859`：JPEG 缩略图通过 1 MiB 流式窗口解码，在墙钟耗时不变的情况下把 50 MP `thumb` 峰值 RSS 降至 **11.62 MB**（降低 63.6%）。
+>
+> 2026-12-23（**当时 HEAD `d551d65`**，macOS M4，release 构建）：GUI 窗口可见时间 **164.2 ms**（空闲）/ **219.6 ms**（50 MP），`phys_footprint` **108.0 MB**（空闲）/ **189.0 MB**（50 MP），二进制大小 3.08 / 2.92 / 3.61 MiB；CLI `info` **3.06 MB / 6.00 ms**。**未达标项（如实记录、未调低目标）：** 空闲窗口 ≤ 40 MB（GPUI Retina 基线本身的开销，见 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)）、50 MP 峰值 ≤ 150 MB / ≤ 160 MB 门槛（M3-03 后台直方图扫描后比空闲多出 81 MB）、50 MP 冷启动 < 200 ms。数据见 [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)；逐项目标对照表见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+>
+> 2026-12-24（**Windows GUI 基线**，Windows 参考机，Windows 11 build 26300，i5-11400，提交 `67b6946`，release 构建）：`peekaboo-gui` **4.58 MiB**，窗口可见时间 **284.5 ms**（空闲）/ **253.2 ms**（50 MP 预切瓦片），峰值工作集 **68.03 MB**（空闲）/ **88.23 MB**（50 MP，+20.2 MB）。**未达标项（如实记录、未调低目标）：** 空闲工作集 ≤ 40 MB、窗口可见时间（目标 < 200 ms / ≤ 230 ms 门槛）以及 `peekaboo-gui` ≤ 4.0 MiB。数据见 [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json)。
+
+## 为什么做 Peekaboo
+
+大多数看图软件为了塞给你并不需要的功能，牺牲了内存和耐心：常驻后台进程、弹窗、捆绑安装器。Peekaboo 走相反的路：
+
+- **极小的驻留内存** —— 目标空闲窗口 ≤ 40 MB，硬内存预算配合 LRU 淘汰
+- **极快的冷启动** —— 目标首帧 < 200 ms
+- **无广告、无捆绑、无遥测、无后台进程**
+- **面向 AI agent 原生设计** —— 现在就提供 JSON CLI 和 MCP stdio 服务
+- **Apache-2.0 许可** —— 带明确专利授权的开源核心，零广告、零遥测
+
+## 技术栈（外壳已选定 GPUI）
+
+- **UI 外壳：GPUI（Zed）** —— 按 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) 确认的选型；此前 CPUI 0.4.3 在 macOS Retina 上未通过门槛，M0.5b GPUI 验证（基线、整屏内存、画布移植、重跑门槛）已完成。当前未收敛的差距：窗口可见时间 183 ms 对比 ≤ 150 ms；macOS 与 Windows 外壳已可用（M1-16），Linux 仍是占位 stub（M1-17）。
+- **图像画布：** 在 `core` 内自研软件渲染器，让 UI 外壳保持可替换（Retina 下 300% 缩放平移 50 MP 图像时渲染 p95 为 3.83 ms）。
+- **已评估并淘汰：** CPUI 0.4.x —— CPU 即时模式渲染；仅一个 Retina 全屏窗口本身就要 66 MB 的 IOSurface，出现耗时 160–222 ms。
+- **CLI / MCP：** 纯 Rust、JSON 输出，不依赖任何 UI 库。
+
+决策记录、被否决方案与门槛标准见 [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md)。
+
+## 现在能用哪些功能
+
+```bash
+cargo run --bin peekaboo --release -- info photo.jpg --pretty
+cargo run --bin peekaboo --release -- thumb photo.jpg --size 128
+cargo run --bin peekaboo --release -- budget
+```
+
+`info` **只读取图像文件头**——不解码任何像素数据。输出为 JSON，可直接交给 Claude、Codex 或你自己的工具链：
+
+```json
+{
+  "path": "photo.jpg",
+  "format": "Jpeg",
+  "width": 4032,
+  "height": 3024,
+  "color_type": "Rgb8",
+  "bytes": 2841932
+}
+```
+
+内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL 和常见相机 RAW 特征，并报告各格式的支持能力状态；HEIC/AVIF/JXL 的像素解码由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07，解码输出为 PNG）。EXIF 方向归一化（M1-20）与完整的色彩管理仍在推进中。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
+
+macOS 实测（release 构建，v0.1.0 基线，提交 `dcdbadb`）：二进制大小 `peekaboo` **2.87 MiB**、`peekaboo-mcp` **2.84 MiB**、`peekaboo-gui` **3.47 MiB**；`info` **2.91 MB / 4.56 ms**，50 MP JPEG 的 `thumb` **31.95 MB / 283.3 ms**，GUI 窗口可见时间 **140.2 ms**（50 MP 占用 **144.0 MB**，比空闲多 3.0 MB）。冻结基线见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json)；门槛、冲刺目标与优化记录见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+
+## 设计原则
+
+1. **绝不为显示而整图解码。** 基于瓦片流式加载，只加载视口及邻近瓦片。
+2. **所有重要内存分配都经过统一的配额管理器（Quota Manager）。** 超预算时触发 LRU 淘汰，绝不换页。
+3. **无 GC、无运行时、无 WebView。** 单个 Rust 二进制。
+4. **AI 是可选 sidecar，绝不塞进核心。** 模型扩展包按需下载（或本地安装），空闲 30 秒后自动退出。
+5. **机器可读优先。** GUI 具备的能力，CLI 都以 JSON 形式开放。
+
+架构与路线图详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 和 [ROADMAP.md](ROADMAP.md)。
+
+## 文档索引
+
+| 文档 | 内容覆盖 |
+| --- | --- |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 技术栈、crate 布局、帧管线、内存预算与硬性规则 |
+| [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md) | UI 选型决策：确认 GPUI、淘汰 CPUI、门槛标准及修订 |
+| [docs/CLI.md](docs/CLI.md) | 所有子命令、JSON 字段与退出码 |
+| [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md) | CLI / MCP 契约、默认只读原则、规划的 MCP 工具 |
+| [docs/VIEWING.md](docs/VIEWING.md) | 看图体验规格：五个维度、人机能力对齐、共享视图状态，以及扫描 / 索引 / 缓存 / 文件关联 / 缩放 / 格式策略 |
+| [`skills/peekaboo/SKILL.md`](skills/peekaboo/SKILL.md) | 宿主无关的 agent 技能说明（对应 JSON CLI 与 MCP stdio 服务） |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | 工具链、常用命令、目录结构、依赖规则与测试素材 |
+| [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 基准测量方法、版本基线、回归门槛、冲刺目标与优化记录 |
+| [docs/SPIKE-M0.5.md](docs/SPIKE-M0.5.md) | CPUI 验证（spike）计划与通过标准 |
+| [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | GPUI 外壳的设计令牌：颜色、字体、间距、尺寸与无障碍说明 |
+| [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | 发行产物、签名、包管理器与发布检查清单 |
+| [dev-loop/README.md](dev-loop/README.md) | 需求 backlog、迭代协议与 `dev_loop.py` 命令 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 硬性规则与 PR 流程（含 CLA） |
+| [SECURITY.md](SECURITY.md) | 漏洞报告方式与威胁模型 |
+| [CHANGELOG.md](CHANGELOG.md) | 变更记录 |
+
+> 注：以上深层文档目前主要用英文撰写，以保证与代码和工具链术语一致；如后续需要也可以为常用文档补充中文镜像。
+
+## 路线图
+
+| 阶段 | 范围 | 状态 |
+| --- | --- | --- |
+| M0 | 仓库、CLI 骨架、基准、CI | **已完成**（早期 v0.1.0 里程碑达成；其 MIT 时期的 tag 和 Release 在转公开前已退役）；仓库内已备好包管理清单模板，等待首个 Apache-2.0 正式版本刷新 |
+| M0.5 | CPUI 外壳 spike：50 MP 图像、平移缩放、内存与帧时间门槛 | **已完成 —— Retina 上未过门槛，外壳切换到 GPUI** |
+| M0.5b | GPUI 基线 + 画布移植，重跑门槛 | **已完成 —— 确认 GPUI**（帧时间 p95 4.14 ms 通过，图像工作集 12 MB 通过） |
+| M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联与主题生成已落地；任意原图导入（M1-18）、配额强制执行（M1-19）与 EXIF 方向（M1-20）待完成；Linux GUI 仍为占位 stub（M1-17） |
+| M2 | CLI + MCP 服务与 agent 原生工具 | **进行中** —— JSON CLI（11+ 个子命令，含 `view`、`exif`、`formats`）、MCP stdio 服务（默认只读、写入需显式开启）与流式 JPEG 解码已落地 |
+| M3 | 批量转换/重命名、EXIF、直方图、格式支持 | **进行中** —— 批量 dry-run、EXIF 查看器、直方图、可选格式嗅探（`formats`）与编解码扩展包已落地；色彩管理与剩余扩展包待完成 |
+| M4 | 可选 AI 扩展包（OCR、超分、抠图）以独立 sidecar 运行 | **进行中** —— 扩展包生命周期（M4-04）、本地 macOS Vision OCR sidecar（M4-01）与编解码扩展包（M3-07）已落地；超分/抠图扩展包待完成 |
+
+每条路线图需求都在 [`dev-loop/backlog.toml`](dev-loop/backlog.toml) 中记录验收标准与验证命令；运行 `python3 dev-loop/dev_loop.py next` 可查看下一个待办。
+
+## 参与贡献
+
+欢迎贡献代码。提交前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)——尤其是关于内存使用的硬性规则。AI 生成的代码同样欢迎，但不允许内存退化。
+
+## 许可证
+
+本项目采用 **Apache License, Version 2.0** 许可——见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
+
+- Apache-2.0 包含来自贡献者的明确专利授权，并允许商业使用与修改。我们的 crate 的直接依赖仅限 MIT 或 Apache-2.0（由 `dev-loop/audit.py` 强制检查）。
+- **商标：** 该许可证不授予将 Peekaboo 名称或 Logo 作为商标用于修改版或再分发构建的权利（见 [NOTICE](NOTICE)）。
+- **贡献：** 外部贡献遵循轻量级的[贡献者许可协议](CLA.md)（CLA），既保证贡献以 Apache-2.0 开源，也允许维护者将其纳入未来的商业版/双许可证版本。签署只需在 `CLA-SIGNATURES.md` 中添加一行记录（见 [CONTRIBUTING.md](CONTRIBUTING.md)），无需任何机器人或 GitHub Actions。
+- **历史说明：** 公开前的 `v0.1.0` tag 及其 MIT 时期的发行二进制已于 2026-12-24 转公开前退役（删除）；首个公开版本将采用 Apache-2.0。`docs/benchmarks/` 下的带日期基准记录与冻结 JSON 基线作为测量历史保留。

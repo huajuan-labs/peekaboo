@@ -52,6 +52,7 @@ By submitting a Contribution (pull request, patch or included snippet), you agre
 - If you added a dependency, state its licence and its size/memory impact.
 - If you touched the CLI or MCP surface, update [docs/CLI.md](docs/CLI.md) or [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md).
 - Add a line to [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
+- README is maintained in two pure-language versions: `README.md` (English, primary) and `README.zh-CN.md` (Simplified Chinese mirror). When you change content in one, apply the corresponding change in the other in the same PR — do not mix languages inline. `python3 dev-loop/audit.py` checks cross-links, section count and documentation link targets.
 - First-time contributors: include your `CLA-SIGNATURES.md` row in the PR (see [Licence and CLA](#licence-and-cla-read-before-your-first-pr)).
 
 ## Commit messages

@@ -1,8 +1,8 @@
 # Peekaboo
 
-**A tiny, clean, agent-native image viewer written in Rust.**
+**English** | [简体中文](README.zh-CN.md)
 
-中文：一个极省资源、零广告零弹窗的开源看图工具，目标是成为 AI agent 时代的图像入口。
+**A tiny, clean, agent-native image viewer written in Rust.**
 
 > Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today, and the GPUI viewer shell builds on macOS and Windows (Linux is still a stub, M1-17). Known alpha limitations are tracked in [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md): the GUI currently renders **prepared tile directories** (`--cache-dir`) rather than arbitrary image files directly (bounded ingest pipeline in M1-18), some pixel commands still decode full frames (M1-19), and EXIF orientation is not yet normalised (M1-20). All numbers below are measured baselines; target misses are recorded explicitly rather than adjusted.
 >
@@ -66,8 +66,6 @@ Measured on macOS (release build, v0.1.0 baseline, commit `dcdbadb`): binaries `
 4. **AI is an optional sidecar, never part of the core.** Model packs are downloaded on demand, idle for 30s then exit.
 5. **Machine-readable first.** Any capability the GUI has, the CLI exposes as JSON.
 
-中文版：Peekaboo（秒看）——打开一张图，Peekaboo！
-
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 
 ## Documentation
@@ -89,8 +87,6 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 | [CONTRIBUTING.md](CONTRIBUTING.md) | hard rules and PR workflow |
 | [SECURITY.md](SECURITY.md) | reporting, threat model |
 | [CHANGELOG.md](CHANGELOG.md) | what changed |
-
-中文索引：架构 → `docs/ARCHITECTURE.md`；选型决策 → `docs/adr/0001-…`；命令行 → `docs/CLI.md`；agent 契约 → `docs/AGENT-NATIVE.md`；开发 → `docs/DEVELOPMENT.md`；基准 → `docs/BENCHMARKS.md`；M0.5 验证 → `docs/SPIKE-M0.5.md`；设计 token → `docs/DESIGN-TOKENS.md`；分发 → `docs/DISTRIBUTION.md`；需求循环 → `dev-loop/`。
 
 ## Roadmap
 
