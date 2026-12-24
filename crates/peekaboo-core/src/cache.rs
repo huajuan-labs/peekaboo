@@ -33,8 +33,15 @@ pub struct TileGrid {
 }
 
 impl TileGrid {
+    /// Maximum image side length accepted by [`TileGrid::try_new`] (matches decode cap).
+    pub const MAX_DIMENSION: u32 = 32_768;
+    /// Maximum tile edge accepted by [`TileGrid::try_new`] (bounds per-tile buffers).
+    pub const MAX_TILE_SIZE: u32 = 8192;
+    /// Maximum tile count accepted by [`TileGrid::try_new`], blocking tiny-tile DoS grids.
+    pub const MAX_TILE_COUNT: u64 = 1_048_576;
+
     /// # Panics
-    /// Panics if `tile_size` is zero.
+    /// Panics if `tile_size` is zero. For untrusted manifests use [`TileGrid::try_new`].
     pub fn new(image_w: u32, image_h: u32, tile_size: u32) -> Self {
         assert!(tile_size > 0, "tile_size must be non-zero");
         Self {
@@ -42,6 +49,50 @@ impl TileGrid {
             image_h,
             tile_size,
         }
+    }
+
+    /// Validating, non-panicking constructor for untrusted tile grids (M1-26).
+    pub fn try_new(image_w: u32, image_h: u32, tile_size: u32) -> io::Result<Self> {
+        if image_w == 0 || image_h == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("image dimensions must be non-zero, got {image_w}x{image_h}"),
+            ));
+        }
+        if image_w > Self::MAX_DIMENSION || image_h > Self::MAX_DIMENSION {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "image dimensions {image_w}x{image_h} exceed the {} px limit",
+                    Self::MAX_DIMENSION
+                ),
+            ));
+        }
+        if tile_size == 0 || tile_size > Self::MAX_TILE_SIZE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "tile_size must be in 1..={}, got {tile_size}",
+                    Self::MAX_TILE_SIZE
+                ),
+            ));
+        }
+        let grid = Self {
+            image_w,
+            image_h,
+            tile_size,
+        };
+        let count = u64::from(grid.tile_count_x()) * u64::from(grid.tile_count_y());
+        if count == 0 || count > Self::MAX_TILE_COUNT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "tile count {count} exceeds the {} tile limit",
+                    Self::MAX_TILE_COUNT
+                ),
+            ));
+        }
+        Ok(grid)
     }
 
     pub fn tile_count_x(&self) -> u32 {
@@ -53,12 +104,17 @@ impl TileGrid {
     }
 
     pub fn tile_count(&self) -> usize {
-        (self.tile_count_x() * self.tile_count_y()) as usize
+        (u64::from(self.tile_count_x()) * u64::from(self.tile_count_y())) as usize
     }
 
-    /// Image-space origin of tile `(tx, ty)`.
+    /// Image-space origin of tile `(tx, ty)`. Saturates on out-of-grid indices so an
+    /// arbitrary `tx`/`ty` never overflows `u32` in debug builds; for any in-grid tile
+    /// `tx * tile_size < image_w` so saturation never triggers.
     pub fn tile_origin(&self, tx: u32, ty: u32) -> (u32, u32) {
-        (tx * self.tile_size, ty * self.tile_size)
+        (
+            tx.saturating_mul(self.tile_size),
+            ty.saturating_mul(self.tile_size),
+        )
     }
 
     /// Pixel size of tile `(tx, ty)`; edge tiles are smaller than `tile_size`.
@@ -813,5 +869,25 @@ mod tests {
         let grid = TileGrid::new(8, 8, 4);
         let err = decoder.decode_tile(&grid, 0, 0).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn tile_grid_try_new_rejects_zero_huge_and_overflow_grids_without_panicking() {
+        assert!(TileGrid::try_new(1024, 1024, 512).is_ok());
+        assert!(TileGrid::try_new(1, 1, 512).is_ok());
+        assert!(TileGrid::try_new(0, 100, 512).is_err());
+        assert!(TileGrid::try_new(100, 0, 512).is_err());
+        assert!(TileGrid::try_new(u32::MAX, u32::MAX, u32::MAX).is_err());
+        assert!(TileGrid::try_new(65_536, 64, 512).is_err());
+        assert!(TileGrid::try_new(1024, 1024, 0).is_err());
+        assert!(TileGrid::try_new(1024, 1024, 8192 + 1).is_err());
+        // 32768^2 / 1^2 = 1 billion 1x1 tiles: rejected by the tile-count cap.
+        assert!(TileGrid::try_new(32_768, 32_768, 1).is_err());
+
+        // Even directly constructed grids never overflow u32 tile_count / tile_origin.
+        let extreme = TileGrid::new(u32::MAX - 7, u32::MAX - 7, 17);
+        let _ = extreme.tile_count();
+        let (ox, oy) = extreme.tile_origin(u32::MAX, u32::MAX);
+        assert_eq!((ox, oy), (u32::MAX, u32::MAX));
     }
 }

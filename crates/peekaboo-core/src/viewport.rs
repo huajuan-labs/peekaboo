@@ -365,9 +365,36 @@ impl Viewport {
         self.rotation = self.rotation.rotated_cw(3);
     }
 
-    pub fn clamp_center(&mut self, image_w: u32, image_h: u32) {
-        self.center_x = self.center_x.clamp(0.0, image_w as f32);
-        self.center_y = self.center_y.clamp(0.0, image_h as f32);
+    /// Clamps the view centre using the visible image extent for `(fb_w, fb_h, scale_factor)`
+    /// (M1-25). When an axis is wider than the viewport, its edges never move inside the
+    /// viewport; when an axis fits inside the viewport it is centred. Works at any
+    /// quarter-turn rotation because `visible_rect` is measured in image-space axes.
+    pub fn clamp_center(
+        &mut self,
+        image_w: u32,
+        image_h: u32,
+        fb_w: u32,
+        fb_h: u32,
+        scale_factor: f32,
+    ) {
+        if image_w == 0 || image_h == 0 {
+            return;
+        }
+        let (left, top, right, bottom) = self.visible_rect(fb_w, fb_h, scale_factor);
+        let half_w = ((right - left) * 0.5).max(0.0);
+        let half_h = ((bottom - top) * 0.5).max(0.0);
+        let iw = image_w as f32;
+        let ih = image_h as f32;
+        self.center_x = if half_w * 2.0 >= iw {
+            iw * 0.5
+        } else {
+            self.center_x.clamp(half_w, iw - half_w)
+        };
+        self.center_y = if half_h * 2.0 >= ih {
+            ih * 0.5
+        } else {
+            self.center_y.clamp(half_h, ih - half_h)
+        };
     }
 
     /// Inclusive tile-index range intersecting the visible area, clamped to the image:
@@ -631,11 +658,11 @@ mod tests {
     fn clamp_center_keeps_the_view_inside_the_image() {
         let mut vp = Viewport::new(1000, 800);
         vp.pan_by(-5000.0, -5000.0);
-        vp.clamp_center(1000, 800);
-        assert_eq!((vp.center_x, vp.center_y), (1000.0, 800.0));
+        vp.clamp_center(1000, 800, 400, 300, 1.0);
+        assert_eq!((vp.center_x, vp.center_y), (800.0, 650.0));
         vp.pan_by(5000.0, 5000.0);
-        vp.clamp_center(1000, 800);
-        assert_eq!((vp.center_x, vp.center_y), (0.0, 0.0));
+        vp.clamp_center(1000, 800, 400, 300, 1.0);
+        assert_eq!((vp.center_x, vp.center_y), (200.0, 150.0));
     }
 
     /// Regression for the 1 px seam bug plus fit / 1:1 / rotate / fractional pan:
@@ -777,6 +804,107 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    fn assert_all_corners_inside_image(
+        vp: &Viewport,
+        iw: u32,
+        ih: u32,
+        fb: (u32, u32),
+        scale: f32,
+    ) {
+        for (fx, fy) in [
+            (0.0, 0.0),
+            (fb.0 as f32, 0.0),
+            (0.0, fb.1 as f32),
+            (fb.0 as f32, fb.1 as f32),
+        ] {
+            let (ix, iy) = vp.fb_to_image(fx, fy, fb.0, fb.1, scale);
+            assert!(
+                ix >= -0.01 && ix <= iw as f32 + 0.01 && iy >= -0.01 && iy <= ih as f32 + 0.01,
+                "viewport corner ({fx},{fy}) maps to image ({ix},{iy}) outside {iw}x{ih}: {vp:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pan_clamp_keeps_image_edges_at_viewport_edges_when_larger_and_centres_when_smaller() {
+        let fb = (800_u32, 600_u32);
+        let (iw, ih) = (2000_u32, 1500_u32);
+        for scale in [1.0_f32, 2.0] {
+            // At zoom 2 visible image size is (400/scale, 300/scale), smaller than the image.
+            let mut vp = Viewport::new(iw, ih);
+            vp.zoom = 2.0;
+            for (push_x, push_y) in [(1e7, 1e7), (-1e7, -1e7), (1e7, -1e7), (-1e7, 1e7)] {
+                vp.center_x = push_x;
+                vp.center_y = push_y;
+                vp.clamp_center(iw, ih, fb.0, fb.1, scale);
+                assert_all_corners_inside_image(&vp, iw, ih, fb, scale);
+            }
+            // Exact boundary: left edge aligns with viewport left when centred at half_w.
+            vp.center_x = -1.0;
+            vp.center_y = -1.0;
+            vp.clamp_center(iw, ih, fb.0, fb.1, scale);
+            let half_w = fb.0 as f32 / (2.0 * vp.zoom * scale);
+            assert!((vp.center_x - half_w).abs() < 1e-4);
+
+            // Fit mode (whole image visible or touching edges) and smaller-than-viewport
+            // both settle to a centred or fully-bounded view after extreme panning.
+            vp.fit(iw, ih, fb.0, fb.1, scale);
+            let fitted = vp;
+            vp.pan_by(50_000.0, -50_000.0);
+            vp.clamp_center(iw, ih, fb.0, fb.1, scale);
+            assert_all_corners_inside_image(&vp, iw, ih, fb, scale);
+            assert!((vp.center_x - fitted.center_x).abs() < 0.5);
+
+            let mut small = Viewport::new(400, 300);
+            small.zoom = 1.0;
+            small.center_x = 9_999.0;
+            small.center_y = -9_999.0;
+            small.clamp_center(400, 300, fb.0, fb.1, scale);
+            assert_eq!((small.center_x, small.center_y), (200.0, 150.0));
+        }
+    }
+
+    #[test]
+    fn pan_clamp_works_at_90_and_270_degree_rotation_with_hidpi_scale() {
+        let (iw, ih) = (2000_u32, 1000_u32);
+        let fb = (900_u32, 600_u32);
+        let scale = 2.0_f32;
+        for rotation in [Rotation::Cw90, Rotation::Cw270] {
+            for zoom in [1.0_f32, 2.5, 5.0] {
+                let mut vp = Viewport::new(iw, ih);
+                vp.rotation = rotation;
+                vp.zoom = zoom;
+                for (cx, cy) in [(1e7, 1e7), (-1e7, -1e7), (0.0, 0.0), (500.0, 250.0)] {
+                    vp.center_x = cx;
+                    vp.center_y = cy;
+                    vp.clamp_center(iw, ih, fb.0, fb.1, scale);
+                    assert_all_corners_inside_image(&vp, iw, ih, fb, scale);
+                }
+            }
+            // Partial-axis fit: along image X the visible span is 300 px (image width 400
+            // still overflows -> clamped to 250), while along image Y 450 > 300 centres Y.
+            let mut partial = Viewport::new(400, 300);
+            partial.rotation = rotation;
+            partial.zoom = 1.0;
+            partial.pan_by(100_000.0, -100_000.0);
+            partial.clamp_center(400, 300, fb.0, fb.1, scale);
+            assert!(
+                (150.0 - 1e-4..=250.0 + 1e-4).contains(&partial.center_x),
+                "{}",
+                partial.center_x
+            );
+            assert!((partial.center_y - 150.0).abs() < 1e-4);
+
+            // Genuinely smaller than the viewport on both axes: centred cleanly.
+            let mut small = Viewport::new(200, 150);
+            small.rotation = rotation;
+            small.zoom = 1.0;
+            small.pan_by(100_000.0, -100_000.0);
+            small.clamp_center(200, 150, fb.0, fb.1, scale);
+            assert_eq!((small.center_x, small.center_y), (100.0, 75.0));
         }
     }
 }

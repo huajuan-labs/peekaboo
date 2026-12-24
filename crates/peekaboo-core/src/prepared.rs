@@ -8,9 +8,12 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+use image::{ImageDecoder, ImageReader};
 use serde::Deserialize;
 
+use crate::Profile;
 use crate::cache::{RawTileDecoder, TileGrid};
+use crate::decode::DecodeLimits;
 use crate::histogram::{Histogram, histogram_tiles};
 use crate::ingest::{INGEST_TILE_SIZE, SourceFingerprint};
 use crate::render::Framebuffer;
@@ -33,6 +36,33 @@ struct Manifest {
     source_mtime_ns: u64,
     #[serde(default)]
     content_hash: String,
+}
+
+/// Validates `overview_file` as a purely relative, non-traversing path inside the
+/// prepared directory (rejects absolute paths, `..`, `.` prefixes and backslashes).
+fn confined_overview_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.len() > 1024 || raw.contains('\\') || raw.contains('\0') {
+        return Err(format!("invalid overview_file in manifest: {raw:?}"));
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() {
+        return Err(format!("overview_file must be relative: {raw:?}"));
+    }
+    let mut normal_parts = 0_usize;
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) if !part.is_empty() => normal_parts += 1,
+            _ => {
+                return Err(format!(
+                    "overview_file must not traverse directories: {raw:?}"
+                ));
+            }
+        }
+    }
+    if normal_parts == 0 {
+        return Err(format!("overview_file has no file name: {raw:?}"));
+    }
+    Ok(path.to_path_buf())
 }
 
 #[derive(Debug, Clone)]
@@ -61,30 +91,65 @@ impl PreparedImage {
     pub fn open(dir: &Path, quota_bytes: usize) -> Result<Self, Box<dyn Error>> {
         let manifest_path = dir.join("manifest.json");
         let manifest: Manifest = serde_json::from_str(&std::fs::read_to_string(&manifest_path)?)?;
-        if manifest.tile_size == 0 {
-            return Err(format!("{}: tile_size must be non-zero", manifest_path.display()).into());
-        }
-        let grid = TileGrid::new(manifest.image_w, manifest.image_h, manifest.tile_size);
+        let grid = TileGrid::try_new(manifest.image_w, manifest.image_h, manifest.tile_size)?;
         let overview = if manifest.overview_file.is_empty() {
             None
         } else {
-            let image = image::open(dir.join(&manifest.overview_file))?.into_rgba8();
-            if (image.width(), image.height()) != (manifest.overview_w, manifest.overview_h) {
+            if manifest.overview_w == 0 || manifest.overview_h == 0 {
                 return Err(format!(
-                    "overview is {}x{}, manifest says {}x{}",
-                    image.width(),
-                    image.height(),
-                    manifest.overview_w,
-                    manifest.overview_h
+                    "overview dimensions must be non-zero, got {}x{}",
+                    manifest.overview_w, manifest.overview_h
                 )
                 .into());
             }
+            let relative = confined_overview_path(&manifest.overview_file)?;
+            let overview_path = dir.join(&relative);
+            // Also confine after symlink resolution so a symlinked overview cannot point outside `dir`.
+            let canonical_dir = dir.canonicalize()?;
+            let canonical_overview = overview_path.canonicalize().map_err(|err| {
+                format!(
+                    "overview {} cannot be opened: {err}",
+                    overview_path.display()
+                )
+            })?;
+            if !canonical_overview.starts_with(&canonical_dir) {
+                return Err(format!(
+                    "overview {} escapes the prepared directory",
+                    manifest.overview_file
+                )
+                .into());
+            }
+
+            let limits = DecodeLimits::for_profile(Profile::Default);
+            limits.check_dimensions(manifest.overview_w, manifest.overview_h)?;
+            limits
+                .check_alloc(u64::from(manifest.overview_w) * u64::from(manifest.overview_h) * 4)?;
+            let mut reader = ImageReader::open(&canonical_overview)?.with_guessed_format()?;
+            reader.limits(limits.image_limits());
+            let decoder = reader.into_decoder()?;
+            let (width, height) = decoder.dimensions();
+            limits.check_dimensions(width, height)?;
+            limits.check_alloc(decoder.total_bytes())?;
+            if (width, height) != (manifest.overview_w, manifest.overview_h) {
+                return Err(format!(
+                    "overview is {width}x{height}, manifest says {}x{}",
+                    manifest.overview_w, manifest.overview_h
+                )
+                .into());
+            }
+            let rgba = image::DynamicImage::from_decoder(decoder)?.into_rgba8();
             Some(Overview {
-                width: image.width(),
-                height: image.height(),
-                rgba: image.into_raw(),
+                width,
+                height,
+                rgba: rgba.into_raw(),
             })
         };
+        // `source_file` is an informational reference to the user's original file outside the
+        // cache directory (ingest records its absolute path for EXIF/display). It is never
+        // joined onto `dir` or used to locate tiles; only guard length and control characters.
+        if manifest.source_file.len() > 4096 || manifest.source_file.chars().any(char::is_control) {
+            return Err("manifest source_file contains invalid characters or is too long".into());
+        }
         let source_file =
             (!manifest.source_file.is_empty()).then(|| PathBuf::from(manifest.source_file));
         let fingerprint = (!manifest.content_hash.is_empty()).then_some(SourceFingerprint {
@@ -389,6 +454,157 @@ mod tests {
         assert_eq!(sub.sampled_pixels, 256 * 256);
         assert_eq!(sub.red[10], 128 * 128);
         assert!(sub.peak_bytes <= 512 * 512 * 4);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn edit_manifest(dir: &Path, edit: impl FnOnce(&mut serde_json::Value)) {
+        let path = dir.join("manifest.json");
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        edit(&mut value);
+        std::fs::write(path, value.to_string()).unwrap();
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF_u32;
+        for byte in data {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    /// Minimal PNG header advertising `width x height` without any pixel payload:
+    /// limit checks must reject it before decoding/allocating pixels.
+    fn write_png_header_only(path: &Path, width: u32, height: u32) {
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        out.extend_from_slice(&13_u32.to_be_bytes());
+        out.extend_from_slice(&ihdr);
+        out.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn prepared_manifest_rejects_zero_huge_and_overflow_dimensions() {
+        for (tag, field, value) in [
+            ("zero-w", "image_w", serde_json::json!(0)),
+            ("zero-h", "image_h", serde_json::json!(0)),
+            ("u32max-w", "image_w", serde_json::json!(u32::MAX)),
+            ("u32max-h", "image_h", serde_json::json!(4_294_967_000_u32)),
+            ("zero-tile", "tile_size", serde_json::json!(0)),
+            (
+                "huge-tile",
+                "tile_size",
+                serde_json::json!(4_000_000_000_u32),
+            ),
+        ] {
+            let dir = prepared_fixture(tag);
+            edit_manifest(&dir, |m| m[field] = value.clone());
+            assert!(
+                PreparedImage::open(&dir, 4 * 1024 * 1024).is_err(),
+                "{field}={value} must fail"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        // Tile-count DoS: 32768x32768 with tile_size 1 asks for >1 billion tiles.
+        let dir = prepared_fixture("tile-dos");
+        edit_manifest(&dir, |m| {
+            m["image_w"] = serde_json::json!(32_768);
+            m["image_h"] = serde_json::json!(32_768);
+            m["tile_size"] = serde_json::json!(1);
+        });
+        assert!(PreparedImage::open(&dir, 4 * 1024 * 1024).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Oversized manifest overview dimensions are rejected before file decode.
+        let dir = prepared_fixture("ov-dims");
+        edit_manifest(&dir, |m| m["overview_w"] = serde_json::json!(40_000));
+        assert!(PreparedImage::open(&dir, 4 * 1024 * 1024).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn prepared_overview_rejects_traversal_absolute_paths_and_symlink_escape() {
+        let parent = temp_dir("ov-escape-parent");
+        let outside_png = parent.join("outside.png");
+        image::RgbImage::from_pixel(64, 48, image::Rgb([255, 0, 0]))
+            .save(&outside_png)
+            .unwrap();
+
+        // 1. ../ traversal pointing at a real readable PNG outside the prepared dir.
+        let dir = parent.join("prepared");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "../outside.png",
+            "..\\outside.png",
+            "./overview.png",
+            "/etc/passwd",
+        ] {
+            edit_manifest_for_dir(&dir, name);
+            assert!(
+                PreparedImage::open(&dir, 4 * 1024 * 1024).is_err(),
+                "overview_file {name} must be rejected"
+            );
+        }
+
+        // Absolute path pointing to a valid PNG is also rejected.
+        edit_manifest(&dir, |m| {
+            m["overview_file"] = serde_json::json!(outside_png.to_string_lossy());
+        });
+        assert!(PreparedImage::open(&dir, 4 * 1024 * 1024).is_err());
+
+        // Symlink inside the directory pointing outside is caught by canonicalization.
+        #[cfg(unix)]
+        {
+            let link = dir.join("linked.png");
+            std::os::unix::fs::symlink(&outside_png, &link).unwrap();
+            edit_manifest(&dir, |m| {
+                m["overview_file"] = serde_json::json!("linked.png")
+            });
+            assert!(PreparedImage::open(&dir, 4 * 1024 * 1024).is_err());
+        }
+
+        std::fs::remove_dir_all(&parent).unwrap();
+    }
+
+    fn edit_manifest_for_dir(dir: &Path, overview_file: &str) {
+        let manifest = serde_json::json!({
+            "image_w": 1024,
+            "image_h": 1024,
+            "tile_size": 512,
+            "overview_w": 64,
+            "overview_h": 48,
+            "overview_file": overview_file,
+            "source_file": ""
+        });
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    }
+
+    #[test]
+    fn prepared_overview_with_hostile_png_header_is_rejected_before_pixel_allocation() {
+        let dir = prepared_fixture("ov-bomb");
+        // Manifest claims normal 64x48 so dimension check passes, but the PNG header itself
+        // advertises a 60000x60000 image that exceeds DecodeLimits::max_width/max_height.
+        write_png_header_only(&dir.join("overview.png"), 60_000, 60_000);
+        assert!(PreparedImage::open(&dir, 4 * 1024 * 1024).is_err());
+
+        // Header dimensions within max_dimension but over max_alloc_bytes on low-memory limits:
+        // verify DecodeLimits pre-allocation check via check_alloc directly as well.
+        let limits = DecodeLimits::for_profile(Profile::Default);
+        assert!(limits.check_alloc(u64::MAX).is_err());
+        assert!(limits.check_alloc(limits.max_alloc_bytes).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -592,7 +592,8 @@ mod tests {
                     vp
                 },
             ];
-            vps.iter_mut().for_each(|vp| vp.clamp_center(img_w, img_h));
+            vps.iter_mut()
+                .for_each(|vp| vp.clamp_center(img_w, img_h, fb_w, fb_h, SCALE));
 
             for (i, vp) in vps.iter().enumerate() {
                 let mut fb = Framebuffer::new(fb_w, fb_h);

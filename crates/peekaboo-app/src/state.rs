@@ -1108,7 +1108,13 @@ impl ShellState {
         let (image_w, image_h) = (info.width, info.height);
         let before = self.viewport;
         self.viewport.pan_by(dx_logical, dy_logical);
-        self.viewport.clamp_center(image_w, image_h);
+        self.viewport.clamp_center(
+            image_w,
+            image_h,
+            self.framebuffer.width(),
+            self.framebuffer.height(),
+            self.scale_factor,
+        );
         let changed = self.viewport != before;
         if changed {
             self.dirty = true;
@@ -1134,7 +1140,13 @@ impl ShellState {
             MIN_ZOOM,
             MAX_ZOOM,
         );
-        self.viewport.clamp_center(image_w, image_h);
+        self.viewport.clamp_center(
+            image_w,
+            image_h,
+            self.framebuffer.width(),
+            self.framebuffer.height(),
+            self.scale_factor,
+        );
         let changed = self.viewport != before;
         if changed {
             self.dirty = true;
@@ -1275,7 +1287,13 @@ impl ShellState {
             | Command::ExportEdited
             | Command::Quit => unreachable!("handled above"),
         }
-        self.viewport.clamp_center(image_w, image_h);
+        self.viewport.clamp_center(
+            image_w,
+            image_h,
+            self.framebuffer.width(),
+            self.framebuffer.height(),
+            self.scale_factor,
+        );
         let changed = self.viewport != before;
         if changed {
             self.dirty = true;
@@ -1428,7 +1446,13 @@ impl ShellState {
         self.viewport.center_x = rect.x as f32 + rect.width as f32 * 0.5;
         self.viewport.center_y = rect.y as f32 + rect.height as f32 * 0.5;
         if let Some(info) = &self.info {
-            self.viewport.clamp_center(info.width, info.height);
+            self.viewport.clamp_center(
+                info.width,
+                info.height,
+                self.framebuffer.width(),
+                self.framebuffer.height(),
+                self.scale_factor,
+            );
         }
         self.dirty = true;
         self.framebuffer.mark_all_dirty();
@@ -2031,7 +2055,12 @@ mod tests {
         state.set_canvas(400, 300, 1.0);
         state.render_frame();
 
-        // Drag: a positive logical dx moves the image right, so center_x decreases.
+        // Fit mode shows the whole 1024x1024 image inside 400x300, so horizontal pan is
+        // clamped to keep the smaller image centred (M1-25). At 1:1 the image is larger
+        // than the canvas and a positive logical dx moves the image right (center_x decreases).
+        assert!(!state.pan_by(20.0, 0.0));
+        assert_eq!(state.viewport.center_x, 512.0);
+        assert!(state.apply(Command::ActualSize));
         let before = state.viewport.center_x;
         assert!(state.pan_by(20.0, 0.0));
         assert!(state.viewport.center_x < before);

@@ -1556,13 +1556,14 @@ title = "Viewport-aware pan clamping keeps image edges at viewport edges"
 milestone = "M1"
 area = "core"
 priority = "P1"
-status = "open"
+status = "done"
 source = "docs/CODE-REVIEW-2026-12-24.md §1.4; crates/peekaboo-core/src/viewport.rs:313"
 acceptance = [
   "Clamp uses the visible image extent derived from framebuffer size, scale and zoom, not [0, image_w]",
   "When the displayed image is larger than the viewport its edges never move inside the viewport; when smaller it is centred or bounded by explicit rules",
   "Tests cover zoomed pan to corners, fit mode and 90/270 degree rotation",
 ]
+notes = "clamp_center now takes fb size and scale_factor and clamps centre to [half_extent, image-half_extent] in image space via visible_rect (edges never move inside viewport when larger; centred when smaller), working across 0/90/180/270 rotation. state.rs and render.rs callers updated; tests cover zoomed corners, fit, HiDPI scale and 90/270 rotation."
 verify = ["cargo test -p peekaboo-core"]
 
 [[requirement]]
@@ -1571,7 +1572,7 @@ title = "Harden prepared manifests and overview against corrupt or hostile input
 milestone = "M1"
 area = "core"
 priority = "P1"
-status = "open"
+status = "done"
 source = "docs/CODE-REVIEW-2026-12-24.md §1.3; crates/peekaboo-core/src/prepared.rs:53; crates/peekaboo-core/src/cache.rs"
 acceptance = [
   "PreparedImage::open validates image dimensions and tile size bounds and uses checked arithmetic for tile counts and origins",
@@ -1580,6 +1581,7 @@ acceptance = [
   "TileGrid::new returns Result (or an equivalent non-panicking constructor) and callers handle it",
   "Tests cover zero/huge dimensions, overflow, an oversized overview and ../ path traversal",
 ]
+notes = "Added non-panicking TileGrid::try_new (dimension 32_768 cap, tile_size 1..=8192, tile count <=1,048,576 cap) plus u64/saturating tile_count/tile_origin; PreparedImage::open uses try_new and DecodeLimits before overview pixel allocation. overview_file rejects absolute/traversal/backslash paths and symlink escapes via canonicalize. source_file stays an external metadata reference (ingest records original absolute path, never joined onto dir) and rejects control chars/oversize."
 verify = ["cargo test -p peekaboo-core"]
 
 [[requirement]]
