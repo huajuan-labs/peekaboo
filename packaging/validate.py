@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGING = ROOT / "packaging"
-BASE = "https://github.com/wuding129/peekaboo/releases/download"
+BASE = "https://github.com/huajuan-labs/peekaboo/releases/download"
 
 
 def fail(message: str) -> None:
@@ -55,12 +55,12 @@ def validate_scoop(releases):
 
 
 def validate_winget(releases):
-    folder = PACKAGING / "winget/manifests/w/wuding129/Peekaboo"
+    folder = PACKAGING / "winget/manifests/h/HuajuanLabs/Peekaboo"
     versions = [p.name for p in folder.iterdir() if p.is_dir()]
     if len(versions) != 1:
         fail(f"winget: expected one version folder, found {versions}")
     version_dir = folder / versions[0]
-    base = f"wuding129.Peekaboo"
+    base = "HuajuanLabs.Peekaboo"
     version_text = (version_dir / f"{base}.yaml").read_text(encoding="utf-8")
     installer_text = (version_dir / f"{base}.installer.yaml").read_text(encoding="utf-8")
     locale_text = (version_dir / f"{base}.locale.en-US.yaml").read_text(encoding="utf-8")
@@ -70,6 +70,9 @@ def validate_winget(releases):
     for name, text in (("installer", installer_text), ("locale", locale_text)):
         if f"PackageVersion: {version}" not in text:
             fail(f"winget {name}: PackageVersion does not match {version}")
+    for text in (version_text, installer_text, locale_text):
+        if f"PackageIdentifier: {base}" not in text:
+            fail(f"winget PackageIdentifier must be {base}")
     url = re.search(r"^\s*InstallerUrl:\s*(\S+)", installer_text, re.M).group(1)
     sha256 = re.search(r"^\s*InstallerSha256:\s*([0-9a-f]{64})", installer_text, re.M).group(1)
     if not url.startswith(f"{BASE}/v{version}/"):
@@ -129,7 +132,7 @@ def validate_license_consistency():
     scoop = json.loads((PACKAGING / "scoop/peekaboo.json").read_text(encoding="utf-8"))
     if scoop.get("license") != "Apache-2.0":
         fail('scoop manifest license must be "Apache-2.0"')
-    winget = (PACKAGING / "winget/manifests/w/wuding129/Peekaboo/0.1.0/wuding129.Peekaboo.locale.en-US.yaml").read_text(encoding="utf-8")
+    winget = (PACKAGING / "winget/manifests/h/HuajuanLabs/Peekaboo/0.1.0/HuajuanLabs.Peekaboo.locale.en-US.yaml").read_text(encoding="utf-8")
     if "License: Apache-2.0\n" not in winget + "\n":
         fail("winget manifest License must be Apache-2.0")
     aur = (PACKAGING / "aur/PKGBUILD").read_text(encoding="utf-8")

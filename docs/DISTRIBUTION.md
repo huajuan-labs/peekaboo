@@ -114,7 +114,7 @@ Manifests for the tagged `v0.1.0` release live in `packaging/`; each one install
 | --- | --- | --- | --- |
 | Homebrew cask | `packaging/homebrew/Casks/peekaboo.rb` | `Peekaboo-macos-universal.zip` (`Peekaboo.app` + `peekaboo` / `peekaboo-mcp` binaries) | cask `sha256` |
 | Scoop | `packaging/scoop/peekaboo.json` | `Peekaboo-windows-x86_64.zip` (64-bit, shims all three exes) | manifest `hash` |
-| winget | `packaging/winget/manifests/w/wuding129/Peekaboo/0.1.0/*.yaml` | `Peekaboo-windows-x86_64.zip` as portable nested installers | `InstallerSha256` |
+| winget | `packaging/winget/manifests/h/HuajuanLabs/Peekaboo/0.1.0/*.yaml` | `Peekaboo-windows-x86_64.zip` as portable nested installers | `InstallerSha256` |
 | AUR | `packaging/aur/PKGBUILD` (`peekaboo-bin`) | `Peekaboo-linux-x86_64.tar.gz` | `sha256sums` |
 
 `python3 packaging/validate.py` (run in CI) checks every manifest's version, artifact name, URL and SHA-256 against `packaging/releases.json`, which mirrors the published `SHA256SUMS-*.txt` files. Updating a release means updating `releases.json` and the four manifests together.
