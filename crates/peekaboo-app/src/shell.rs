@@ -18,14 +18,15 @@ use gpui::{
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
-    DecodeLimits, Histogram, IngestCache, IngestFirstFrame, PixelRect, Profile, ThumbnailStrip,
-    histogram_tiles, ingest_first_frame, read_exif, thumbnail_rgba,
+    DecodeLimits, Histogram, IngestCache, IngestFirstFrame, PixelRect, Profile, StripScan,
+    ThumbnailStrip, histogram_tiles, ingest_first_frame, is_supported_image_name, read_exif,
+    thumbnail_rgba,
 };
 
 use crate::parent_dir;
 use crate::state::{
-    Command, SHORTCUTS, ScrollMode, ShellState, StripPosition, scroll_navigation_step,
-    zoom_factor_from_scroll,
+    Command, Grouping, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition,
+    scroll_navigation_step, zoom_factor_from_scroll,
 };
 use crate::theme;
 
@@ -143,8 +144,8 @@ struct ShellView {
     pending_thumbs: HashSet<usize>,
     /// Strip indices whose decode failed or did not fit the cache (no retry loop).
     failed_thumbs: HashSet<usize>,
-    /// Folder for which a scan is already in flight (prevents duplicate scans).
-    strip_requested: Option<PathBuf>,
+    /// Folder and scan scope for which a scan is already in flight (prevents duplicates).
+    strip_requested: Option<(PathBuf, ScanScope)>,
     /// Bumped for every new folder scan so stale async results are ignored.
     strip_epoch: u64,
     /// Prepared tile directory whose histogram is in flight (or already computed).
@@ -226,6 +227,10 @@ impl ShellView {
             }
             if matches!(command, Command::ToggleStrip | Command::CycleStripPosition) {
                 self.reveal_selection = true;
+            }
+            if command == Command::CycleScanScope {
+                self.state.invalidate_strip();
+                self.strip_requested = None;
             }
             if self.state.needs_render()
                 && let Some(dirty) = self.state.render_frame()
@@ -465,12 +470,13 @@ impl ShellView {
         win_w: f32,
         win_h: f32,
     ) {
+        let scope = self.state.scan_scope();
         if let Some(dir) = self.state.folder().map(Path::to_path_buf)
             && self.state.strip().is_none()
             && !self.state.strip_error()
-            && self.strip_requested.as_deref() != Some(dir.as_path())
+            && self.strip_requested.as_ref() != Some(&(dir.clone(), scope))
         {
-            self.strip_requested = Some(dir.clone());
+            self.strip_requested = Some((dir.clone(), scope));
             self.strip_epoch = self.strip_epoch.wrapping_add(1);
             let epoch = self.strip_epoch;
             self.pending_thumbs.clear();
@@ -481,7 +487,17 @@ impl ShellView {
                 let opened = cx
                     .background_executor()
                     .spawn(async move {
-                        ThumbnailStrip::open(&dir, px, quota).map_err(|err| err.to_string())
+                        match scope {
+                            ScanScope::Folder => {
+                                ThumbnailStrip::open_with(&dir, StripScan::Folder, px, quota)
+                                    .map_err(|err| err.to_string())
+                            }
+                            ScanScope::Recursive => {
+                                ThumbnailStrip::open_with(&dir, StripScan::Recursive, px, quota)
+                                    .map_err(|err| err.to_string())
+                            }
+                            ScanScope::Library => Ok(spotlight_images(px, quota)),
+                        }
                     })
                     .await;
                 this.update(cx, |view, cx| {
@@ -1172,6 +1188,20 @@ impl ShellView {
                 },
                 Command::ToggleFullscreen,
                 cx,
+            ))
+            .child(self.setting_row(
+                "setting-scan-scope",
+                "扫描范围",
+                self.state.scan_scope().label(),
+                Command::CycleScanScope,
+                cx,
+            ))
+            .child(self.setting_row(
+                "setting-grouping",
+                "归类方式",
+                self.state.grouping().label(),
+                Command::ToggleGrouping,
+                cx,
             ));
 
         let mut sections: Vec<AnyElement> = vec![
@@ -1298,7 +1328,7 @@ impl ShellView {
                 let selected = strip.selected();
                 let cross_center = (theme::THUMBNAIL_STRIP_HEIGHT - theme::THUMBNAIL_SIZE) / 2.0;
                 let mut items: Vec<AnyElement> = Vec::new();
-                for index in range {
+                for index in range.clone() {
                     let image = strip
                         .entry_key(index)
                         .and_then(|key| self.thumb_images.get(&key).cloned());
@@ -1343,6 +1373,46 @@ impl ShellView {
                         item.left(px(index as f32 * extent)).top(px(cross_center))
                     };
                     items.push(item.into_any_element());
+                }
+                if self.state.grouping() == Grouping::ByFolder {
+                    let groups = strip.folder_groups();
+                    if groups.len() > 1 {
+                        for group in groups {
+                            let start = group.range.start;
+                            if start < range.start || start >= range.end {
+                                continue;
+                            }
+                            let pos = start as f32 * extent;
+                            let marker: AnyElement = if vertical {
+                                div()
+                                    .absolute()
+                                    .top(px(pos))
+                                    .left(px(theme::SPACE_2))
+                                    .w(px(theme::THUMBNAIL_STRIP_HEIGHT
+                                        - theme::THUMBNAIL_PADDING * 2.0))
+                                    .h(px(1.0))
+                                    .bg(rgb(theme::BORDER_STRONG))
+                                    .into_any_element()
+                            } else {
+                                let label = if group.folder.is_empty() {
+                                    "根目录".to_string()
+                                } else {
+                                    group.folder.clone()
+                                };
+                                div()
+                                    .absolute()
+                                    .left(px(pos))
+                                    .top(px(theme::SPACE_0_5))
+                                    .max_w(px(extent * 2.0))
+                                    .overflow_hidden()
+                                    .text_size(px(theme::TYPE_MICRO))
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child(label)
+                                    .into_any_element()
+                            };
+                            items.push(marker);
+                        }
+                    }
                 }
                 let inner = if vertical {
                     div()
@@ -1432,6 +1502,41 @@ fn same_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
+    }
+}
+
+/// Returns all images indexed by macOS Spotlight, without walking the disk ourselves.
+/// Uses the OS index so TCC-protected folders are covered by the user's existing
+/// Spotlight settings and no background indexing or permissions prompt is needed.
+fn spotlight_images(thumb_px: u32, quota_bytes: usize) -> ThumbnailStrip {
+    let root = Path::new("/");
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        let paths = Command::new("/usr/bin/mdfind")
+            .arg("kMDItemContentTypeTree == \"public.image\"")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(PathBuf::from)
+                    .filter(|path| {
+                        path.is_file()
+                            && path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(is_supported_image_name)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        ThumbnailStrip::from_paths(root, paths, thumb_px, quota_bytes)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ThumbnailStrip::from_paths(root, Vec::new(), thumb_px, quota_bytes)
     }
 }
 

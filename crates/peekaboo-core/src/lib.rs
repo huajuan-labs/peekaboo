@@ -44,7 +44,10 @@ pub use quota::{Category, QuotaError, QuotaManager, Reservation};
 pub use render::{BACKGROUND_RGB, Framebuffer, StagingFrame, TileRef, blit_overview, blit_tile};
 pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};
 pub use streaming::RowStream;
-pub use strip::{ThumbnailCache, ThumbnailCacheStats, ThumbnailStrip, is_supported_image_name};
+pub use strip::{
+    FolderGroup, StripScan, ThumbnailCache, ThumbnailCacheStats, ThumbnailStrip,
+    is_supported_image_name,
+};
 pub use thumb::{
     ThumbnailImage, default_thumb_path, thumbnail_rgba, write_thumbnail,
     write_thumbnail_with_profile,

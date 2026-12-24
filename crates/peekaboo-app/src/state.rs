@@ -37,7 +37,58 @@ pub enum Command {
     CycleStripPosition,
     CycleScrollMode,
     ToggleFullscreen,
+    CycleScanScope,
+    ToggleGrouping,
     Quit,
+}
+
+/// Where the thumbnail strip gathers images from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScanScope {
+    /// Only the immediate folder of the opened image (default).
+    #[default]
+    Folder,
+    /// The folder and all its subdirectories.
+    Recursive,
+    /// All images indexed by macOS Spotlight across the disk.
+    Library,
+}
+
+impl ScanScope {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Folder => "当前文件夹",
+            Self::Recursive => "递归子目录",
+            Self::Library => "全盘图库",
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Folder => Self::Recursive,
+            Self::Recursive => Self::Library,
+            Self::Library => Self::Folder,
+        }
+    }
+}
+
+/// Whether the strip shows folder separators or one continuous flat list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Grouping {
+    /// One continuous list of all images (default).
+    #[default]
+    Flat,
+    /// Show folder labels / separators between directories.
+    ByFolder,
+}
+
+impl Grouping {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Flat => "全部平铺",
+            Self::ByFolder => "按文件夹归类",
+        }
+    }
 }
 
 /// How wheel and trackpad gestures are interpreted on the canvas.
@@ -143,6 +194,8 @@ impl Command {
             "p" => Some(Command::CycleStripPosition),
             "w" => Some(Command::CycleScrollMode),
             "F" => Some(Command::ToggleFullscreen),
+            "g" => Some(Command::CycleScanScope),
+            "G" => Some(Command::ToggleGrouping),
             "escape" => Some(Command::Quit),
             _ => None,
         }
@@ -256,6 +309,16 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::ToggleFullscreen,
     },
     Shortcut {
+        key: "G",
+        label: "扫描范围（文件夹/递归/全盘）",
+        command: Command::CycleScanScope,
+    },
+    Shortcut {
+        key: "⇧G",
+        label: "按文件夹归类/全部平铺",
+        command: Command::ToggleGrouping,
+    },
+    Shortcut {
         key: "Esc",
         label: "关闭",
         command: Command::Quit,
@@ -268,6 +331,8 @@ pub struct ViewConfig {
     pub strip_visible: Option<bool>,
     pub strip_position: Option<StripPosition>,
     pub scroll_mode: Option<ScrollMode>,
+    pub scan_scope: Option<ScanScope>,
+    pub grouping: Option<Grouping>,
     pub immersive: bool,
 }
 
@@ -306,6 +371,10 @@ pub struct ShellState {
     scroll_mode: ScrollMode,
     /// Whether immersive fullscreen (chrome hidden) is active.
     immersive: bool,
+    /// Where the thumbnail strip gathers images from.
+    scan_scope: ScanScope,
+    /// Whether folder separators are shown in the strip.
+    grouping: Grouping,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -337,6 +406,8 @@ impl ShellState {
             strip_position: StripPosition::Bottom,
             scroll_mode: ScrollMode::Smart,
             immersive: false,
+            scan_scope: ScanScope::Folder,
+            grouping: Grouping::Flat,
         }
     }
 
@@ -414,6 +485,12 @@ impl ShellState {
         if let Some(mode) = config.scroll_mode {
             self.set_scroll_mode(mode);
         }
+        if let Some(scope) = config.scan_scope {
+            self.set_scan_scope(scope);
+        }
+        if let Some(grouping) = config.grouping {
+            self.grouping = grouping;
+        }
         if config.immersive {
             self.set_immersive(true);
         }
@@ -422,6 +499,31 @@ impl ShellState {
     pub fn toggle_immersive(&mut self) -> bool {
         self.immersive = !self.immersive;
         self.immersive
+    }
+
+    pub fn scan_scope(&self) -> ScanScope {
+        self.scan_scope
+    }
+
+    pub fn set_scan_scope(&mut self, scope: ScanScope) {
+        self.scan_scope = scope;
+    }
+
+    pub fn cycle_scan_scope(&mut self) -> ScanScope {
+        self.scan_scope = self.scan_scope.cycle();
+        self.scan_scope
+    }
+
+    pub fn grouping(&self) -> Grouping {
+        self.grouping
+    }
+
+    pub fn toggle_grouping(&mut self) -> Grouping {
+        self.grouping = match self.grouping {
+            Grouping::Flat => Grouping::ByFolder,
+            Grouping::ByFolder => Grouping::Flat,
+        };
+        self.grouping
     }
 
     /// Opens a prepared tile directory (manifest + raw tiles + overview) through core.
@@ -475,6 +577,12 @@ impl ShellState {
     /// (see [`ShellState::load_folder`] / the shell's background scan).
     pub fn set_folder(&mut self, dir: &Path) {
         self.folder = Some(dir.to_path_buf());
+        self.strip = None;
+        self.strip_error = false;
+    }
+
+    /// Forces the shell to re-scan the folder on the next frame (e.g. after a scope change).
+    pub fn invalidate_strip(&mut self) {
         self.strip = None;
         self.strip_error = false;
     }
@@ -831,6 +939,14 @@ impl ShellState {
                 self.toggle_immersive();
                 return true;
             }
+            Command::CycleScanScope => {
+                self.cycle_scan_scope();
+                return true;
+            }
+            Command::ToggleGrouping => {
+                self.toggle_grouping();
+                return true;
+            }
             Command::PrevThumbnail => return self.step_thumbnail(-1),
             Command::NextThumbnail => return self.step_thumbnail(1),
             Command::PanLeft => return self.pan_by(ARROW_PAN_STEP, 0.0),
@@ -871,6 +987,8 @@ impl ShellState {
             | Command::CycleStripPosition
             | Command::CycleScrollMode
             | Command::ToggleFullscreen
+            | Command::CycleScanScope
+            | Command::ToggleGrouping
             | Command::Quit => unreachable!("handled above"),
         }
         self.viewport.clamp_center(image_w, image_h);
@@ -977,6 +1095,8 @@ mod tests {
             Command::CycleStripPosition,
             Command::CycleScrollMode,
             Command::ToggleFullscreen,
+            Command::CycleScanScope,
+            Command::ToggleGrouping,
             Command::Quit,
         ] {
             assert!(
@@ -1043,6 +1163,19 @@ mod tests {
         assert!(state.immersive());
         assert!(state.apply(Command::ToggleFullscreen));
         assert!(!state.immersive());
+
+        assert_eq!(state.scan_scope(), ScanScope::Folder);
+        assert_eq!(state.grouping(), Grouping::Flat);
+        assert!(state.apply(Command::CycleScanScope));
+        assert_eq!(state.scan_scope(), ScanScope::Recursive);
+        assert!(state.apply(Command::CycleScanScope));
+        assert_eq!(state.scan_scope(), ScanScope::Library);
+        assert!(state.apply(Command::CycleScanScope));
+        assert_eq!(state.scan_scope(), ScanScope::Folder);
+        assert!(state.apply(Command::ToggleGrouping));
+        assert_eq!(state.grouping(), Grouping::ByFolder);
+        assert!(state.apply(Command::ToggleGrouping));
+        assert_eq!(state.grouping(), Grouping::Flat);
     }
 
     #[test]

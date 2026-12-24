@@ -188,6 +188,29 @@ impl ThumbnailCache {
     }
 }
 
+fn parent_of(name: &str) -> &str {
+    name.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// How a strip gathers images from a root directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StripScan {
+    /// Direct children only (default).
+    #[default]
+    Folder,
+    /// Recurse into subdirectories, skipping hidden directories and symlinks.
+    Recursive,
+}
+
+/// A contiguous run of images sharing the same parent directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderGroup {
+    /// Folder path relative to the strip root (`""` for the root itself).
+    pub folder: String,
+    /// Index range into [`ThumbnailStrip::names`].
+    pub range: Range<usize>,
+}
+
 /// Sorted folder index plus the thumbnail cache for one viewer window.
 pub struct ThumbnailStrip {
     dir: PathBuf,
@@ -202,22 +225,76 @@ impl ThumbnailStrip {
     /// thumbnail cache capped at `quota_bytes`. Thumbnails are decoded at `thumb_px` on the
     /// longest edge.
     pub fn open(dir: &Path, thumb_px: u32, quota_bytes: usize) -> Result<Self, Box<dyn Error>> {
+        Self::open_with(dir, StripScan::Folder, thumb_px, quota_bytes)
+    }
+
+    /// Lists supported images in `dir` using `scan`, sorted by `(parent, file name)` so
+    /// images from the same folder are contiguous. Scanning reads directory entries only —
+    /// no image decode and no header inspection.
+    pub fn open_with(
+        dir: &Path,
+        scan: StripScan,
+        thumb_px: u32,
+        quota_bytes: usize,
+    ) -> Result<Self, Box<dyn Error>> {
         let mut names = Vec::new();
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if is_supported_image_name(name) {
-                names.push(name.to_string());
+        let mut dirs = vec![dir.to_path_buf()];
+        while let Some(current) = dirs.pop() {
+            for entry in std::fs::read_dir(&current)? {
+                let entry = entry?;
+                let path = entry.path();
+                let file_name = entry.file_name();
+                let Some(name) = file_name.to_str() else {
+                    continue;
+                };
+                if name.starts_with('.') {
+                    continue;
+                }
+                if path.is_symlink() {
+                    continue;
+                }
+                if path.is_dir() {
+                    if scan == StripScan::Recursive {
+                        dirs.push(path);
+                    }
+                    continue;
+                }
+                if path.is_file() && is_supported_image_name(name) {
+                    let relative = path.strip_prefix(dir).unwrap_or(&path);
+                    names.push(relative.to_string_lossy().replace('\\', "/"));
+                }
             }
         }
-        names.sort();
+        names.sort_by(|a, b| parent_of(a).cmp(parent_of(b)).then_with(|| a.cmp(b)));
         Ok(Self::from_names(dir, names, thumb_px, quota_bytes))
+    }
+
+    /// Builds a strip from an explicit list of absolute paths (e.g. from Spotlight).
+    /// Paths are sorted by `(parent, file name)` and stored as absolute names so
+    /// [`Self::path`] resolves them regardless of `root`.
+    pub fn from_paths(root: &Path, paths: Vec<PathBuf>, thumb_px: u32, quota_bytes: usize) -> Self {
+        let mut names: Vec<String> = paths
+            .into_iter()
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        names.sort_by(|a, b| parent_of(a).cmp(parent_of(b)).then_with(|| a.cmp(b)));
+        Self::from_names(root, names, thumb_px, quota_bytes)
+    }
+
+    /// Contiguous groups of images by their parent directory, in display order.
+    pub fn folder_groups(&self) -> Vec<FolderGroup> {
+        let mut groups: Vec<FolderGroup> = Vec::new();
+        for (index, name) in self.names.iter().enumerate() {
+            let folder = parent_of(name);
+            match groups.last_mut() {
+                Some(group) if group.folder == folder => group.range.end = index + 1,
+                _ => groups.push(FolderGroup {
+                    folder: folder.to_string(),
+                    range: index..index + 1,
+                }),
+            }
+        }
+        groups
     }
 
     /// Builds a strip over an explicit name list (already in display order).
@@ -410,6 +487,62 @@ mod tests {
 
         assert!(ThumbnailStrip::open(&dir.join("missing"), 144, 1024).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recursive_scan_collects_subdirectories_and_groups_by_parent() {
+        let dir = temp_dir("recursive");
+        std::fs::write(dir.join("root.jpg"), b"x").unwrap();
+        std::fs::create_dir(dir.join("a")).unwrap();
+        std::fs::write(dir.join("a").join("1.png"), b"x").unwrap();
+        std::fs::create_dir(dir.join("a").join("deep")).unwrap();
+        std::fs::write(dir.join("a").join("deep").join("2.jpg"), b"x").unwrap();
+        std::fs::create_dir(dir.join(".hidden")).unwrap();
+        std::fs::write(dir.join(".hidden").join("skip.jpg"), b"x").unwrap();
+
+        let strip = ThumbnailStrip::open_with(&dir, StripScan::Recursive, 144, 1024).unwrap();
+        assert_eq!(strip.names(), &["root.jpg", "a/1.png", "a/deep/2.jpg"]);
+        assert_eq!(
+            strip.path(2),
+            Some(dir.join("a").join("deep").join("2.jpg"))
+        );
+        let groups = strip.folder_groups();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].folder, "");
+        assert_eq!(groups[0].range, 0..1);
+        assert_eq!(groups[1].folder, "a");
+        assert_eq!(groups[1].range, 1..2);
+        assert_eq!(groups[2].folder, "a/deep");
+        assert_eq!(groups[2].range, 2..3);
+
+        let flat = ThumbnailStrip::open_with(&dir, StripScan::Folder, 144, 1024).unwrap();
+        assert_eq!(flat.names(), &["root.jpg"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn from_paths_sorts_absolute_paths_and_groups() {
+        let strip = ThumbnailStrip::from_paths(
+            Path::new("/"),
+            vec![
+                PathBuf::from("/pics/b/2.jpg"),
+                PathBuf::from("/pics/a/1.png"),
+                PathBuf::from("/pics/a/0.jpg"),
+            ],
+            144,
+            1024,
+        );
+        assert_eq!(
+            strip.names(),
+            &["/pics/a/0.jpg", "/pics/a/1.png", "/pics/b/2.jpg"]
+        );
+        assert_eq!(strip.path(0), Some(PathBuf::from("/pics/a/0.jpg")));
+        let groups = strip.folder_groups();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].folder, "/pics/a");
+        assert_eq!(groups[0].range, 0..2);
+        assert_eq!(groups[1].folder, "/pics/b");
+        assert_eq!(groups[1].range, 2..3);
     }
 
     #[test]

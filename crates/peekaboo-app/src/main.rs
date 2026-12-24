@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use peekaboo_core::Profile;
 
-use crate::state::{ScrollMode, StripPosition, ViewConfig};
+use crate::state::{Grouping, ScanScope, ScrollMode, StripPosition, ViewConfig};
 
 fn parent_dir(path: &Path) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
@@ -30,7 +30,8 @@ const USAGE: &str = "\
 peekaboo-gui — 秒看 viewer shell
 
 Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
-       [--strip bottom|left|right|none] [--wheel smart|zoom|navigate] [--immersive] [--debug]
+       [--strip bottom|left|right|none] [--wheel smart|zoom|navigate]
+       [--scope folder|recursive|library] [--grouping flat|folder] [--immersive] [--debug]
        peekaboo-gui --version
 
 Options:
@@ -39,6 +40,8 @@ Options:
   --folder DIR      show the image thumbnails in DIR in the thumbnail strip
   --strip POS       thumbnail strip: bottom (default), left, right, none
   --wheel MODE      wheel/trackpad: smart (default, wheel switches + pinch zooms), zoom, navigate
+  --scope SCOPE     strip scan: folder (default), recursive, library (Spotlight, all images)
+  --grouping MODE   flat (default) or folder (group by parent directory)
   --immersive       start in fullscreen immersive mode (chrome hidden)
   --no-cache        use a temporary ingest cache for this session (cleared on exit)
   --profile NAME    memory budget profile: lean, default (default), roomy
@@ -65,6 +68,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
     let mut immersive = false;
     let mut strip = None;
     let mut wheel = None;
+    let mut scope = None;
+    let mut grouping = None;
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut profile = Profile::Default;
     while let Some(arg) = args.next() {
@@ -112,6 +117,31 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                     }
                 });
             }
+            "--scope" => {
+                let name = args.next().ok_or("--scope requires a value")?;
+                scope = Some(match name.as_str() {
+                    "folder" => ScanScope::Folder,
+                    "recursive" => ScanScope::Recursive,
+                    "library" => ScanScope::Library,
+                    other => {
+                        return Err(format!(
+                            "unknown scan scope: {other} (expected folder, recursive or library)"
+                        ));
+                    }
+                });
+            }
+            "--grouping" => {
+                let name = args.next().ok_or("--grouping requires a value")?;
+                grouping = Some(match name.as_str() {
+                    "flat" => Grouping::Flat,
+                    "folder" => Grouping::ByFolder,
+                    other => {
+                        return Err(format!(
+                            "unknown grouping: {other} (expected flat or folder)"
+                        ));
+                    }
+                });
+            }
             "--immersive" => immersive = true,
             "--no-cache" => no_cache = true,
             "--debug" => debug = true,
@@ -152,6 +182,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         strip_visible: strip.map(|(visible, _)| visible),
         strip_position: strip.map(|(_, position)| position),
         scroll_mode: wheel,
+        scan_scope: scope,
+        grouping,
         immersive,
     };
     Ok(Some(Args {
@@ -287,6 +319,22 @@ mod tests {
             parse(&["--wheel", "spin"])
                 .unwrap_err()
                 .contains("unknown wheel mode")
+        );
+
+        let args = parse(&["--scope", "library", "--grouping", "folder"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(args.view.scan_scope, Some(ScanScope::Library));
+        assert_eq!(args.view.grouping, Some(Grouping::ByFolder));
+        assert!(
+            parse(&["--scope", "disk"])
+                .unwrap_err()
+                .contains("unknown scan scope")
+        );
+        assert!(
+            parse(&["--grouping", "color"])
+                .unwrap_err()
+                .contains("unknown grouping")
         );
     }
 
