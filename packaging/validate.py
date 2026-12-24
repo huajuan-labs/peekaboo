@@ -125,21 +125,34 @@ def validate_associations():
 def validate_dmg_recipe():
     """Ensure the styled macOS DMG is reproducible and wired into CI."""
     macos = PACKAGING / "macos"
-    background = macos / "dmg-background.png"
+    background_png = macos / "dmg-background.png"
+    background_2x = macos / "dmg-background@2x.png"
+    background_tiff = macos / "dmg-background.tiff"
     generator = macos / "make_dmg_background.swift"
     ds_store = macos / "DS_Store"
     ds_generator = macos / "make_ds_store.py"
     script = macos / "make_dmg.sh"
 
-    if not background.is_file():
-        fail("DMG: missing background asset packaging/macos/dmg-background.png")
-    data = background.read_bytes()
-    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
-        fail("DMG: packaging/macos/dmg-background.png is not a valid PNG")
-    width, height = struct.unpack(">II", data[16:24])
-    if (width, height) != (660, 400):
-        fail(f"DMG: background must be 660x400 to match the Finder window, got {width}x{height}")
-    print(f"ok  DMG background: {width}x{height} PNG ({len(data)} bytes)")
+    for label, path in (("1x PNG", background_png), ("2x PNG", background_2x)):
+        if not path.is_file():
+            fail(f"DMG: missing {label} background asset packaging/macos/{path.name}")
+        data = path.read_bytes()
+        if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+            fail(f"DMG: packaging/macos/{path.name} is not a valid PNG")
+        width, height = struct.unpack(">II", data[16:24])
+        expected = (660, 400) if path == background_png else (1320, 800)
+        if (width, height) != expected:
+            fail(f"DMG: {path.name} must be {expected[0]}x{expected[1]}, got {width}x{height}")
+    print(f"ok  DMG background: 660x400 PNG + 1320x800 HiDPI PNG")
+
+    if not background_tiff.is_file():
+        fail("DMG: missing two-page background packaging/macos/dmg-background.tiff")
+    tiff = background_tiff.read_bytes()
+    if not (tiff.startswith(b"II*\x00") or tiff.startswith(b"MM\x00*")):
+        fail("DMG: packaging/macos/dmg-background.tiff is not a TIFF file")
+    if tiff.count(b"\x89PNG") or len(tiff) < 10_000:
+        fail("DMG: packaging/macos/dmg-background.tiff looks invalid")
+    print(f"ok  DMG background TIFF: {len(tiff)} bytes (two-page HiDPI)")
 
     if not generator.is_file():
         fail("DMG: missing background generator packaging/macos/make_dmg_background.swift")
@@ -154,7 +167,7 @@ def validate_dmg_recipe():
         fail("DMG: packaging/macos/DS_Store does not have the DS_Store magic header")
     needles = (
         b"WindowBounds",
-        b"background.png",
+        b"background.tiff",
         b"/Volumes/Peekaboo",
         "Peekaboo.app".encode("utf-16-be"),
         "Applications".encode("utf-16-be"),
@@ -170,7 +183,7 @@ def validate_dmg_recipe():
     required = {
         "volume name Peekaboo": r'VOL_NAME=.*Peekaboo',
         "Applications symlink": r"ln -s /Applications",
-        "background asset in image": r"\.background/background\.png",
+        "background asset in image": r"\.background/background\.tiff",
         "committed DS_Store in image": r"cp \"?\$DS_STORE\"? .*\.DS_Store|cp \"\$DS_STORE\"",
         "compressed UDZO output": r"-format UDZO",
         "srcfolder staging": r"-srcfolder",
@@ -178,7 +191,7 @@ def validate_dmg_recipe():
     for label, pattern in required.items():
         if not re.search(pattern, text):
             fail(f"DMG: make_dmg.sh missing {label} ({pattern})")
-    print("ok  DMG script: Peekaboo volume, background, committed DS_Store layout, Applications symlink, UDZO")
+    print("ok  DMG script: Peekaboo volume, TIFF background, committed DS_Store layout, Applications symlink, UDZO")
 
     workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     if "packaging/macos/make_dmg.sh" not in workflow:
