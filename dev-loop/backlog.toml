@@ -1483,3 +1483,116 @@ acceptance = [
   "New backlog verify commands are cross-platform (no Unix-only test -f)",
 ]
 verify = ["python dev-loop/audit.py", "python dev-loop/dev_loop.py lint"]
+
+# ---------------------------------------------------------------------------
+# VIEW — Viewing excellence (docs/VIEWING.md)
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "VIEW-01"
+title = "Viewing excellence spec: five dimensions, human/agent parity matrix, shared view-state contract"
+milestone = "M3"
+area = "docs"
+priority = "P1"
+status = "open"
+source = "docs/VIEWING.md"
+acceptance = [
+  "docs/VIEWING.md states the five viewing dimensions (fast, clear, exact, complete, frugal) with a human/agent column for each",
+  "It contains a capability matrix of GUI vs CLI vs MCP as of 2026-12-24 and names M1-18 as the blocking gap",
+  "It contains a draft view-state JSON object with schema_version, source-pixel coordinate rules, scale semantics, bounds handling and the read-free / change-opt-in split",
+  "It lists guardrails (hard rules, binary-size and footprint gates, progressive disclosure, no daemon or network) and explicit non-goals",
+  "It is linked from the README documentation table",
+]
+verify = [
+  "python -c \"import pathlib,sys; sys.exit(0 if pathlib.Path('docs/VIEWING.md').is_file() else 1)\"",
+  "python dev-loop/dev_loop.py lint",
+]
+
+[[requirement]]
+id = "VIEW-02"
+title = "Inspection toolkit in the GUI: magnifier with pixel grid, minimap, channel view"
+milestone = "M3"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-18"]
+source = "docs/VIEWING.md §2, §3"
+acceptance = [
+  "A magnifier shows source pixels at 8x or more with a pixel grid at high zoom and reports the hovered source coordinate and RGBA value",
+  "A minimap shows the current viewport rectangle over the whole image and supports click-to-jump",
+  "A channel view can isolate R, G, B, alpha and luma using tiles only, with no full-frame allocation",
+  "Each tool has a discoverable shortcut, is off by default (progressive disclosure) and has a CLI/JSON equivalent or a documented exception",
+  "Pan p95, footprint and peekaboo-gui binary-size gates do not regress; any miss is recorded in BENCHMARKS.md instead of moving the gate",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python dev-loop/audit.py"]
+
+[[requirement]]
+id = "VIEW-03"
+title = "A/B comparison view: side-by-side and split slider"
+milestone = "M3"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-18"]
+source = "docs/VIEWING.md §2, §3; crates/peekaboo-core/src/analysis.rs"
+acceptance = [
+  "Two images, including images of different sizes, can be compared side by side and with a draggable split slider",
+  "Zoom, pan and rotation stay synchronised between both sides and the slider is keyboard operable",
+  "A difference highlight uses the existing core comparison without a full-frame allocation and reports the differing-pixel count and bounding box as JSON",
+  "The same comparison is available as a CLI/JSON command, and tests cover different sizes, identical images and a zero-size selection",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
+
+[[requirement]]
+id = "VIEW-04"
+title = "Region (ROI) parameter across read commands and MCP tools"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M1-19"]
+source = "docs/VIEWING.md §2, §4; docs/AGENT-NATIVE.md"
+acceptance = [
+  "pick-color, histogram, compare and thumb accept a region in source-image pixels (x, y, w, h integers after EXIF orientation normalisation)",
+  "An out-of-bounds or non-positive region returns a structured invalid_argument error and is never silently clamped",
+  "A region read decodes only the covering tiles and stays inside the selected memory profile on a 50 MP image",
+  "Every JSON result reports the region actually used and carries schema_version",
+  "The matching MCP tools expose the same parameter and contract tests cover in-bounds, out-of-bounds and missing-region cases",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli -p peekaboo-mcp"]
+
+[[requirement]]
+id = "VIEW-05"
+title = "Shared view state between human and agent: transport decision plus get/set viewport and selection"
+milestone = "M2"
+area = "mcp"
+priority = "P1"
+status = "open"
+depends_on = ["M1-18", "VIEW-01"]
+source = "docs/VIEWING.md §4"
+acceptance = [
+  "The transport is chosen and documented (stdio control channel on peekaboo view, file-based channel, or attach-to-session) and adds no daemon, no network listener and no background process",
+  "get_view_state returns path, image size, viewport (center, scale, rotation), selection and display info in source-image pixels with schema_version",
+  "set_view_state and set_selection move the window and selection; they never write to the image file and require an explicit opt-in flag",
+  "A selection made by the human is readable by the agent and a selection set by the agent is visible in the window",
+  "The same view-state object renders the same frame, and a test asserts round-trip get/set stability",
+]
+verify = ["cargo test -p peekaboo-app -p peekaboo-cli", "python dev-loop/audit.py"]
+
+[[requirement]]
+id = "VIEW-06"
+title = "Measurement and sampling tools: ruler, palette, region statistics, diff export"
+milestone = "M3"
+area = "core"
+priority = "P2"
+status = "open"
+depends_on = ["M1-19"]
+source = "docs/VIEWING.md §2, §3"
+acceptance = [
+  "A ruler reports pixel distance and angle between two source-pixel points",
+  "Palette extraction returns the top-N colours with counts for a region, computed from tiles under the active quota",
+  "Region statistics report mean and median luma, min/max and clipping percentage for a region as JSON",
+  "A diff image can be exported through the opt-in write path without touching the input files",
+  "CLI/JSON equivalents exist for every measurement, and tests cover single-pixel regions, full-image regions and out-of-bounds input",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli"]
