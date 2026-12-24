@@ -1295,6 +1295,7 @@ claimed_at = "2026-12-24"
 verified_at = "2026-12-24"
 verified_head = "344f291"
 done_at = "2026-12-24"
+commit = "68865b2"
 notes = "Standalone packs/codec sidecar (peekaboo-codec): heifer HEIC/AVIF + jxl-oxide JPEG XL to PNG over line-JSON; max_pixels guard; build.sh/build.ps1 install via --from-local; verified end to end through peekaboo pack run codec; audit M3-07 check; docs PACKS/CODECS/CHANGELOG/ROADMAP"
 depends_on = ["M3-06", "M4-04"]
 source = "docs/CODECS.md §Next steps (M3-05b)"
