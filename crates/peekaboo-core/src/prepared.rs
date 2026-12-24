@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::cache::{RawTileDecoder, TileGrid};
 use crate::histogram::{Histogram, histogram_tiles};
+use crate::ingest::{INGEST_TILE_SIZE, SourceFingerprint};
 use crate::render::Framebuffer;
 use crate::stream::{StreamRenderer, StreamStats};
 use crate::viewport::Viewport;
@@ -27,6 +28,12 @@ struct Manifest {
     overview_file: String,
     #[serde(default)]
     source_file: String,
+    #[serde(default)]
+    source_size: u64,
+    #[serde(default)]
+    source_mtime_ns: u64,
+    #[serde(default)]
+    content_hash: String,
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +51,8 @@ pub struct PreparedImage {
     overview: Option<Overview>,
     renderer: StreamRenderer<RawTileDecoder>,
     source_file: Option<PathBuf>,
+    fingerprint: Option<SourceFingerprint>,
+    preview_only: bool,
 }
 
 impl PreparedImage {
@@ -79,6 +88,11 @@ impl PreparedImage {
         };
         let source_file =
             (!manifest.source_file.is_empty()).then(|| PathBuf::from(manifest.source_file));
+        let fingerprint = (!manifest.content_hash.is_empty()).then_some(SourceFingerprint {
+            size: manifest.source_size,
+            mtime_ns: manifest.source_mtime_ns,
+            content_hash: manifest.content_hash,
+        });
         Ok(Self {
             dir: dir.to_path_buf(),
             grid,
@@ -86,7 +100,53 @@ impl PreparedImage {
             overview,
             renderer: StreamRenderer::new(grid, RawTileDecoder::new(dir), quota_bytes),
             source_file,
+            fingerprint,
+            preview_only: false,
         })
+    }
+
+    /// First-frame preview: renders a reduced RGBA preview at any zoom until the ingest
+    /// pipeline has written tiles and a real [`PreparedImage::open`] replaces it.
+    pub fn preview(
+        info: &crate::ImageInfo,
+        preview: crate::ThumbnailImage,
+        quota_bytes: usize,
+    ) -> Self {
+        let grid = TileGrid::new(info.width, info.height, INGEST_TILE_SIZE);
+        let overview = Overview {
+            width: preview.width,
+            height: preview.height,
+            rgba: preview.rgba,
+        };
+        let mut renderer = StreamRenderer::new(grid, RawTileDecoder::new(""), quota_bytes);
+        renderer.set_force_overview(true);
+        Self {
+            dir: PathBuf::new(),
+            grid,
+            quota_bytes,
+            overview: Some(overview),
+            renderer,
+            source_file: (!info.path.is_empty()).then(|| PathBuf::from(&info.path)),
+            fingerprint: None,
+            preview_only: true,
+        }
+    }
+
+    /// True while this image only holds the reduced first-frame preview.
+    pub fn is_preview_only(&self) -> bool {
+        self.preview_only
+    }
+
+    /// Switches between forced-preview rendering and normal tile rendering.
+    pub fn set_preview_only(&mut self, preview_only: bool) {
+        self.preview_only = preview_only;
+        self.renderer.set_force_overview(preview_only);
+    }
+
+    /// Source fingerprint recorded in the manifest, when the entry was written by the
+    /// ingest cache.
+    pub fn source_fingerprint(&self) -> Option<&SourceFingerprint> {
+        self.fingerprint.as_ref()
     }
 
     pub fn grid(&self) -> TileGrid {
@@ -152,6 +212,9 @@ impl PreparedImage {
     /// Computes an RGB + luma histogram from the prepared tiles (mmap, one tile at a
     /// time) within this image's tile-cache quota. `stride` subsamples pixels per axis.
     pub fn histogram(&self, stride: usize) -> Result<Histogram, Box<dyn Error>> {
+        if self.preview_only {
+            return Err("image tiles are still being prepared".into());
+        }
         histogram_tiles(&self.dir, self.grid, self.quota_bytes, stride)
     }
 }

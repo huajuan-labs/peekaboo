@@ -6,6 +6,7 @@ pub mod decode;
 pub mod exif;
 pub mod formats;
 pub mod histogram;
+pub mod ingest;
 pub mod ops;
 pub mod prepared;
 pub mod quota;
@@ -32,6 +33,10 @@ pub use formats::{
 pub use histogram::{
     HISTOGRAM_BINS, Histogram, histogram_file, histogram_file_with_profile,
     histogram_file_with_quota, histogram_file_with_stride, histogram_from_tiles, histogram_tiles,
+};
+pub use ingest::{
+    CacheEviction, DEFAULT_CACHE_MAX_BYTES, INGEST_TILE_SIZE, IngestCache, IngestFirstFrame,
+    PREVIEW_MAX_EDGE, SourceFingerprint, default_cache_root, ingest_first_frame, ingest_image,
 };
 pub use ops::{convert_image, convert_image_with_profile, convert_image_with_quota, rename_image};
 pub use prepared::PreparedImage;

@@ -11,8 +11,9 @@ use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
 /// Logical-pixel step for one arrow-key pan.
 pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
-    Budget, ExifData, Framebuffer, Histogram, ImageInfo, PreparedImage, Profile,
-    ThumbnailCacheStats, ThumbnailStrip, TileGrid, Viewport, inspect, read_exif,
+    Budget, ExifData, Framebuffer, Histogram, ImageInfo, IngestCache, IngestFirstFrame,
+    PreparedImage, Profile, ThumbnailCacheStats, ThumbnailImage, ThumbnailStrip, TileGrid,
+    Viewport, ingest_first_frame, inspect, read_exif,
 };
 
 use crate::theme;
@@ -154,10 +155,14 @@ pub struct ShellState {
     pub dirty: bool,
     pub zoom_initialized: bool,
     pub scale_factor: f32,
+    pub profile: Profile,
     image: Option<PreparedImage>,
     folder: Option<PathBuf>,
-    /// Image path passed by the OS file association; selected once the strip is installed.
+    /// Image path passed by the OS file association or selected in the strip.
     selected_path: Option<PathBuf>,
+    /// File waiting for the shell's asynchronous open pipeline.
+    pending_open: Option<PathBuf>,
+    open_error: Option<String>,
     strip: Option<ThumbnailStrip>,
     strip_error: bool,
 }
@@ -175,9 +180,12 @@ impl ShellState {
             dirty: true,
             zoom_initialized: false,
             scale_factor: 1.0,
+            profile,
             image: None,
             folder: None,
             selected_path: None,
+            pending_open: None,
+            open_error: None,
             strip: None,
             strip_error: false,
         }
@@ -248,15 +256,169 @@ impl ShellState {
     }
 
     /// Inputs for a background histogram pass over the opened prepared tiles:
-    /// `(tiles_dir, tile_grid, tile_cache_quota_bytes)`.
+    /// `(tiles_dir, tile_grid, tile_cache_quota_bytes)`. `None` while only the reduced
+    /// first-frame preview exists (tiles are still being written).
     pub fn histogram_source(&self) -> Option<(PathBuf, TileGrid, usize)> {
-        self.image.as_ref().map(|image| {
-            (
-                image.tiles_dir().to_path_buf(),
-                image.grid(),
-                image.quota_bytes(),
-            )
-        })
+        self.image
+            .as_ref()
+            .filter(|image| !image.is_preview_only())
+            .map(|image| {
+                (
+                    image.tiles_dir().to_path_buf(),
+                    image.grid(),
+                    image.quota_bytes(),
+                )
+            })
+    }
+
+    /// True while the canvas shows the reduced preview and tiles are still being prepared.
+    pub fn is_preview_only(&self) -> bool {
+        self.image
+            .as_ref()
+            .is_some_and(PreparedImage::is_preview_only)
+    }
+
+    /// Installs EXIF metadata read off the critical path.
+    pub fn set_exif(&mut self, exif: Option<ExifData>) {
+        self.exif = exif;
+    }
+
+    /// Records an error from the asynchronous open pipeline for the empty/error state.
+    pub fn set_open_error(&mut self, message: Option<String>) {
+        self.open_error = message;
+    }
+
+    pub fn open_error(&self) -> Option<&str> {
+        self.open_error.as_deref()
+    }
+
+    /// Queues a source file for the shell's asynchronous open pipeline.
+    pub fn set_pending_open(&mut self, path: PathBuf) {
+        self.selected_path = Some(path.clone());
+        self.pending_open = Some(path);
+        self.open_error = None;
+    }
+
+    /// Takes the queued source file, if any.
+    pub fn take_pending_open(&mut self) -> Option<PathBuf> {
+        self.pending_open.take()
+    }
+
+    /// Path of the selected strip entry, if a strip is loaded.
+    pub fn selected_thumbnail_path(&self) -> Option<PathBuf> {
+        self.strip
+            .as_ref()
+            .and_then(|strip| strip.selected().and_then(|index| strip.path(index)))
+    }
+
+    /// Shows a reduced preview immediately (first frame) while tiles are still being prepared.
+    pub fn show_preview(&mut self, info: ImageInfo, preview: &ThumbnailImage, source_path: &Path) {
+        let quota_bytes = self.budget.tile_cache_mb as usize * 1024 * 1024;
+        let prepared = PreparedImage::preview(&info, preview.clone(), quota_bytes);
+        let (width, height) = (info.width, info.height);
+        self.info = Some(info);
+        self.exif = None;
+        self.histogram = None;
+        self.reset_viewport(width, height);
+        self.image = Some(prepared);
+        self.dirty = true;
+        self.open_error = None;
+        self.selected_path = Some(source_path.to_path_buf());
+        if let Some(strip) = &mut self.strip {
+            strip.select_path(source_path);
+        }
+        self.ensure_source_folder(source_path);
+    }
+
+    /// Replaces the preview with the fully prepared tile image, keeping the current view
+    /// when the dimensions did not change.
+    pub fn install_prepared(&mut self, prepared: PreparedImage, info: ImageInfo) {
+        let dims_changed = self
+            .info
+            .as_ref()
+            .is_none_or(|current| (current.width, current.height) != (info.width, info.height));
+        let (width, height) = (info.width, info.height);
+        let source_path = PathBuf::from(&info.path);
+        self.info = Some(info);
+        self.histogram = None;
+        if dims_changed || self.image.is_none() {
+            self.reset_viewport(width, height);
+        }
+        self.image = Some(prepared);
+        self.dirty = true;
+        self.open_error = None;
+        self.selected_path = Some(source_path.clone());
+        if let Some(strip) = &mut self.strip {
+            strip.select_path(&source_path);
+        }
+        self.ensure_source_folder(&source_path);
+    }
+
+    /// Synchronous open used by headless tests and embedders: preview → tiles → EXIF.
+    #[allow(dead_code)]
+    pub fn open_image_sync(
+        &mut self,
+        path: &Path,
+        cache: &IngestCache,
+    ) -> Result<(), Box<dyn Error>> {
+        match ingest_first_frame(path, cache, self.profile) {
+            Ok(IngestFirstFrame::Cached { info, prepared }) => {
+                self.install_prepared(*prepared, info);
+            }
+            Ok(IngestFirstFrame::Preview {
+                info,
+                fingerprint,
+                preview,
+            }) => {
+                self.show_preview(info.clone(), &preview, path);
+                match cache.prepare(path, &info, &fingerprint, Some(&preview), self.profile) {
+                    Ok(prepared) => self.install_prepared(prepared, info),
+                    Err(err) => {
+                        self.open_error = Some(err.to_string());
+                        return Err(err);
+                    }
+                }
+            }
+            Err(err) => {
+                self.open_error = Some(err.to_string());
+                return Err(err);
+            }
+        }
+        if let Some(source) = self.info.as_ref().map(|info| PathBuf::from(&info.path)) {
+            self.set_exif(
+                read_exif(&source)
+                    .ok()
+                    .flatten()
+                    .filter(|data| !data.entries.is_empty()),
+            );
+        }
+        Ok(())
+    }
+
+    fn reset_viewport(&mut self, width: u32, height: u32) {
+        self.viewport = Viewport::new(width, height);
+        let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+        if fb_w >= 64 && fb_h >= 64 {
+            self.viewport
+                .fit(width, height, fb_w, fb_h, self.scale_factor);
+            self.zoom_initialized = true;
+        } else {
+            self.zoom_initialized = false;
+        }
+    }
+
+    fn ensure_source_folder(&mut self, source_path: &Path) {
+        if self.folder.is_some() {
+            return;
+        }
+        if let Some(parent) = source_path.parent() {
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            self.set_folder(parent);
+        }
     }
 
     /// Installs a histogram computed from the opened image's tiles.
@@ -913,6 +1075,141 @@ mod tests {
         state.open_prepared(&dir).unwrap();
         assert!(state.histogram.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn write_test_jpeg(path: &Path, width: u32, height: u32, color: image::Rgb<u8>) {
+        image::RgbImage::from_pixel(width, height, color)
+            .save(path)
+            .unwrap();
+    }
+
+    #[test]
+    fn opening_a_source_file_shows_the_image_without_cache_dir() {
+        let dir = temp_dir("open-source");
+        let cache_root = temp_dir("open-cache");
+        let source = dir.join("photo.jpg");
+        write_test_jpeg(&source, 320, 240, image::Rgb([200, 30, 30]));
+        let cache = IngestCache::new(&cache_root);
+
+        let mut state = ShellState::new(Profile::Default);
+        state.set_canvas(800, 600, 1.0);
+        state.set_pending_open(source.clone());
+        assert_eq!(state.take_pending_open(), Some(source.clone()));
+
+        state.open_image_sync(&source, &cache).unwrap();
+        let info = state.info.as_ref().expect("image info is installed");
+        assert_eq!((info.width, info.height), (320, 240));
+        assert_eq!(info.path, source.display().to_string());
+        assert!(!state.is_preview_only());
+        assert!(state.histogram_source().is_some());
+        assert_eq!(state.folder(), Some(dir.as_path()));
+        assert!(state.render_frame().is_some());
+        let center = state.framebuffer.pixel(400, 300).unwrap();
+        assert!(center[0] > 150 && center[1] < 80, "{center:?}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&cache_root).unwrap();
+    }
+
+    #[test]
+    fn preview_shows_first_then_refines_without_blocking_histogram() {
+        let dir = temp_dir("preview-state");
+        let cache_root = temp_dir("preview-cache");
+        let source = dir.join("photo.jpg");
+        write_test_jpeg(&source, 640, 480, image::Rgb([30, 30, 200]));
+        let cache = IngestCache::new(&cache_root);
+        let profile = Profile::Default;
+
+        let (info, fingerprint, preview) =
+            match peekaboo_core::ingest_first_frame(&source, &cache, profile).unwrap() {
+                peekaboo_core::IngestFirstFrame::Preview {
+                    info,
+                    fingerprint,
+                    preview,
+                } => (info, fingerprint, preview),
+                peekaboo_core::IngestFirstFrame::Cached { .. } => panic!("expected cache miss"),
+            };
+
+        let mut state = ShellState::new(profile);
+        state.set_canvas(800, 600, 1.0);
+        state.show_preview(info.clone(), &preview, &source);
+        assert!(state.is_preview_only());
+        assert!(
+            state.histogram_source().is_none(),
+            "histogram waits for tiles"
+        );
+        assert!(state.exif.is_none(), "EXIF is read off the critical path");
+        assert!(state.render_frame().is_some());
+        let preview_pixel = state.framebuffer.pixel(400, 300).unwrap();
+        assert!(preview_pixel[2] > 150 && preview_pixel[0] < 80);
+
+        let prepared = cache
+            .prepare(&source, &info, &fingerprint, Some(&preview), profile)
+            .unwrap();
+        state.install_prepared(prepared, info);
+        assert!(!state.is_preview_only());
+        assert!(state.histogram_source().is_some());
+        assert!(state.render_frame().is_some());
+        let tile_pixel = state.framebuffer.pixel(400, 300).unwrap();
+        assert!(tile_pixel[2] > 150 && tile_pixel[0] < 80, "{tile_pixel:?}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&cache_root).unwrap();
+    }
+
+    #[test]
+    fn previous_and_next_selection_resolves_the_thumbnail_source_path() {
+        let dir = temp_dir("prev-next");
+        let cache_root = temp_dir("prev-next-cache");
+        let first = dir.join("a.jpg");
+        let second = dir.join("b.jpg");
+        write_test_jpeg(&first, 120, 90, image::Rgb([200, 30, 30]));
+        write_test_jpeg(&second, 120, 90, image::Rgb([30, 200, 30]));
+        let cache = IngestCache::new(&cache_root);
+
+        let mut state = ShellState::new(Profile::Default);
+        state.set_canvas(400, 300, 1.0);
+        state.set_folder(&dir);
+        state.load_folder().unwrap();
+        assert!(state.select_thumbnail(0));
+        assert_eq!(state.selected_thumbnail_path(), Some(first.clone()));
+        state.open_image_sync(&first, &cache).unwrap();
+        assert_eq!(
+            state.info.as_ref().unwrap().path,
+            first.display().to_string()
+        );
+
+        assert!(state.apply(Command::NextThumbnail));
+        assert_eq!(state.selected_thumbnail_path(), Some(second.clone()));
+        state.open_image_sync(&second, &cache).unwrap();
+        assert_eq!(
+            state.info.as_ref().unwrap().path,
+            second.display().to_string()
+        );
+        assert!(state.render_frame().is_some());
+        let pixel = state.framebuffer.pixel(200, 150).unwrap();
+        assert!(pixel[1] > 150 && pixel[0] < 80, "{pixel:?}");
+
+        assert!(state.apply(Command::PrevThumbnail));
+        assert_eq!(state.selected_thumbnail_path(), Some(first.clone()));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&cache_root).unwrap();
+    }
+
+    #[test]
+    fn opening_a_missing_file_records_an_error_for_the_canvas() {
+        let dir = temp_dir("missing");
+        let cache_root = temp_dir("missing-cache");
+        let cache = IngestCache::new(&cache_root);
+        let mut state = ShellState::new(Profile::Default);
+        let missing = dir.join("nope.jpg");
+        assert!(state.open_image_sync(&missing, &cache).is_err());
+        assert!(state.open_error().is_some());
+        assert!(state.info.is_none());
+        assert_eq!(state.render_frame(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&cache_root).unwrap();
     }
 
     /// Acceptance: the shell contains no decoding, caching or viewport math.

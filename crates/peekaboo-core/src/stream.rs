@@ -84,6 +84,8 @@ pub struct StreamRenderer<D: TileDecoder> {
     neighbour_radius: u32,
     startup_prefetch: bool,
     warmed_up: bool,
+    /// Draw the overview regardless of zoom (used while tiles are still being prepared).
+    force_overview: bool,
     stats: StreamStats,
     last_frame: Option<FrameKey>,
 }
@@ -96,9 +98,22 @@ impl<D: TileDecoder> StreamRenderer<D> {
             neighbour_radius: NEIGHBOUR_RADIUS,
             startup_prefetch: false,
             warmed_up: false,
+            force_overview: false,
             stats: StreamStats::default(),
             last_frame: None,
         }
+    }
+
+    /// Forces the overview blit regardless of zoom (or restores the zoom threshold).
+    ///
+    /// Used for the reduced first-frame preview while the ingest pipeline is still writing
+    /// tiles; clearing it makes the next render refine to full-resolution tiles.
+    pub fn set_force_overview(&mut self, enabled: bool) {
+        self.force_overview = enabled;
+    }
+
+    pub fn force_overview(&self) -> bool {
+        self.force_overview
     }
 
     /// Prefetches the neighbour ring on the very first frame (eager startup).
@@ -146,7 +161,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
         scale_factor: f32,
         overview: Option<(&[u8], (u32, u32))>,
     ) -> io::Result<StreamStats> {
-        let overview_used = viewport.zoom < OVERVIEW_ZOOM_THRESHOLD && overview.is_some();
+        let overview_used =
+            (self.force_overview || viewport.zoom < OVERVIEW_ZOOM_THRESHOLD) && overview.is_some();
         let (fb_w, fb_h) = (fb.width(), fb.height());
         let key = FrameKey {
             fb_w,
@@ -314,7 +330,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
     ) -> io::Result<StreamStats> {
         fb.clear(BACKGROUND_RGB);
         let (fb_w, fb_h) = (fb.width(), fb.height());
-        let overview_used = viewport.zoom < OVERVIEW_ZOOM_THRESHOLD && overview.is_some();
+        let overview_used =
+            (self.force_overview || viewport.zoom < OVERVIEW_ZOOM_THRESHOLD) && overview.is_some();
         let key = FrameKey {
             fb_w,
             fb_h,
@@ -323,9 +340,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
             overview_used,
         };
 
-        if viewport.zoom < OVERVIEW_ZOOM_THRESHOLD
-            && let Some((ov, ov_size)) = overview
-        {
+        if overview_used && let Some((ov, ov_size)) = overview {
             blit_overview(
                 fb,
                 viewport,

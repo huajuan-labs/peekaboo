@@ -17,7 +17,8 @@ use gpui::{
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
-    DecodeLimits, Histogram, PixelRect, Profile, ThumbnailStrip, histogram_tiles, thumbnail_rgba,
+    DecodeLimits, Histogram, IngestCache, IngestFirstFrame, PixelRect, Profile, ThumbnailStrip,
+    histogram_tiles, ingest_first_frame, read_exif, thumbnail_rgba,
 };
 
 use crate::state::{Command, SHORTCUTS, ShellState, zoom_factor_from_scroll};
@@ -26,12 +27,14 @@ use crate::theme;
 /// Thumbnails rendered beyond the visible strip window on each side.
 const STRIP_OVERSCAN: usize = 2;
 
-/// Launches the GPUI shell, optionally opening a prepared tile directory and a folder strip.
+/// Launches the GPUI shell, optionally opening a prepared tile directory, a folder strip
+/// and/or a source image file.
 pub fn run(
     profile: Profile,
     cache_dir: Option<PathBuf>,
     folder: Option<PathBuf>,
     open_path: Option<PathBuf>,
+    no_cache: bool,
 ) -> Result<(), Box<dyn Error>> {
     let mut state = ShellState::new(profile);
     if let Some(dir) = &cache_dir {
@@ -41,8 +44,17 @@ pub fn run(
         state.set_folder(dir);
     }
     if let Some(path) = open_path {
-        state.set_selected_path(path);
+        if path.is_file() {
+            state.set_pending_open(path);
+        } else {
+            state.set_selected_path(path);
+        }
     }
+    let cache = if no_cache || std::env::var_os("PEEKABOO_NO_CACHE").is_some() {
+        IngestCache::ephemeral()
+    } else {
+        IngestCache::default_location().unwrap_or_else(|_| IngestCache::ephemeral())
+    };
     Application::new().run(move |cx: &mut App| {
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
@@ -68,7 +80,7 @@ pub fn run(
             },
             |window, cx| {
                 cx.new(|cx| {
-                    let view = ShellView::new(state, cx);
+                    let view = ShellView::new(state, cache, cx);
                     view.focus_handle.focus(window);
                     view
                 })
@@ -82,6 +94,11 @@ pub fn run(
 
 struct ShellView {
     state: ShellState,
+    cache: IngestCache,
+    /// Bumped for every requested image open so stale async results are ignored.
+    open_epoch: u64,
+    /// Source file currently being opened (prevents duplicate background work).
+    opening_path: Option<PathBuf>,
     image: Option<Arc<RenderImage>>,
     /// BGRA staging frame handed to GPUI; only the dirty rows are rewritten per upload.
     staging: Vec<u8>,
@@ -108,9 +125,12 @@ struct ShellView {
 }
 
 impl ShellView {
-    fn new(state: ShellState, cx: &mut Context<Self>) -> Self {
+    fn new(state: ShellState, cache: IngestCache, cx: &mut Context<Self>) -> Self {
         Self {
             state,
+            cache,
+            open_epoch: 0,
+            opening_path: None,
             image: None,
             staging: Vec::new(),
             strip_scroll: ScrollHandle::new(),
@@ -135,6 +155,9 @@ impl ShellView {
         if self.state.apply(command) {
             if matches!(command, Command::PrevThumbnail | Command::NextThumbnail) {
                 self.reveal_selection = true;
+                if let Some(path) = self.state.selected_thumbnail_path() {
+                    self.request_open(path, cx);
+                }
             }
             if self.state.needs_render()
                 && let Some(dirty) = self.state.render_frame()
@@ -143,6 +166,152 @@ impl ShellView {
             }
             cx.notify();
         }
+    }
+
+    /// Starts the asynchronous open pipeline for `path`: reduced preview first, then
+    /// streamed tiles and EXIF off the critical path. A newer request bumps `open_epoch`
+    /// so any older in-flight result is discarded instead of replacing the canvas.
+    fn request_open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.state.open_error().is_none()
+            && self
+                .state
+                .info
+                .as_ref()
+                .is_some_and(|info| same_path(Path::new(&info.path), &path))
+        {
+            return;
+        }
+        if self
+            .opening_path
+            .as_deref()
+            .is_some_and(|current| same_path(current, &path))
+        {
+            return;
+        }
+        self.open_epoch = self.open_epoch.wrapping_add(1);
+        let epoch = self.open_epoch;
+        self.opening_path = Some(path.clone());
+        self.state.set_selected_path(path.clone());
+        self.state.set_open_error(None);
+        let cache = self.cache.clone();
+        let profile = self.state.profile;
+        let task = cx.spawn(async move |this, cx| {
+            let first_cache = cache.clone();
+            let first_path = path.clone();
+            let first = cx
+                .background_executor()
+                .spawn(async move {
+                    ingest_first_frame(&first_path, &first_cache, profile)
+                        .map_err(|err| err.to_string())
+                })
+                .await;
+            match first {
+                Ok(IngestFirstFrame::Cached { info, prepared }) => {
+                    this.update(cx, |view, cx| {
+                        if view.open_epoch != epoch {
+                            return;
+                        }
+                        view.state.install_prepared(*prepared, info);
+                        view.opening_path = None;
+                        view.reveal_selection = true;
+                        view.spawn_exif(path.clone(), epoch, cx);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Ok(IngestFirstFrame::Preview {
+                    info,
+                    fingerprint,
+                    preview,
+                }) => {
+                    let installed = this
+                        .update(cx, |view, cx| {
+                            if view.open_epoch != epoch {
+                                return false;
+                            }
+                            view.state.show_preview(info.clone(), &preview, &path);
+                            view.opening_path = None;
+                            view.reveal_selection = true;
+                            view.spawn_exif(path.clone(), epoch, cx);
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !installed {
+                        return;
+                    }
+                    let cache = cache.clone();
+                    let prep_path = path.clone();
+                    let prep_info = info.clone();
+                    let prepared = cx
+                        .background_executor()
+                        .spawn(async move {
+                            cache
+                                .prepare(
+                                    &prep_path,
+                                    &prep_info,
+                                    &fingerprint,
+                                    Some(&preview),
+                                    profile,
+                                )
+                                .map_err(|err| err.to_string())
+                        })
+                        .await;
+                    this.update(cx, |view, cx| {
+                        if view.open_epoch != epoch {
+                            return;
+                        }
+                        match prepared {
+                            Ok(prepared) => {
+                                view.state.install_prepared(prepared, info);
+                                cx.notify();
+                            }
+                            Err(err) => {
+                                view.state.set_open_error(Some(err));
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .ok();
+                }
+                Err(err) => {
+                    this.update(cx, |view, cx| {
+                        if view.open_epoch != epoch {
+                            return;
+                        }
+                        view.opening_path = None;
+                        view.state.set_open_error(Some(err));
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        });
+        task.detach();
+    }
+
+    /// Reads EXIF off the UI thread so it never delays the first frame.
+    fn spawn_exif(&mut self, path: PathBuf, epoch: u64, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let exif = cx
+                .background_executor()
+                .spawn(async move {
+                    read_exif(&path)
+                        .ok()
+                        .flatten()
+                        .filter(|data| !data.entries.is_empty())
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.open_epoch != epoch {
+                    return;
+                }
+                view.state.set_exif(exif);
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
     }
 
     /// Hands the dirty region of the core framebuffer to GPUI as a `RenderImage`
@@ -372,7 +541,9 @@ impl ShellView {
             }
             return;
         };
-        if self.histogram_requested.as_deref() == Some(dir.as_path()) {
+        if self.histogram_requested.as_deref() == Some(dir.as_path())
+            && self.state.histogram.is_some()
+        {
             return;
         }
         self.histogram_requested = Some(dir.clone());
@@ -567,33 +738,41 @@ impl ShellView {
     }
 
     fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let content: AnyElement = match &self.image {
-            Some(image) => div()
-                .size_full()
-                .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
-                .into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(theme::SPACE_2))
-                .child(
-                    div()
-                        .text_size(px(theme::TYPE_TITLE))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme::TEXT_SECONDARY))
-                        .child("秒看"),
-                )
-                .child(
-                    div()
-                        .text_size(px(theme::TYPE_BODY))
-                        .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                        .child("没有打开图片 — 使用 --cache-dir 打开已准备的图片"),
-                )
-                .into_any_element(),
-        };
+        let content: AnyElement =
+            match &self.image {
+                Some(image) => div()
+                    .size_full()
+                    .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
+                    .into_any_element(),
+                None => div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(theme::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_TITLE))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child(if self.state.open_error().is_some() {
+                                "无法打开图片"
+                            } else {
+                                "秒看"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(420.0))
+                            .text_size(px(theme::TYPE_BODY))
+                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                            .child(self.state.open_error().map(str::to_string).unwrap_or_else(
+                                || "没有打开图片 — 使用 peekaboo view <图片> 打开".to_string(),
+                            )),
+                    )
+                    .into_any_element(),
+            };
 
         let mut canvas = div()
             .relative()
@@ -631,6 +810,26 @@ impl ShellView {
                         info.format,
                         format_bytes(info.bytes)
                     )),
+            );
+        }
+        if self.state.is_preview_only() {
+            canvas = canvas.child(
+                div()
+                    .absolute()
+                    .top(px(theme::CANVAS_OVERLAY_INSET))
+                    .right(px(theme::CANVAS_OVERLAY_INSET))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h(px(theme::CONTROL_MD))
+                    .px(px(theme::SPACE_3))
+                    .rounded_md()
+                    .bg(rgb(theme::BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child("预览 · 正在准备高清瓦片…"),
             );
         }
 
@@ -894,6 +1093,9 @@ impl ShellView {
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
                                 if this.state.select_thumbnail(index) {
+                                    if let Some(path) = this.state.selected_thumbnail_path() {
+                                        this.request_open(path, cx);
+                                    }
                                     cx.notify();
                                 }
                             }))
@@ -949,8 +1151,28 @@ impl ShellView {
     }
 }
 
+impl Drop for ShellView {
+    fn drop(&mut self) {
+        let _ = self.cache.remove_ephemeral();
+    }
+}
+
+/// Compares two paths by canonical form when possible, falling back to equality.
+fn same_path(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(path) = self.state.take_pending_open() {
+            self.request_open(path, cx);
+        }
         let scale = window.scale_factor();
         let viewport = window.viewport_size();
         let win_w = viewport.width.to_f64() as f32;

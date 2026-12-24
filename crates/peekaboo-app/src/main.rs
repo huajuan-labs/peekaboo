@@ -27,13 +27,14 @@ fn parent_dir(path: &Path) -> PathBuf {
 const USAGE: &str = "\
 peekaboo-gui — 秒看 viewer shell
 
-Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--profile lean|default|roomy]
+Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
        peekaboo-gui --version
 
 Options:
   PATH              image file or folder opened from the OS file association
   --cache-dir DIR   open a prepared tile directory (manifest.json + raw tiles + overview)
   --folder DIR      show the image thumbnails in DIR in the thumbnail strip
+  --no-cache        use a temporary ingest cache for this session (cleared on exit)
   --profile NAME    memory budget profile: lean, default (default), roomy
   -V, --version     print version
   -h, --help        print this help";
@@ -43,12 +44,14 @@ struct Args {
     cache_dir: Option<PathBuf>,
     folder: Option<PathBuf>,
     open_path: Option<PathBuf>,
+    no_cache: bool,
     profile: Profile,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let mut cache_dir = None;
     let mut folder = None;
+    let mut no_cache = false;
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut profile = Profile::Default;
     while let Some(arg) = args.next() {
@@ -69,6 +72,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                 let dir = args.next().ok_or("--folder requires a directory")?;
                 folder = Some(PathBuf::from(dir));
             }
+            "--no-cache" => no_cache = true,
             "--profile" => {
                 let name = args.next().ok_or("--profile requires a value")?;
                 profile = match name.as_str() {
@@ -106,6 +110,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         cache_dir,
         folder,
         open_path,
+        no_cache,
         profile,
     }))
 }
@@ -124,7 +129,13 @@ fn main() {
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        if let Err(err) = shell::run(args.profile, args.cache_dir, args.folder, args.open_path) {
+        if let Err(err) = shell::run(
+            args.profile,
+            args.cache_dir,
+            args.folder,
+            args.open_path,
+            args.no_cache,
+        ) {
             eprintln!("peekaboo-gui: {err}");
             std::process::exit(1);
         }
@@ -160,6 +171,7 @@ mod tests {
         assert_eq!(args.cache_dir, Some(PathBuf::from("tiles")));
         assert_eq!(args.folder, Some(PathBuf::from("photos")));
         assert_eq!(args.open_path, None);
+        assert!(!args.no_cache);
         assert_eq!(args.profile, Profile::Lean);
     }
 
@@ -169,7 +181,10 @@ mod tests {
         assert_eq!(args.cache_dir, None);
         assert_eq!(args.folder, None);
         assert_eq!(args.open_path, None);
+        assert!(!args.no_cache);
         assert_eq!(args.profile, Profile::Default);
+        let args = parse(&["--no-cache"]).unwrap().unwrap();
+        assert!(args.no_cache);
     }
 
     #[test]

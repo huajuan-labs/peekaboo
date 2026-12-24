@@ -262,6 +262,20 @@ enum Command {
         #[command(subcommand)]
         action: pack::PackCommand,
     },
+    /// Inspect the ingest fingerprint and cache state for any supported image.
+    Prepare {
+        /// Source image path
+        path: PathBuf,
+        /// Cache directory (defaults to PEEKABOO_CACHE_DIR or the user cache dir)
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// Write prepared tiles into the cache; without it this is a read-only dry run
+        #[arg(long)]
+        allow_writes: bool,
+        /// Memory profile: lean, default or roomy
+        #[arg(long, default_value = "default")]
+        profile: String,
+    },
     /// Launch the GUI shell with the given image or folder (foreground, no daemon).
     View {
         /// Image file or folder to open in peekaboo-gui
@@ -415,6 +429,69 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         }
         Command::Pack { action } => {
             pack::run_pack(action, compact)?;
+        }
+        Command::Prepare {
+            path,
+            cache_dir,
+            allow_writes,
+            profile,
+        } => {
+            let profile = peekaboo_core::Profile::parse(&profile).ok_or_else(|| {
+                CliError::boxed(
+                    "invalid_argument",
+                    format!("unknown profile '{profile}' (expected lean, default or roomy)"),
+                )
+            })?;
+            let cache = match cache_dir {
+                Some(dir) => peekaboo_core::IngestCache::new(dir),
+                None => peekaboo_core::IngestCache::default_location()?,
+            };
+            let info = peekaboo_core::inspect_limited(
+                &path,
+                peekaboo_core::DecodeLimits::for_profile(profile),
+            )?;
+            let fingerprint = peekaboo_core::SourceFingerprint::of(&path)?;
+            let key = fingerprint.cache_key(&info);
+            let entry = cache.entry_dir(&key);
+            let cached = entry.join("manifest.json").is_file();
+            if allow_writes {
+                let prepared = peekaboo_core::ingest_image(&path, &cache, profile)?;
+                let grid = prepared.grid();
+                let (overview_w, overview_h) =
+                    prepared.overview().map(|(_, dims)| dims).unwrap_or((0, 0));
+                emit(
+                    &json!({
+                        "path": path.display().to_string(),
+                        "cache_root": cache.root().display().to_string(),
+                        "cache_key": key,
+                        "cached": cached,
+                        "prepared": true,
+                        "tiles_dir": prepared.tiles_dir().display().to_string(),
+                        "tile_size": grid.tile_size,
+                        "tiles_x": grid.tile_count_x(),
+                        "tiles_y": grid.tile_count_y(),
+                        "overview_w": overview_w,
+                        "overview_h": overview_h,
+                        "fingerprint": fingerprint,
+                        "info": info,
+                    }),
+                    !compact,
+                );
+            } else {
+                emit(
+                    &json!({
+                        "path": path.display().to_string(),
+                        "cache_root": cache.root().display().to_string(),
+                        "cache_key": key,
+                        "cached": cached,
+                        "prepared": false,
+                        "tiles_dir": entry.display().to_string(),
+                        "fingerprint": fingerprint,
+                        "info": info,
+                    }),
+                    !compact,
+                );
+            }
         }
         Command::View { path, profile } => {
             if let Some(name) = &profile {

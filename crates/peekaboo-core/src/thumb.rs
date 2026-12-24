@@ -144,21 +144,34 @@ fn scaled_thumbnail(
         .format();
     match format {
         Some(ImageFormat::Jpeg) => match scaled_jpeg_thumbnail(input, size, limits)? {
-            Some(thumb) => Ok(thumb),
-            None => Ok(decode_limited(input, limits)?.thumbnail(size, size)),
+            Some(thumb) => Ok(fit_thumbnail(thumb, size)),
+            None => Ok(fit_thumbnail(decode_limited(input, limits)?, size)),
         },
         Some(ImageFormat::Png) => {
             if let Some(thumb) = streaming_png_thumbnail(input, size, limits, quota)? {
-                Ok(thumb)
+                Ok(fit_thumbnail(thumb, size))
             } else {
-                Ok(decode_limited(input, limits)?.thumbnail(size, size))
+                Ok(fit_thumbnail(decode_limited(input, limits)?, size))
             }
         }
-        _ => Ok(decode_limited(input, limits)?.thumbnail(size, size)),
+        _ => Ok(fit_thumbnail(decode_limited(input, limits)?, size)),
+    }
+}
+
+/// Downscales to fit `size` on the longest edge without ever upscaling small images.
+fn fit_thumbnail(image: DynamicImage, size: u32) -> DynamicImage {
+    let (width, height) = (image.width(), image.height());
+    if width <= size && height <= size {
+        image
+    } else {
+        image.thumbnail(size, size)
     }
 }
 
 fn thumbnail_target_dims(width: u32, height: u32, size: u32) -> (u32, u32) {
+    if width <= size && height <= size {
+        return (width.max(1), height.max(1));
+    }
     let ratio =
         (f64::from(size) / f64::from(width.max(1))).min(f64::from(size) / f64::from(height.max(1)));
     let tw = ((f64::from(width) * ratio).round() as u64).max(1) as u32;
