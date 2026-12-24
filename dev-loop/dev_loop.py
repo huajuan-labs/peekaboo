@@ -453,7 +453,8 @@ def write(reqs: list[dict]) -> None:
     The file is hand-maintained (comments, ordering), so edits are surgical line
     replacements rather than a full TOML re-serialisation.
     """
-    lines = BACKLOG.read_text(encoding="utf-8").splitlines(keepends=True)
+    # Read/write bytes so Windows does not turn LF files into CRLF.
+    lines = BACKLOG.read_bytes().decode("utf-8").splitlines(keepends=True)
     for req in reqs:
         if not req.get("_dirty"):
             continue
@@ -466,7 +467,7 @@ def write(reqs: list[dict]) -> None:
         block = lines[start:end]
         block = apply_fields(block, {f: req.get(f) for f in MANAGED_FIELDS if req.get(f)})
         lines[start:end] = block
-    BACKLOG.write_text("".join(lines), encoding="utf-8")
+    BACKLOG.write_bytes("".join(lines).encode("utf-8"))
 
 
 def find_block(lines: list[str], rid: str) -> int | None:

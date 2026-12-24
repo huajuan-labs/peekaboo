@@ -43,7 +43,8 @@
 - [x] Thumbnail strip with scaled decoding for JPEG
 - [x] Keyboard and trackpad gestures
 - [x] File association on macOS, Windows and Linux
-- [ ] Publish GUI benchmark numbers (idle, cold start, 50 MP peak) on macOS and Windows (M1-14; macOS published, Windows pending)
+- [ ] Publish GUI benchmark numbers (idle, cold start, 50 MP peak) on macOS and Windows (M1-14; macOS published, Windows blocked on M1-16)
+- [ ] Cross-platform GPUI shell for Windows and Linux (M1-16; `peekaboo-gui` is currently a macOS-only stub — Windows exits with "the GPUI shell is macOS-only in this build")
 
 ## M2 — Agent-native
 

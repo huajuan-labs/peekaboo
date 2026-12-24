@@ -24,7 +24,7 @@ Most image viewers trade your RAM and patience for features you never asked for:
 
 ## Stack (shell confirmed: GPUI)
 
-- **UI shell:** **GPUI** (Zed) — the confirmed shell per [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md), after the CPUI 0.4.3 gate failed on macOS Retina and the M0.5b GPUI spike (baseline, full-display footprint, canvas port, gate re-run) completed. Open gap: window visible 183 ms vs ≤ 150 ms
+- **UI shell:** **GPUI** (Zed) — the confirmed shell per [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md), after the CPUI 0.4.3 gate failed on macOS Retina and the M0.5b GPUI spike (baseline, full-display footprint, canvas port, gate re-run) completed. Open gaps: window visible 183 ms vs ≤ 150 ms; the GUI shell is currently macOS-only (Windows/Linux is a stub, tracked as M1-16)
 - **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable (3.83 ms p95 while panning a 50 MP image at 300 % on Retina)
 - **Evaluated and gated out:** CPUI 0.4.x — CPU-rendered, immediate mode; its own Retina full-screen window costs 66 MB of IOSurfaces and 160–222 ms to appear
 - **CLI / MCP:** pure Rust, JSON, no UI dependency

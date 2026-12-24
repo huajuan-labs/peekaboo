@@ -867,7 +867,8 @@ milestone = "M1"
 area = "bench"
 priority = "P1"
 status = "open"
-depends_on = ["M1-09", "M1-03"]
+notes = "Blocked on M1-16: on JPJ (Windows 11 26300, x64, rustc 1.100.1 windows-gnu) peekaboo-gui.exe is a macOS-only stub and exits 1 with 'the GPUI shell is macOS-only in this build'; benches/gui.ps1 returned null visible time / 0 MB for idle and 50 MP. macOS numbers already published (d551d65)."
+depends_on = ["M1-09", "M1-03", "M1-16"]
 source = "docs/BENCHMARKS.md §Targets"
 acceptance = ["Idle window, cold start to first frame and 50 MP peak measured on macOS and Windows", "Targets that are missed are reported as missed, not adjusted"]
 verify = ["python3 dev-loop/dev_loop.py show M1-09"]
@@ -890,6 +891,18 @@ depends_on = ["M1-03"]
 source = "SECURITY.md §Threat model"
 acceptance = ["Decoders honour explicit allocation limits for dimensions and buffers", "Decompression bombs and malformed headers fail with a clear error instead of allocating", "Tests cover oversized dimensions and truncated headers"]
 verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M1-16"
+title = "Cross-platform GPUI shell for Windows and Linux (currently a macOS-only stub)"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M1-09"]
+source = "docs/BENCHMARKS.md §Reproducible scripts (Windows GUI blocker); ROADMAP.md §M1"
+acceptance = ["peekaboo-gui builds with the real GPUI shell on Windows and Linux (no 'macOS-only in this build' stub)", "On Windows the binary opens a visible window for idle and --cache-dir prepared-50MP runs and exits 0 on close", "benches/gui.ps1 produces non-null visible_ms and working-set numbers on the Windows reference machine", "shell.rs platform-specific code is isolated or replaced by GPUI cross-platform APIs; workspace tests stay green on ubuntu / windows / macos"]
+verify = ["cargo build --release -p peekaboo-app", "cargo test --workspace"]
 
 # ---------------------------------------------------------------------------
 # M2 — Agent-native
