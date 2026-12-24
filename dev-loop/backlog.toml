@@ -2249,3 +2249,54 @@ acceptance = [
   "Docs describe the shortcut and behaviour; a smoke test or documented manual verification covers the panel opening",
 ]
 verify = ["cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "OPEN-01"
+title = "Human-friendly open flow: native open dialog (⌘O / 打开 button), folder and multi-file selection"
+milestone = "M1"
+area = "app"
+priority = "P0"
+status = "done"
+source = "2026-12-24 user feedback: 打开文件不适合人类在界面上直接操作"
+acceptance = [
+  "⌘O and a visible 打开 button in the titlebar open the native macOS NSOpenPanel (GPUI prompt_for_paths) allowing files, folders and multiple selection",
+  "Picking a folder makes it the strip root and opens its first supported image; picking image files opens the first one with its parent folder in the strip",
+  "The empty state shows 打开图片… and 打开文件夹… buttons plus a ⌘O / drag hint instead of a CLI instruction",
+  "An empty folder shows a readable error instead of failing silently; cancel leaves the current image untouched",
+  "first_image_in_dir is unit tested for sorted supported names, skipped non-images and subdirectories",
+]
+notes = "Implemented in shell.rs with GPUI prompt_for_paths + open_dialog/handle_open_paths; titlebar 打开 button and empty-state buttons; first_image_in_dir test added (commit pending)."
+verify = ["cargo test -p peekaboo-app"]
+
+[[requirement]]
+id = "OPEN-02"
+title = "Drag and drop files or folders from Finder onto the viewer window"
+milestone = "M1"
+area = "app"
+priority = "P0"
+status = "done"
+source = "2026-12-24 user feedback: 打开文件不适合人类在界面上直接操作"
+acceptance = [
+  "Dropping one or more files or a folder from Finder onto the window opens the image and lists the folder in the strip via the shared handle_open_paths path",
+  "The root view registers an ExternalPaths drop listener (GPUI FileDrop) and routes dropped paths without panics or blocking the UI thread",
+  "Dropping a folder opens its first supported image; dropping several images opens the first with its parent folder",
+  "No network, no new dependency",
+]
+notes = "Root view registers .on_drop::<ExternalPaths>(on_file_drop) and reuses handle_open_paths (commit pending)."
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py"]
+
+[[requirement]]
+id = "OPEN-03"
+title = "Recent files/folders on the welcome screen and in the open flow"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+source = "2026-12-24 user feedback: 打开文件不适合人类在界面上直接操作"
+acceptance = [
+  "Recently opened images and folders are recorded (bounded list, most recent first) in the preferences file and shown on the empty/welcome state and in the sidebar",
+  "Clicking a recent entry opens it through the same handle_open_paths path; missing files are dropped with a readable note",
+  "The list can be cleared with one click and never leaves the machine",
+  "Tests cover recording, ordering, deduplication, bounded length and corrupt entries",
+]
+verify = ["cargo test -p peekaboo-app"]

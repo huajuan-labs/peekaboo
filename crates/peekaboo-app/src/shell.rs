@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Application, Bounds, ClickEvent, ClipboardItem, Context, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    Pixels, Point, Render, RenderImage, ScrollDelta, ScrollHandle, ScrollWheelEvent,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb,
-    size,
+    AnyElement, App, Application, Bounds, ClickEvent, ClipboardItem, Context, ExternalPaths,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, ScrollDelta,
+    ScrollHandle, ScrollWheelEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
+    point, prelude::*, px, rgb, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
@@ -257,6 +257,111 @@ impl ShellView {
             last_observed_bounds: None,
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    /// Opens the native file/folder picker and opens the selection (⌘O / 打开 button).
+    fn open_dialog(&mut self, directories_only: bool, cx: &mut Context<Self>) {
+        let options = PathPromptOptions {
+            files: !directories_only,
+            directories: true,
+            multiple: true,
+            prompt: Some(if directories_only {
+                "选择图片文件夹".into()
+            } else {
+                "打开图片或文件夹".into()
+            }),
+        };
+        let rx = cx.prompt_for_paths(options);
+        let task = cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            this.update(cx, |view, cx| {
+                view.handle_open_paths(paths, cx);
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Routes picked or dropped paths: a folder becomes the strip root and opens its
+    /// first image; a file (or several files) opens the first one with its folder in the
+    /// strip.
+    fn handle_open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut folder: Option<PathBuf> = None;
+        let mut image: Option<PathBuf> = None;
+        for path in paths {
+            if path.is_dir() {
+                folder = Some(path);
+                break;
+            }
+            if path.is_file() && image.is_none() {
+                image = Some(path);
+            }
+        }
+        if let Some(dir) = folder {
+            self.state.set_folder(&dir);
+            self.strip_requested = None;
+            if let Some(first) = first_image_in_dir(&dir) {
+                self.request_open(first, cx);
+            } else {
+                self.state
+                    .set_open_error(Some(format!("'{}' 中没有支持的图片", dir.display())));
+            }
+        } else if let Some(file) = image {
+            if let Some(parent) = file.parent() {
+                let parent = if parent.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    parent.to_path_buf()
+                };
+                if self.state.folder() != Some(parent.as_path()) {
+                    self.state.set_folder(&parent);
+                    self.strip_requested = None;
+                }
+            }
+            self.request_open(file, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_file_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let paths = paths.paths().to_vec();
+        self.handle_open_paths(paths, cx);
+    }
+
+    fn open_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        directories_only: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_LG))
+            .px(px(theme::SPACE_3))
+            .rounded_md()
+            .bg(rgb(theme::BG_CONTROL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_CAPTION))
+            .text_color(rgb(theme::TEXT_SECONDARY))
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                this.open_dialog(directories_only, cx);
+            }))
+            .child(label)
     }
 
     /// Watches window resize/move events so the frame is restored on next launch (UX-01).
@@ -912,6 +1017,10 @@ impl ShellView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers.platform && event.keystroke.key.eq_ignore_ascii_case("o") {
+            self.open_dialog(false, cx);
+            return;
+        }
         let command = Command::from_key(event.keystroke.key.as_str()).or_else(|| {
             event
                 .keystroke
@@ -1086,6 +1195,7 @@ impl ShellView {
                     } else {
                         div().into_any_element()
                     })
+                    .child(self.open_button("titlebar-open", "打开", false, cx))
                     .child(self.toolbar_button(
                         "toggle-sidebar",
                         if self.state.sidebar_visible() {
@@ -1431,8 +1541,27 @@ impl ShellView {
                             .text_size(px(theme::TYPE_BODY))
                             .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
                             .child(self.state.open_error().map(str::to_string).unwrap_or_else(
-                                || "没有打开图片 — 使用 peekaboo view <图片> 打开".to_string(),
+                                || {
+                                    "还没有打开图片 — 点下面的按钮选择，或把图片/文件夹拖进窗口"
+                                        .to_string()
+                                },
                             )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(theme::SPACE_2))
+                            .mt(px(theme::SPACE_2))
+                            .child(self.open_button("empty-open-files", "打开图片…", false, cx))
+                            .child(self.open_button("empty-open-folder", "打开文件夹…", true, cx)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                            .child("也可以按 ⌘O 打开 · 或把图片/文件夹拖进窗口"),
                     )
                     .into_any_element(),
             };
@@ -1980,6 +2109,19 @@ impl Drop for ShellView {
     }
 }
 
+/// First supported image directly inside `dir` (sorted by name), if any.
+fn first_image_in_dir(dir: &Path) -> Option<PathBuf> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().is_file())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| is_supported_image_name(name))
+        .collect();
+    names.sort();
+    names.first().map(|name| dir.join(name))
+}
+
 /// Keeps the original path and format label when an OS-codec proxy was ingested, so the
 /// title, sidebar, EXIF and strip selection all refer to the user's file, not the proxy.
 fn apply_os_codec_display(frame: &mut IngestFirstFrame, source: &codec_bridge::IngestSource) {
@@ -2165,6 +2307,7 @@ impl Render for ShellView {
             .font_family(theme::FONT_UI)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_drop::<ExternalPaths>(cx.listener(Self::on_file_drop))
             .on_mouse_move(cx.listener(Self::on_window_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
@@ -2357,5 +2500,19 @@ mod tests {
         );
         assert_eq!(file_url_to_path("https://example.com/a.png"), None);
         assert_eq!(file_url_to_path("file://localhost"), None);
+    }
+
+    #[test]
+    fn first_image_in_dir_picks_sorted_supported_image_and_skips_others() {
+        let dir = std::env::temp_dir().join(format!("peekaboo-first-image-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.join("b.png"), b"x").unwrap();
+        std::fs::write(dir.join("A.heic"), b"x").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        assert_eq!(first_image_in_dir(&dir), Some(dir.join("A.heic")));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(first_image_in_dir(&dir), None);
     }
 }
