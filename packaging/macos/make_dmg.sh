@@ -20,7 +20,7 @@ ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 APP="${1:-$ROOT/dist/Peekaboo.app}"
 OUT="${2:-$ROOT/dist/Peekaboo-macos-universal.dmg}"
 VOL_NAME="${DMG_VOLUME_NAME:-Peekaboo}"
-BG_IMAGE="$SCRIPT_DIR/dmg-background.png"
+BG_IMAGE="$SCRIPT_DIR/dmg-background.tiff"
 DS_STORE="$SCRIPT_DIR/DS_Store"
 
 if [[ ! -d "$APP" ]]; then
@@ -29,7 +29,7 @@ if [[ ! -d "$APP" ]]; then
 fi
 if [[ ! -f "$BG_IMAGE" ]]; then
   echo "error: DMG background image not found: $BG_IMAGE" >&2
-  echo "       regenerate it with: swift packaging/macos/make_dmg_background.swift packaging/macos/dmg-background.png" >&2
+  echo "       regenerate the PNG/TIFF pair from make_dmg_background.swift (see docs/DISTRIBUTION.md)" >&2
   exit 2
 fi
 if [[ ! -f "$DS_STORE" ]]; then
@@ -65,7 +65,7 @@ echo "Staging $APP_NAME"
 mkdir -p "$STAGE/.background"
 ditto "$APP" "$STAGE/$APP_NAME"
 ln -s /Applications "$STAGE/Applications"
-cp "$BG_IMAGE" "$STAGE/.background/background.png"
+cp "$BG_IMAGE" "$STAGE/.background/background.tiff"
 cp "$DS_STORE" "$STAGE/.DS_Store"
 
 echo "Creating compressed image ($VOL_NAME)"

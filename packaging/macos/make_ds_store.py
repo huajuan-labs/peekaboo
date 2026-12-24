@@ -26,7 +26,7 @@ TITLE_BAR = 32
 ICON_SIZE = 128
 APP_POS = (165, 195)
 APPS_POS = (495, 195)
-BACKGROUND = "background.png"
+BACKGROUND = "background.tiff"
 WINDOW_BOUNDS = "{{200, 300}, {660, 432}}"
 FIXED_DATE = datetime(2026, 12, 24, 0, 0, 0, tzinfo=timezone.utc)
 
