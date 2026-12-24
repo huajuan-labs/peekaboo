@@ -1380,7 +1380,13 @@ title = "Open arbitrary image files in the GUI through a bounded image-to-tile i
 milestone = "M1"
 area = "app"
 priority = "P0"
-status = "open"
+status = "done"
+session = "mac-main"
+claimed_at = "2026-12-24"
+verified_at = "2026-12-24"
+verified_head = "6d3f0be"
+done_at = "2026-12-24"
+notes = "Core ingest (fingerprint cache, 1 GiB LRU, <=1024 px preview, 512 px streaming tiles, atomic publish, source read-only); GUI opens files from PATH/OS association, async prev/next+clicks with epoch cancellation, EXIF off critical path, histogram waits for tiles, --no-cache; CLI peekaboo prepare dry-run/--allow-writes; tests core ingest 8 + app 21; fixed verify python -> python3"
 depends_on = ["M1-19"]
 source = "docs/DESIGN-REVIEW-2026-12-24.md §1; docs/DISTRIBUTION.md:107; docs/ARCHITECTURE.md:3"
 acceptance = [
@@ -1389,7 +1395,7 @@ acceptance = [
   "Large images are prepared via a bounded streaming decode into a cache keyed by source fingerprint; the source file is never modified",
   "First frame uses a reduced preview; EXIF and histogram do not block it",
 ]
-verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python dev-loop/audit.py"]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python3 dev-loop/audit.py"]
 
 [[requirement]]
 id = "M1-19"
@@ -1792,7 +1798,7 @@ acceptance = [
   "Each tool has a discoverable shortcut, is off by default (progressive disclosure) and has a CLI/JSON equivalent or a documented exception",
   "Pan p95, footprint and peekaboo-gui binary-size gates do not regress; any miss is recorded in BENCHMARKS.md instead of moving the gate",
 ]
-verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python dev-loop/audit.py"]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python3 dev-loop/audit.py"]
 
 [[requirement]]
 id = "VIEW-03"
