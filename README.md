@@ -4,7 +4,7 @@
 
 中文：一个极省资源、零广告零弹窗的开源看图工具，目标是成为 AI agent 时代的图像入口。
 
-> Status: **early scaffold**. The numbers below are design targets, not yet achieved. We publish reproducible benchmarks as soon as each milestone lands.
+> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today, and the GPUI viewer shell builds on macOS and Windows (Linux is still a stub, M1-17). Known alpha limitations are tracked in [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md): the GUI currently renders **prepared tile directories** (`--cache-dir`) rather than arbitrary image files directly (bounded ingest pipeline in M1-18), some pixel commands still decode full frames (M1-19), and EXIF orientation is not yet normalised (M1-20). All numbers below are measured baselines; target misses are recorded explicitly rather than adjusted.
 >
 > 2026-12-23 (M0.5b GPUI gate re-run): frame time p95 **4.14 ms** (PASS ≤ 16 ms), image working set **12 MB** over the same-build baseline (PASS ≤ 60 MB), 50 MP 1:1 total **251 MB peak / 240 MB steady**, window visible **183 ms** (**FAIL** ≤ 150 ms; bare GPUI window 140.7 ms). [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) is amended to a baseline-relative criterion (image working set ≤ 60 MB; total ≤ 299 MB peak / ≤ 275 MB steady on this Mac). Our software renderer cleared the frame-time gate at 3.83 ms p95 (CPUI) and 4.14 ms p95 (GPUI). See [the M0.5 report](docs/spikes/m0.5-report.md) and [the M0.5b report](docs/spikes/m0.5b-report.md).
 >
@@ -12,7 +12,7 @@
 >
 > 2026-12-23 (**current HEAD `d551d65`**, macOS M4, release): GUI window visible **164.2 ms** idle / **219.6 ms** 50 MP, `phys_footprint` **108.0 MB** idle / **189.0 MB** 50 MP, binaries 3.08 / 2.92 / 3.61 MiB; CLI `info` **3.06 MB / 6.00 ms**. **Target misses (recorded, not adjusted):** idle window ≤ 40 MB (GPUI Retina baseline cost, see [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)), 50 MP peak ≤ 150 MB / ≤ 160 MB gate (+81 MB over idle after the M3-03 background histogram pass), and 50 MP cold start < 200 ms. Data: [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json); full target-by-target table in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 >
-> 2026-12-24 (**Windows GUI baseline**, JPJ Windows 11 build 26300, i5-11400, commit `67b6946`, release): `peekaboo-gui` **4.58 MiB**, GUI window visible **284.5 ms** idle / **253.2 ms** 50 MP prepared tiles, peak working set **68.03 MB** idle / **88.23 MB** 50 MP (+20.2 MB). **Target misses (recorded, not adjusted):** idle working set ≤ 40 MB, idle/50 MP window visible (< 200 ms / ≤ 230 ms gate), and `peekaboo-gui` ≤ 4.0 MiB. Data: [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json).
+> 2026-12-24 (**Windows GUI baseline**, Windows reference machine, Windows 11 build 26300, i5-11400, commit `67b6946`, release: `peekaboo-gui` **4.58 MiB**, GUI window visible **284.5 ms** idle / **253.2 ms** 50 MP prepared tiles, peak working set **68.03 MB** idle / **88.23 MB** 50 MP (+20.2 MB). **Target misses (recorded, not adjusted):** idle working set ≤ 40 MB, idle/50 MP window visible (< 200 ms / ≤ 230 ms gate), and `peekaboo-gui` ≤ 4.0 MiB. Data: [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json).
 
 ## Why
 
@@ -21,8 +21,8 @@ Most image viewers trade your RAM and patience for features you never asked for:
 - **Tiny resident set** — target ≤ 40 MB idle window, hard memory budget with LRU eviction
 - **Fast cold start** — target < 200 ms to first frame
 - **No ads, no bundling, no telemetry, no background process**
-- **Agent-native** — a machine-readable CLI today, an MCP server next
-- **MIT licensed**, forever free for the core viewer
+- **Agent-native** — a JSON CLI and an MCP stdio server today
+- **Apache-2.0 licensed** — open-source core with an explicit patent grant, no ads and no telemetry
 
 ## Stack (shell confirmed: GPUI)
 
@@ -54,7 +54,7 @@ cargo run --bin peekaboo --release -- budget
 }
 ```
 
-Supported formats today: PNG and JPEG. Full field reference: [docs/CLI.md](docs/CLI.md).
+Built-in pixel decoding covers **PNG and JPEG** (full JPEG decode streams through `zune-jpeg`; thumbnails use reduced-IDCT decoding). `peekaboo info` and `peekaboo formats` also recognise HEIC/HEIF, AVIF, JPEG XL and common camera RAW signatures from headers, and report each format's capability status; HEIC/AVIF/JXL pixel decoding is offered by an optional local sidecar pack ([`packs/codec`](packs/codec), M3-07) that decodes to PNG. EXIF orientation normalisation (M1-20) and full colour management are still in progress. Full field reference: [docs/CLI.md](docs/CLI.md); format policy and licences: [docs/CODECS.md](docs/CODECS.md).
 
 Measured on macOS (release build, v0.1.0 baseline, commit `dcdbadb`): binaries `peekaboo` **2.87 MiB**, `peekaboo-mcp` **2.84 MiB**, `peekaboo-gui` **3.47 MiB**; `info` **2.91 MB / 4.56 ms**, `thumb` on a 50 MP JPEG **31.95 MB / 283.3 ms**, GUI window visible **140.2 ms** (50 MP footprint **144.0 MB**, +3.0 MB over idle). Frozen baseline: [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for gates, stretch targets and the optimization log.
 
@@ -96,13 +96,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| M0 | Repo, CLI skeleton, benchmarks, CI | in progress — **v0.1.0 tagged** with CI-built macOS/Windows/Linux artifacts; package-manager manifests in repo (upstream submission deferred until after 1.0) |
-| M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switches to GPUI** |
-| M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame p95 4.14 ms PASS, image working set 12 MB PASS, 1:1 251 MB peak / 240 MB steady, window visible 183 ms FAIL — open) |
-| M1 | GPUI shell + software tile renderer, quota manager, file association | in progress |
-| M2 | CLI + MCP server (`open_image`, `ocr`, `compare`, `pick_color`) | planned |
-| M3 | Batch convert/rename, EXIF, color management | planned |
-| M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | planned |
+| M0 | Repo, CLI skeleton, benchmarks, CI | **done — v0.1.0 tagged** (built under MIT before the Apache-2.0 relicensing); manifests in repo, upstream submission deferred until first Apache-2.0 release |
+| M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switched to GPUI** |
+| M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame p95 4.14 ms PASS, image working set 12 MB PASS) |
+| M1 | GPUI shell + software tile renderer, quota manager, file association | **in progress** — macOS and Windows shells (M1-16), gestures, file associations and theme generation landed; arbitrary-image ingest (M1-18), quota enforcement (M1-19) and EXIF orientation (M1-20) open; Linux GUI is a stub (M1-17) |
+| M2 | CLI + MCP server and agent-native tooling | **in progress** — JSON CLI (11+ subcommands including `view`, `exif`, `formats`), MCP stdio server (read-only default, opt-in writes) and streaming JPEG decode landed |
+| M3 | Batch convert/rename, EXIF, histogram, format support | **in progress** — batch dry-run, EXIF viewer, histogram, optional-format sniffing (`formats`) and codec sidecar pack landed; colour management and remaining packs open |
+| M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | **in progress** — pack lifecycle (M4-04), local macOS Vision OCR sidecar (M4-01) and codec pack (M3-07) landed; upscale/cutout packs open |
 
 Every roadmap item is tracked with acceptance criteria and verification commands in [`dev-loop/backlog.toml`](dev-loop/backlog.toml); `python3 dev-loop/dev_loop.py next` picks the next one.
 
@@ -112,4 +112,9 @@ Contributions are welcome. Before sending code, read [CONTRIBUTING.md](CONTRIBUT
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+- Apache-2.0 includes an explicit patent licence from contributors and still allows commercial use and modification. Direct dependencies of our crates are restricted to MIT or Apache-2.0 (`dev-loop/audit.py`).
+- **Trademark:** the licence does not grant rights to use the Peekaboo name or logo as trademarks for modified or redistributed builds (see [NOTICE](NOTICE)).
+- **Contributions:** external contributions are accepted under the lightweight [Contributor License Agreement](CLA.md), which keeps contributions open under Apache-2.0 while also permitting the Maintainer to include them in future commercial/dual-licensed editions. Signing is a one-line entry in `CLA-SIGNATURES.md` (see [CONTRIBUTING.md](CONTRIBUTING.md)); no bot or GitHub Actions is required.
+- **Historical note:** the `v0.1.0` tag and its release binaries were built before this relicensing and are MIT-licensed.

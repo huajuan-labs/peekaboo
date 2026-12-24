@@ -277,7 +277,7 @@ file-association experience look unfinished.
   already in core), and batch plans. `tools/list` emits no MCP annotations
   (`readOnlyHint`/`destructiveHint`).
 - `ocr` is implemented only as a macOS Vision sidecar (`packs/ocr`); on Windows and Linux it
-  fails with "pack not installed". The team's active Windows machine (JPJ) cannot use OCR at
+  fails with "pack not installed". The team's active Windows machine (Windows reference machine) cannot use OCR at
   all. There is no top-level `peekaboo ocr` command (only `peekaboo pack run ocr`).
 
 **Consequence**

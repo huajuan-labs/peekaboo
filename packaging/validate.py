@@ -118,6 +118,35 @@ def validate_associations():
     print("ok  Windows associate.ps1: image/* -> peekaboo.exe \"%1\"")
 
 
+def validate_license_consistency():
+    root = PACKAGING.parent
+    license_text = (root / "LICENSE").read_text(encoding="utf-8")
+    if "Apache License" not in license_text or "Version 2.0, January 2004" not in license_text:
+        fail("LICENSE must contain the verbatim Apache License 2.0 text")
+    cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+    if 'license = "Apache-2.0"' not in cargo:
+        fail('Cargo.toml workspace license must be "Apache-2.0"')
+    scoop = json.loads((PACKAGING / "scoop/peekaboo.json").read_text(encoding="utf-8"))
+    if scoop.get("license") != "Apache-2.0":
+        fail('scoop manifest license must be "Apache-2.0"')
+    winget = (PACKAGING / "winget/manifests/w/wuding129/Peekaboo/0.1.0/wuding129.Peekaboo.locale.en-US.yaml").read_text(encoding="utf-8")
+    if "License: Apache-2.0\n" not in winget + "\n":
+        fail("winget manifest License must be Apache-2.0")
+    aur = (PACKAGING / "aur/PKGBUILD").read_text(encoding="utf-8")
+    if "license=('Apache-2.0')" not in aur:
+        fail("PKGBUILD license must be ('Apache-2.0')")
+    appdata = (PACKAGING / "linux/peekaboo.appdata.xml").read_text(encoding="utf-8")
+    if "<project_license>Apache-2.0</project_license>" not in appdata:
+        fail("appdata.xml project_license must be Apache-2.0")
+    cask = (PACKAGING / "homebrew/Casks/peekaboo.rb").read_text(encoding="utf-8")
+    if 'license "Apache-2.0"' not in cask:
+        fail('Homebrew cask license must be "Apache-2.0"')
+    notice = (root / "NOTICE").read_text(encoding="utf-8")
+    if "Trademark notice" not in notice:
+        fail("NOTICE must contain the trademark non-grant notice")
+    print("ok  Apache-2.0 license + NOTICE consistent across manifests")
+
+
 def main():
     releases = json.loads((PACKAGING / "releases.json").read_text(encoding="utf-8"))
     for version, assets in releases.items():
@@ -129,6 +158,7 @@ def main():
     validate_winget(releases)
     validate_aur(releases)
     validate_associations()
+    validate_license_consistency()
     print("all manifests match the published release checksums")
 
 

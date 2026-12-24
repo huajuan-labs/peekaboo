@@ -13,7 +13,7 @@
 | CLI / MCP | Pure Rust, JSON, MCP over stdio, no UI dependency | Agent-native contract |
 | Concurrency | std threads + bounded channels; no async runtime | Fewer moving parts, predictable memory |
 | Config | TOML + serde, `dirs` for paths | No runtime, no background service |
-| License | MIT for our code; dependencies must be MIT or Apache-2.0 | Keeps the core free forever |
+| License | Apache-2.0 for our code; direct dependencies must be MIT or Apache-2.0 | Permissive core with patent grant; commercial packs/services stay separate |
 
 Rejected alternatives and the gate criteria: [adr/0001-ui-stack-and-architecture.md](adr/0001-ui-stack-and-architecture.md).
 

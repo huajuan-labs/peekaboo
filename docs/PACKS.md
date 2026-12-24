@@ -155,7 +155,7 @@ Override `PEEKABOO_PACKS_DIR`, `PEEKABOO_PACKS_MANIFEST`, `PEEKABOO_BIN` or
 `PEEKABOO_CODEC_BUILD_DIR` as needed. On Windows the manifest is written as UTF-8 without
 a BOM (the manifest parser rejects a leading BOM).
 
-Verified on Windows 11 (JPJ, 2026-12-24) with the `packs/codec/testdata/` fixtures (a 16×12
+Verified on Windows 11 (Windows reference machine, 2026-12-24) with the `packs/codec/testdata/` fixtures (a 16×12
 solid-colour HEIC, AVIF and lossless JPEG XL, generated with `heifer`'s and `jxl-encoder`'s
 encoders): `peekaboo pack run codec` answered `ping`, decoded all three files to PNG
 (92/92/96 bytes) and `peekaboo info` read the PNGs back as `Png 16×12 Rgb8`.

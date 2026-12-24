@@ -4,6 +4,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- Project licence relicensed from MIT to **Apache-2.0** before the repository goes public: `LICENSE` now holds the verbatim Apache-2.0 text, with a new `NOTICE` file (copyright plus the Section 6 trademark non-grant for the Peekaboo name/logo), `Cargo.toml` (`license = "Apache-2.0"`), package-manager manifests (Homebrew cask, Scoop, winget, AUR, Linux AppData) and `release.yml` artifact bundles updated in sync. Added a lightweight, bot-free [CLA](CLA.md) (`CLA-SIGNATURES.md`, explicit relicensing/commercial-use grant) for future external contributions, documented in `CONTRIBUTING.md`. The existing `v0.1.0` tag and binaries predate this change (they were MIT builds); upstream package-manager submissions should wait for the first Apache-2.0 tag. External dependency licence rules in `dev-loop/audit.py` (MIT/Apache-2.0 only) are unchanged.
+- Documentation hygiene for public release: removed machine-specific local paths and machine nickname from tracked docs/backlog notes, added `.workbuddy/` to `.gitignore`, and refreshed README status, supported-format and roadmap descriptions plus honest alpha limitations (M1-18/M1-19/M1-20).
+
 ### Added
 
 - Full JPEG decode via streaming `zune-jpeg` (M2-12): `decode_limited` now decodes JPEGs through the shared 1 MiB `StreamReader` (`decode_jpeg_streaming`, `thumb.rs`'s `StreamReader` moved to `decode.rs` and shared) instead of `image`'s read-whole-file-then-decode wrapper. On a 22.5 MB 50 MP JPEG, peak RSS drops **168.69 → 148.09 MB (−12.2 %)** with equal decode time (~515–518 ms) and bit-identical RGB output; PNG stays on `image` and no dependency is added (`zune-jpeg` was already a direct dependency). Reproducible via `cargo build --release --example bench_decode` and `benches/mem.sh` (table in `docs/BENCHMARKS.md`); pre-allocation limit checks and a JPEG limits/corrupt-header unit test added.

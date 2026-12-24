@@ -19,13 +19,13 @@ statuses = ["open", "in_progress", "done"]
 
 [[requirement]]
 id = "M0-01"
-title = "Repository scaffold, MIT license, README"
+title = "Repository scaffold, LICENSE, README"
 milestone = "M0"
 area = "docs"
 priority = "P1"
 status = "done"
 source = "ROADMAP.md §M0"
-acceptance = ["LICENSE is MIT", "README states status, stack and how to run the CLI"]
+acceptance = ["LICENSE is present (MIT at M0; relicensed to Apache-2.0 before public release)", "README states status, stack and how to run the CLI"]
 verify = ["test -f LICENSE", "test -f README.md"]
 
 [[requirement]]
@@ -911,7 +911,7 @@ verified_at = "2026-12-24"
 verified_head = "ba02346"
 done_at = "2026-12-24"
 commit = "67b6946"
-notes = "Built and measured on JPJ (Windows 11 26300, x64, rustc 1.100.1 windows-gnu): gcc on PATH (ring) and fxc.exe via GPUI_FXC_PATH (gpui release shaders); gpui 'windows-manifest' feature is required or comctl32 v6 TaskDialogIndirect fails to load."
+notes = "Built and measured on the Windows reference machine (Windows 11 26300, x64, rustc 1.100.1 windows-gnu): gcc on PATH (ring) and fxc.exe via GPUI_FXC_PATH (gpui release shaders); gpui 'windows-manifest' feature is required or comctl32 v6 TaskDialogIndirect fails to load."
 depends_on = ["M1-09"]
 source = "docs/BENCHMARKS.md §Reproducible scripts (Windows GUI blocker); ROADMAP.md §M1"
 acceptance = ["peekaboo-gui builds with the real GPUI shell on Windows; macOS stays unchanged and Linux stays a stub tracked as M1-17", "On Windows the binary opens a visible window titled '秒看 — Peekaboo' for idle and --cache-dir prepared-50MP runs and stays running until closed", "benches/gui.ps1 produces non-null visible_ms and working-set numbers on the Windows reference machine (PROCESS_MEMORY_COUNTERS layout fixed)", "cargo test --workspace stays green on Windows; the Linux/macOS CI matrix stays unchanged"]

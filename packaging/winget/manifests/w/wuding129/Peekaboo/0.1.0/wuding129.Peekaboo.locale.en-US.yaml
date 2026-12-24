@@ -6,7 +6,7 @@ Publisher: wuding129
 PublisherUrl: https://github.com/wuding129
 PackageName: Peekaboo
 PackageUrl: https://github.com/wuding129/peekaboo
-License: MIT
+License: Apache-2.0
 LicenseUrl: https://github.com/wuding129/peekaboo/blob/main/LICENSE
 ShortDescription: Streaming large-image viewer
 Description: Peekaboo (秒看) opens very large images with a small resident set by streaming prepared tiles through a bounded cache instead of decoding the full frame.

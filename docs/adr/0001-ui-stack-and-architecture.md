@@ -28,7 +28,7 @@ Candidates evaluated:
 5. **CLI and MCP stay pure Rust**, JSON output, MCP over stdio, no UI or windowing dependency.
 6. **Concurrency:** std threads plus bounded channels for a small decode worker pool. No async runtime.
 7. **Config:** TOML + serde, `dirs` for platform paths.
-8. **Licensing:** MIT for our code; dependencies must be MIT or Apache-2.0.
+8. **Licensing:** Apache-2.0 for our code (originally MIT at M0; relicensed before first public release on 2026-12-24); dependencies must be MIT or Apache-2.0.
 
 ## Alternatives considered
 

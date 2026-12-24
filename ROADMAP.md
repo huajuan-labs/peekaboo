@@ -2,7 +2,7 @@
 
 ## M0 — Foundation (in progress)
 
-- [x] Repository, MIT license, README
+- [x] Repository, LICENSE (MIT at M0, relicensed to Apache-2.0 before public release), README
 - [x] `peekaboo info` — header-only inspection with JSON output
 - [x] `peekaboo thumb` — downscaled thumbnail (JPEG reduced-scale IDCT decode; PNG still full decode + downscale)
 - [x] `peekaboo budget` — memory policy as machine-readable JSON

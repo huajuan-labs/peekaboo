@@ -119,7 +119,7 @@ Manifests for the tagged `v0.1.0` release live in `packaging/`; each one install
 
 `python3 packaging/validate.py` (run in CI) checks every manifest's version, artifact name, URL and SHA-256 against `packaging/releases.json`, which mirrors the published `SHA256SUMS-*.txt` files. Updating a release means updating `releases.json` and the four manifests together.
 
-Submission status: manifests are maintained in-repo and validated in CI; upstream channel submission (winget-pkgs, Scoop bucket, homebrew-cask, AUR) is deferred until after 1.0. When submitting later, note that the tokens `peekaboo` (cask) and `peekaboo-bin` (AUR) may need renaming if already taken upstream.
+Submission status: manifests are maintained in-repo and validated in CI; upstream channel submission (winget-pkgs, Scoop bucket, homebrew-cask, AUR) is deferred until after 1.0. The manifests now declare the project's `Apache-2.0` licence, whereas the historical `v0.1.0` tag and its release binaries predate the relicensing (they were built when the project was MIT); upstream submissions and `packaging/releases.json` checksum updates must therefore target the first `Apache-2.0` release tag rather than `v0.1.0`. When submitting later, note that the tokens `peekaboo` (cask) and `peekaboo-bin` (AUR) may need renaming if already taken upstream.
 
 ## Release checklist
 

@@ -7,6 +7,7 @@ cask "peekaboo" do
   name "Peekaboo"
   desc "Streaming large-image viewer (秒看)"
   homepage "https://github.com/wuding129/peekaboo"
+  license "Apache-2.0"
 
   app "Peekaboo.app"
 

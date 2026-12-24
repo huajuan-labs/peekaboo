@@ -1,6 +1,6 @@
 # Code review — bad designs and implementations (2026-12-24)
 
-Read-only review of `E:\my_code\Peekaboo` at `main` (`09dfe6e`, after `M3-06` landed as `5922758`).
+Read-only review of the repository at `main` (`09dfe6e`, after `M3-06` landed as `5922758`).
 Companion documents: [DESIGN-REVIEW-2026-12-24.md](DESIGN-REVIEW-2026-12-24.md) (product/architecture
 gaps), [BENCHMARKS.md](BENCHMARKS.md) (numbers). This review records code-level defects, dishonest
 affordances, robustness holes and structural smells; every finding has file/line evidence and a

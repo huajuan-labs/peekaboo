@@ -33,6 +33,17 @@ python3 dev-loop/dev_loop.py done <ID> --commit <sha> --note "..."
 
 The cargo commands are exactly what CI runs on ubuntu, windows and macos.
 
+## Licence and CLA (read before your first PR)
+
+The Project is licensed under the **Apache License, Version 2.0** (see [LICENSE](LICENSE) and [NOTICE](NOTICE)). The `NOTICE` file records the copyright and states that the Apache licence does **not** grant trademark rights to the Peekaboo name or logo.
+
+By submitting a Contribution (pull request, patch or included snippet), you agree that:
+
+- you have the right to submit it under this licence (and have identified any third-party material with its source/licence terms); and
+- your Contribution is covered by [`CLA.md`](CLA.md), including its explicit grant allowing the Maintainer to keep the Project open source under Apache-2.0 **and** to include your Contributions in future commercial or differently-licensed editions. You keep your copyright in your Contributions.
+
+**Signing is one-time and needs no bot or GitHub Actions:** in your first PR, add your row to [`CLA-SIGNATURES.md`](CLA-SIGNATURES.md) in the format specified in [CLA.md §How to sign](CLA.md#how-to-sign). A plain commit `Signed-off-by:` line (DCO) is **not** a substitute for the CLA, because a DCO alone does not grant relicensing rights.
+
 ## Before opening a PR
 
 - Open an issue first for anything larger than a bug fix, so we can agree on the approach.
@@ -41,6 +52,7 @@ The cargo commands are exactly what CI runs on ubuntu, windows and macos.
 - If you added a dependency, state its licence and its size/memory impact.
 - If you touched the CLI or MCP surface, update [docs/CLI.md](docs/CLI.md) or [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md).
 - Add a line to [CHANGELOG.md](CHANGELOG.md) under `Unreleased`.
+- First-time contributors: include your `CLA-SIGNATURES.md` row in the PR (see [Licence and CLA](#licence-and-cla-read-before-your-first-pr)).
 
 ## Commit messages
 

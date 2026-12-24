@@ -80,4 +80,4 @@ The backlog was seeded from every commitment in the repository:
 
 ## Working across machines
 
-The loop is plain files, so it works the same on the Mac (`/Users/wu/my_code/Peekaboo`) and on JPJ (`E:\my_code\Peekaboo`, `python dev-loop\dev_loop.py …`). Machine-specific toolchain notes stay in `docs/DEVELOPMENT.md` and the cross-machine notes in the project README; nothing machine-specific belongs in the backlog.
+The loop is plain files, so it works the same on macOS and Windows clones of the repository (`python3 dev-loop/dev_loop.py …` on macOS/Linux, `python dev-loop\dev_loop.py …` on Windows). Machine-specific toolchain notes stay in `docs/DEVELOPMENT.md`; personal machine paths and nicknames do not belong in tracked docs or the backlog.
