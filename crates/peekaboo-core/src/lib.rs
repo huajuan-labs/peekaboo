@@ -11,31 +11,39 @@ pub mod prepared;
 pub mod quota;
 pub mod render;
 pub mod stream;
+pub mod streaming;
 pub mod strip;
 pub mod thumb;
 pub mod viewport;
 
-pub use analysis::{ColorSample, CompareResult, PixelDiff, compare_images, pick_color};
+pub use analysis::{
+    ColorSample, CompareResult, PixelDiff, compare_images, compare_images_with_profile,
+    compare_images_with_quota, pick_color, pick_color_with_profile, pick_color_with_quota,
+};
 pub use cache::{
     DEFAULT_CACHE_QUOTA_BYTES, RawTileDecoder, RegionDecoder, TileCache, TileData, TileDecoder,
     TileGrid,
 };
-pub use decode::{DecodeError, DecodeLimits, decode_limited, inspect_limited};
+pub use decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 pub use exif::{ExifData, ExifEntry, read_exif};
 pub use formats::{
     FormatCapability, OptionalFormat, format_capabilities, sniff_format, sniff_path,
 };
 pub use histogram::{
-    HISTOGRAM_BINS, Histogram, histogram_file, histogram_file_with_stride, histogram_from_tiles,
-    histogram_tiles,
+    HISTOGRAM_BINS, Histogram, histogram_file, histogram_file_with_profile,
+    histogram_file_with_quota, histogram_file_with_stride, histogram_from_tiles, histogram_tiles,
 };
-pub use ops::{convert_image, rename_image};
+pub use ops::{convert_image, convert_image_with_profile, convert_image_with_quota, rename_image};
 pub use prepared::PreparedImage;
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};
-pub use render::{BACKGROUND_RGB, Framebuffer, TileRef, blit_overview, blit_tile};
+pub use render::{BACKGROUND_RGB, Framebuffer, StagingFrame, TileRef, blit_overview, blit_tile};
 pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};
+pub use streaming::RowStream;
 pub use strip::{ThumbnailCache, ThumbnailCacheStats, ThumbnailStrip, is_supported_image_name};
-pub use thumb::{ThumbnailImage, default_thumb_path, thumbnail_rgba, write_thumbnail};
+pub use thumb::{
+    ThumbnailImage, default_thumb_path, thumbnail_rgba, write_thumbnail,
+    write_thumbnail_with_profile,
+};
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport};
 
 use serde::Serialize;
@@ -83,6 +91,21 @@ impl Profile {
             Profile::Roomy => "roomy",
         }
     }
+
+    /// Profile whose `decode_buffers_mb` matches `limits` (used by legacy limit-based APIs).
+    pub fn for_decode_limits(limits: DecodeLimits) -> Self {
+        if limits.max_alloc_bytes <= Profile::Lean.budget_decode_mb() * 1024 * 1024 {
+            Profile::Lean
+        } else if limits.max_alloc_bytes >= Profile::Roomy.budget_decode_mb() * 1024 * 1024 {
+            Profile::Roomy
+        } else {
+            Profile::Default
+        }
+    }
+
+    fn budget_decode_mb(self) -> u64 {
+        u64::from(Budget::for_profile(self).decode_buffers_mb)
+    }
 }
 
 /// Memory budget policy in MB, enforced by [`QuotaManager`]. Field names are part of the
@@ -125,7 +148,7 @@ impl Budget {
             thumbnail_cache_mb,
             misc_mb,
             total_mb,
-            note: "Enforced by peekaboo_core::QuotaManager: every large allocation is reserved against its category cap and the profile total; exceeding a cap triggers LRU eviction, never swapping.",
+            note: "Enforced by peekaboo_core::QuotaManager for tracked allocations via RAII reservations: quota-constructed Framebuffer (new_with_quota), StagingFrame (ui_shell category), TileCache::new_with_quota, ThumbnailCache::new_with_quota and streaming decode scratch for profile pixel commands. Reservations check category caps and the profile total; caches evict (LRU) or refuse with a profile-named QuotaError, never swapping. Untracked legacy constructors remain bounded per allocation by DecodeLimits.",
         }
     }
 }

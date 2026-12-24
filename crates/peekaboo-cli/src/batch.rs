@@ -141,14 +141,14 @@ fn paths_same(a: &str, b: &str) -> Result<bool, String> {
     Ok(a == b)
 }
 
-fn execute(op: &Operation) -> Result<String, String> {
+fn execute(op: &Operation, profile: peekaboo_core::Profile) -> Result<String, String> {
     validate(op)?;
     match op.op.as_str() {
         "convert" => {
-            let fmt = peekaboo_core::convert_image(
+            let fmt = peekaboo_core::convert_image_with_profile(
                 Path::new(op.path.as_deref().unwrap()),
                 Path::new(op.out.as_deref().unwrap()),
-                peekaboo_core::DecodeLimits::default(),
+                profile,
             )
             .map_err(|e| e.to_string())?;
             Ok(format!("wrote {} ({fmt:?})", op.out.as_deref().unwrap()))
@@ -162,10 +162,11 @@ fn execute(op: &Operation) -> Result<String, String> {
             Ok(format!("renamed to {}", op.to.as_deref().unwrap()))
         }
         "resize" => {
-            let out = peekaboo_core::write_thumbnail(
+            let out = peekaboo_core::write_thumbnail_with_profile(
                 Path::new(op.path.as_deref().unwrap()),
                 op.size.unwrap(),
                 op.out.as_deref().map(Path::new),
+                profile,
             )
             .map_err(|e| e.to_string())?;
             Ok(format!("wrote {}", out.display()))
@@ -174,8 +175,12 @@ fn execute(op: &Operation) -> Result<String, String> {
     }
 }
 
-/// Runs a batch plan. Returns `Ok(results_had_errors)`.
-pub fn run_batch(plan_path: &Path, allow_writes: bool) -> Result<bool, Box<dyn std::error::Error>> {
+/// Runs a batch plan under `profile`. Returns `Ok(results_had_errors)`.
+pub fn run_batch(
+    plan_path: &Path,
+    allow_writes: bool,
+    profile: peekaboo_core::Profile,
+) -> Result<bool, Box<dyn std::error::Error>> {
     let text = std::fs::read_to_string(plan_path)?;
     let plan: Plan =
         serde_json::from_str(&text).map_err(|e| format!("invalid batch plan JSON: {e}"))?;
@@ -195,11 +200,16 @@ pub fn run_batch(plan_path: &Path, allow_writes: bool) -> Result<bool, Box<dyn s
                 }
             }
         } else {
-            match execute(op) {
+            match execute(op, profile) {
                 Ok(detail) => OpResult::ok(&op.op, detail),
                 Err(e) => {
                     had_errors = true;
-                    OpResult::error(&op.op, e)
+                    let detail = if e.contains("(profile '") {
+                        e
+                    } else {
+                        format!("{e} (profile '{}')", profile.name())
+                    };
+                    OpResult::error(&op.op, detail)
                 }
             }
         };

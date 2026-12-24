@@ -1,18 +1,33 @@
 //! Read-only image analysis shared by the CLI and MCP surfaces: structural comparison and
 //! single-pixel colour sampling.
 //!
-//! Both operations are read-only and honour [`DecodeLimits`]. Pixel sampling goes through
-//! the [`TileCache`] pipeline: the decoded frame feeds a [`RegionDecoder`] and only the
-//! 512 px tile containing the requested pixel is fetched through the cache.
+//! Both operations are read-only and honour [`DecodeLimits`] plus [`QuotaManager`] reservations
+//! when using the profile/quota entry points. PNG (non-interlaced) and baseline JPEG inputs are
+//! decoded forward in bounded RGBA bands ([`RowStream`]), never as a full frame; interlaced PNG
+//! and progressive JPEG inputs fall back to `decode_limited` under the active `DecodeLimits`.
 
 use std::error::Error;
+use std::fmt;
 use std::path::Path;
 
 use serde::Serialize;
 
 use crate::ImageInfo;
-use crate::cache::{RegionDecoder, TileCache, TileGrid};
-use crate::decode::{DecodeLimits, decode_limited, inspect_limited};
+use crate::Profile;
+use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
+use crate::quota::QuotaManager;
+use crate::streaming::RowStream;
+
+#[derive(Debug)]
+struct OutOfBoundsError(String);
+
+impl fmt::Display for OutOfBoundsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for OutOfBoundsError {}
 
 /// Tile size used by [`pick_color`]; one 512x512 RGBA tile is the cache quota.
 pub const PROBE_TILE_SIZE: u32 = 512;
@@ -55,66 +70,66 @@ pub struct ColorSample {
     pub hex: String,
 }
 
-/// Compares two images: header metadata differences plus a pixel diff when dimensions match.
-pub fn compare_images(
-    a: &Path,
-    b: &Path,
-    limits: DecodeLimits,
-) -> Result<CompareResult, Box<dyn Error>> {
-    let a_info = inspect_limited(a, limits)?;
-    let b_info = inspect_limited(b, limits)?;
+fn accumulate_rgba_diff(
+    a: &[u8],
+    b: &[u8],
+    changed_pixels: &mut u64,
+    max_channel_delta: &mut u8,
+    delta_sum: &mut u128,
+) {
+    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+        let mut differs = false;
+        for channel in 0..4 {
+            let delta = pa[channel].abs_diff(pb[channel]);
+            if delta != 0 {
+                differs = true;
+                *max_channel_delta = (*max_channel_delta).max(delta);
+                *delta_sum += u128::from(delta);
+            }
+        }
+        if differs {
+            *changed_pixels += 1;
+        }
+    }
+}
+
+fn build_compare_result(
+    a_info: ImageInfo,
+    b_info: ImageInfo,
+    pixel_stats: Option<(u64, u8, u128)>,
+) -> CompareResult {
     let same_format = a_info.format == b_info.format;
     let same_dimensions = a_info.width == b_info.width && a_info.height == b_info.height;
     let same_color_type = a_info.color_type == b_info.color_type;
     let same_bytes = a_info.bytes == b_info.bytes;
     let metadata_equal = same_format && same_dimensions && same_color_type && same_bytes;
-
-    let (pixels, identical) = if same_dimensions {
-        let a_pixels = decode_limited(a, limits)?.to_rgba8();
-        let b_pixels = decode_limited(b, limits)?.to_rgba8();
-        let total_pixels = u64::from(a_info.width) * u64::from(a_info.height);
-        let mut changed_pixels = 0_u64;
-        let mut max_channel_delta = 0_u8;
-        let mut delta_sum = 0_u128;
-        for (pa, pb) in a_pixels.pixels().zip(b_pixels.pixels()) {
-            let mut differs = false;
-            for channel in 0..4 {
-                let delta = pa.0[channel].abs_diff(pb.0[channel]);
-                if delta != 0 {
-                    differs = true;
-                    max_channel_delta = max_channel_delta.max(delta);
-                    delta_sum += u128::from(delta);
-                }
-            }
-            if differs {
-                changed_pixels += 1;
-            }
+    let (pixels, identical) = match pixel_stats {
+        Some((changed_pixels, max_channel_delta, delta_sum)) => {
+            let total_pixels = u64::from(a_info.width) * u64::from(a_info.height);
+            let changed_ratio = if total_pixels == 0 {
+                0.0
+            } else {
+                changed_pixels as f64 / total_pixels as f64
+            };
+            let mean_abs_delta = if total_pixels == 0 {
+                0.0
+            } else {
+                delta_sum as f64 / (total_pixels as f64 * 4.0)
+            };
+            (
+                Some(PixelDiff {
+                    total_pixels,
+                    changed_pixels,
+                    changed_ratio,
+                    max_channel_delta,
+                    mean_abs_delta,
+                }),
+                changed_pixels == 0,
+            )
         }
-        let changed_ratio = if total_pixels == 0 {
-            0.0
-        } else {
-            changed_pixels as f64 / total_pixels as f64
-        };
-        let mean_abs_delta = if total_pixels == 0 {
-            0.0
-        } else {
-            delta_sum as f64 / (total_pixels as f64 * 4.0)
-        };
-        (
-            Some(PixelDiff {
-                total_pixels,
-                changed_pixels,
-                changed_ratio,
-                max_channel_delta,
-                mean_abs_delta,
-            }),
-            changed_pixels == 0,
-        )
-    } else {
-        (None, false)
+        None => (None, false),
     };
-
-    Ok(CompareResult {
+    CompareResult {
         a: a_info,
         b: b_info,
         same_format,
@@ -124,50 +139,191 @@ pub fn compare_images(
         metadata_equal,
         pixels,
         identical,
-    })
+    }
 }
 
-/// Samples the pixel at `(x, y)` through the [`TileCache`] pipeline: the image is decoded
-/// under [`DecodeLimits`] into a worker-side [`RegionDecoder`] and only the 512 px tile
-/// containing the pixel is fetched through the cache.
+/// Compares two images: header metadata differences plus a pixel diff when dimensions match.
+/// Streams bands for PNG/baseline JPEG so 50 MP files never allocate a full frame.
+pub fn compare_images(
+    a: &Path,
+    b: &Path,
+    limits: DecodeLimits,
+) -> Result<CompareResult, Box<dyn Error>> {
+    let qm = QuotaManager::new(Profile::for_decode_limits(limits));
+    compare_images_with_quota(a, b, limits, &qm)
+}
+
+/// [`compare_images`] with the profile's `DecodeLimits` and `QuotaManager`; errors name `profile`.
+pub fn compare_images_with_profile(
+    a: &Path,
+    b: &Path,
+    profile: Profile,
+) -> Result<CompareResult, Box<dyn Error>> {
+    let limits = DecodeLimits::for_profile(profile);
+    let qm = QuotaManager::new(profile);
+    compare_images_with_quota(a, b, limits, &qm).map_err(|e| ProfileError::wrap(profile, e))
+}
+
+/// [`compare_images`] sharing a caller-supplied [`QuotaManager`] for decode scratch reservations.
+pub fn compare_images_with_quota(
+    a: &Path,
+    b: &Path,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+) -> Result<CompareResult, Box<dyn Error>> {
+    let a_info = inspect_limited(a, limits)?;
+    let b_info = inspect_limited(b, limits)?;
+    if a_info.width != b_info.width || a_info.height != b_info.height {
+        return Ok(build_compare_result(a_info, b_info, None));
+    }
+
+    let stream_a = RowStream::open(a, limits, quota)?;
+    let stream_b = RowStream::open(b, limits, quota)?;
+    let mut changed_pixels = 0_u64;
+    let mut max_channel_delta = 0_u8;
+    let mut delta_sum = 0_u128;
+
+    match (stream_a, stream_b) {
+        (Some(mut sa), Some(mut sb)) => {
+            let width = a_info.width;
+            let height = a_info.height;
+            let row_bytes = width as usize * 4;
+            let mut y = 0_u32;
+            while y < height {
+                let ba = sa.next_band()?.ok_or_else(|| {
+                    Box::new(DecodeError::Stream("stream A ended early".into())) as Box<dyn Error>
+                })?;
+                let bb = sb.next_band()?.ok_or_else(|| {
+                    Box::new(DecodeError::Stream("stream B ended early".into())) as Box<dyn Error>
+                })?;
+                let common_rows = ba.len().min(bb.len()) / row_bytes;
+                if common_rows == 0 {
+                    return Err(Box::new(DecodeError::Stream(
+                        "image stream returned zero rows".into(),
+                    )));
+                }
+                let common = common_rows * row_bytes;
+                accumulate_rgba_diff(
+                    &ba[..common],
+                    &bb[..common],
+                    &mut changed_pixels,
+                    &mut max_channel_delta,
+                    &mut delta_sum,
+                );
+                y += common_rows as u32;
+            }
+        }
+        (sa, sb) => {
+            drop(sa);
+            drop(sb);
+            let a_rgba = decode_limited(a, limits)?.to_rgba8();
+            let b_rgba = decode_limited(b, limits)?.to_rgba8();
+            accumulate_rgba_diff(
+                a_rgba.as_raw(),
+                b_rgba.as_raw(),
+                &mut changed_pixels,
+                &mut max_channel_delta,
+                &mut delta_sum,
+            );
+        }
+    }
+
+    Ok(build_compare_result(
+        a_info,
+        b_info,
+        Some((changed_pixels, max_channel_delta, delta_sum)),
+    ))
+}
+
+/// Samples the pixel at `(x, y)` using a streaming band read under the default profile.
+/// Stops decoding as soon as the band containing row `y` is read.
 pub fn pick_color(path: &Path, x: u32, y: u32) -> Result<ColorSample, Box<dyn Error>> {
-    let limits = DecodeLimits::default();
+    pick_color_with_quota(
+        path,
+        x,
+        y,
+        DecodeLimits::default(),
+        &QuotaManager::new(Profile::Default),
+    )
+}
+
+/// [`pick_color`] under an explicit memory profile; errors name the profile used.
+pub fn pick_color_with_profile(
+    path: &Path,
+    x: u32,
+    y: u32,
+    profile: Profile,
+) -> Result<ColorSample, Box<dyn Error>> {
+    pick_color_with_quota(
+        path,
+        x,
+        y,
+        DecodeLimits::for_profile(profile),
+        &QuotaManager::new(profile),
+    )
+    .map_err(|e| ProfileError::wrap(profile, e))
+}
+
+fn sample_from_rgba_pixel(px: &[u8], x: u32, y: u32) -> ColorSample {
+    let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
+    ColorSample {
+        x,
+        y,
+        r,
+        g,
+        b,
+        a,
+        hex: format!("#{r:02x}{g:02x}{b:02x}"),
+    }
+}
+
+/// [`pick_color`] sharing a caller-supplied [`QuotaManager`] for decode scratch reservations.
+pub fn pick_color_with_quota(
+    path: &Path,
+    x: u32,
+    y: u32,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+) -> Result<ColorSample, Box<dyn Error>> {
     let info = inspect_limited(path, limits)?;
     if x >= info.width || y >= info.height {
-        return Err(format!(
+        return Err(OutOfBoundsError(format!(
             "pixel ({x}, {y}) is outside the {}x{} image",
             info.width, info.height
-        )
+        ))
         .into());
     }
-    let rgba = decode_limited(path, limits)?.to_rgba8();
-    let (width, height) = (rgba.width(), rgba.height());
-    let grid = TileGrid::new(width, height, PROBE_TILE_SIZE);
-    let decoder = RegionDecoder::new(width, height, rgba.into_raw())?;
-    let quota = PROBE_TILE_SIZE as usize * PROBE_TILE_SIZE as usize * 4;
-    let mut cache = TileCache::new(grid, decoder, quota);
-    let (tx, ty) = (x / PROBE_TILE_SIZE, y / PROBE_TILE_SIZE);
-    let sample = cache.with_tile(tx, ty, |tile| {
-        let local_x = (x - tile.x) as usize;
-        let local_y = (y - tile.y) as usize;
-        let i = (local_y * tile.width as usize + local_x) * 4;
-        let (r, g, b, a) = (
-            tile.rgba[i],
-            tile.rgba[i + 1],
-            tile.rgba[i + 2],
-            tile.rgba[i + 3],
-        );
-        ColorSample {
-            x,
-            y,
-            r,
-            g,
-            b,
-            a,
-            hex: format!("#{r:02x}{g:02x}{b:02x}"),
+    if let Some(mut stream) = RowStream::open(path, limits, quota)? {
+        let row_bytes = info.width as usize * 4;
+        let band_rows = stream.band_rows() as u32;
+        let target_band_start = (y / band_rows) * band_rows;
+        let mut current_row = 0_u32;
+        while current_row < target_band_start {
+            let band = stream.next_band()?.ok_or_else(|| {
+                Box::new(DecodeError::Stream(
+                    "image stream ended before target row".into(),
+                )) as Box<dyn Error>
+            })?;
+            current_row += (band.len() / row_bytes) as u32;
         }
-    })?;
-    Ok(sample)
+        let band = stream.next_band()?.ok_or_else(|| {
+            Box::new(DecodeError::Stream(
+                "image stream ended at target band".into(),
+            )) as Box<dyn Error>
+        })?;
+        let local_row = (y - current_row) as usize;
+        let start = local_row * row_bytes + x as usize * 4;
+        return Ok(sample_from_rgba_pixel(&band[start..start + 4], x, y));
+    }
+
+    // Interlaced PNG / progressive JPEG fallback: still bounded by DecodeLimits.
+    let rgba = decode_limited(path, limits)?.to_rgba8();
+    let start = ((y as usize * info.width as usize) + x as usize) * 4;
+    Ok(sample_from_rgba_pixel(
+        &rgba.as_raw()[start..start + 4],
+        x,
+        y,
+    ))
 }
 
 #[cfg(test)]

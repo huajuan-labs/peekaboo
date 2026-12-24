@@ -1,12 +1,10 @@
-//! Quota-bounded RGB + luma histogram computed from tiles.
+//! Quota-bounded RGB + luma histogram computed from tiles or streaming bands.
 //!
-//! Tiles are visited one at a time through [`TileCache::with_tile`] and released
-//! after accumulation, so the cache never holds more than one tile and stays within
-//! the tile-cache quota. For prepared tile directories ([`histogram_tiles`]) tiles
-//! are mmap'd directly and the original image is never decoded. For raw PNG/JPEG
-//! files ([`histogram_file`]) the worker-side decode is bounded by [`DecodeLimits`]
-//! and feeds a [`RegionDecoder`], the same pipeline used by `analysis::pick_color`;
-//! the tile cache itself remains bounded to one tile.
+//! Prepared tile directories ([`histogram_tiles`]) mmap one tile at a time through
+//! [`TileCache::with_tile`], never decoding the original image. Raw PNG/JPEG files
+//! ([`histogram_file_with_profile`]) stream bounded RGBA bands via [`RowStream`], reserving
+//! band scratch in `Category::DecodeBuffers` and never allocating a full frame. Interlaced
+//! PNG / progressive JPEG inputs fall back to `decode_limited` under `DecodeLimits`.
 
 use std::error::Error;
 use std::path::Path;
@@ -14,9 +12,12 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::ImageInfo;
+use crate::Profile;
 use crate::analysis::PROBE_TILE_SIZE;
 use crate::cache::{RawTileDecoder, RegionDecoder, TileCache, TileDecoder, TileGrid};
-use crate::decode::{DecodeLimits, decode_limited, inspect_limited};
+use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
+use crate::quota::QuotaManager;
+use crate::streaming::RowStream;
 
 /// Number of bins per channel.
 pub const HISTOGRAM_BINS: usize = 256;
@@ -30,7 +31,8 @@ pub struct Histogram {
     pub green: Vec<u64>,
     pub blue: Vec<u64>,
     pub luma: Vec<u64>,
-    /// Peak resident bytes in the tile cache while computing the histogram.
+    /// Peak resident bytes in the tile cache (prepared tiles / fallback) or peak RGBA band
+    /// bytes (streaming file histogram) while computing the histogram.
     pub peak_bytes: usize,
 }
 
@@ -47,23 +49,41 @@ impl Histogram {
         }
     }
 
+    /// Accumulates an RGBA band starting at `global_row_start`, sampling global rows and
+    /// columns divisible by `stride`.
+    fn accumulate_band(&mut self, rgba: &[u8], width: usize, global_row_start: u32, stride: usize) {
+        let stride = stride.max(1);
+        let band_rows = rgba.len() / (width.max(1) * 4);
+        for row in 0..band_rows {
+            let gy = global_row_start as usize + row;
+            if !gy.is_multiple_of(stride) {
+                continue;
+            }
+            let row_slice = &rgba[row * width * 4..(row + 1) * width * 4];
+            for pixel in row_slice.chunks_exact(4).step_by(stride) {
+                self.push_pixel(pixel);
+            }
+        }
+    }
+
+    fn push_pixel(&mut self, pixel: &[u8]) {
+        let (r, g, b) = (pixel[0], pixel[1], pixel[2]);
+        let y = ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000) as u8;
+        self.red[usize::from(r)] += 1;
+        self.green[usize::from(g)] += 1;
+        self.blue[usize::from(b)] += 1;
+        self.luma[usize::from(y)] += 1;
+        self.sampled_pixels += 1;
+    }
     /// Accumulates every `stride`-th pixel in both axes of a `width x height` RGBA tile.
     fn accumulate(&mut self, rgba: &[u8], width: usize, height: usize, stride: usize) {
         let stride = stride.max(1);
         for row in (0..height).step_by(stride) {
             for col in (0..width).step_by(stride) {
                 let i = (row * width + col) * 4;
-                let Some(pixel) = rgba.get(i..i + 4) else {
-                    continue;
-                };
-                let (r, g, b) = (pixel[0], pixel[1], pixel[2]);
-                let y =
-                    ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000) as u8;
-                self.red[usize::from(r)] += 1;
-                self.green[usize::from(g)] += 1;
-                self.blue[usize::from(b)] += 1;
-                self.luma[usize::from(y)] += 1;
-                self.sampled_pixels += 1;
+                if let Some(pixel) = rgba.get(i..i + 4) {
+                    self.push_pixel(pixel);
+                }
             }
         }
     }
@@ -136,21 +156,70 @@ pub fn histogram_tiles(
     histogram_from_tiles(&mut cache, stride)
 }
 
-/// Computes a full-resolution histogram of a PNG/JPEG file. Honours [`DecodeLimits`]
-/// on the header and decode; the tile cache holds at most one 512x512 RGBA tile.
+/// Computes a full-resolution histogram of a PNG/JPEG file under the default profile.
+/// Streams bands without full-frame allocation for non-interlaced PNG and baseline JPEG.
 pub fn histogram_file(path: &Path) -> Result<Histogram, Box<dyn Error>> {
     histogram_file_with_stride(path, 1)
 }
 
-/// Same as [`histogram_file`], subsampling every `stride`-th pixel within each tile.
+/// Same as [`histogram_file`], subsampling every `stride`-th pixel in each axis.
 pub fn histogram_file_with_stride(path: &Path, stride: usize) -> Result<Histogram, Box<dyn Error>> {
-    let limits = DecodeLimits::default();
+    histogram_file_with_quota(
+        path,
+        stride,
+        DecodeLimits::default(),
+        &QuotaManager::new(Profile::Default),
+    )
+}
+
+/// [`histogram_file`] under an explicit memory profile; errors name the profile used.
+pub fn histogram_file_with_profile(
+    path: &Path,
+    stride: usize,
+    profile: Profile,
+) -> Result<Histogram, Box<dyn Error>> {
+    histogram_file_with_quota(
+        path,
+        stride,
+        DecodeLimits::for_profile(profile),
+        &QuotaManager::new(profile),
+    )
+    .map_err(|e| ProfileError::wrap(profile, e))
+}
+
+/// [`histogram_file`] sharing a caller-supplied [`QuotaManager`] for band scratch reservations.
+pub fn histogram_file_with_quota(
+    path: &Path,
+    stride: usize,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+) -> Result<Histogram, Box<dyn Error>> {
+    let stride = stride.max(1);
     let info: ImageInfo = inspect_limited(path, limits)?;
+    if let Some(mut stream) = RowStream::open(path, limits, quota)? {
+        let mut hist = Histogram::new();
+        let width = info.width as usize;
+        let mut next_row = 0_u32;
+        while let Some(band) = stream.next_band()? {
+            hist.accumulate_band(band, width, next_row, stride);
+            next_row += (band.len() / (width * 4)) as u32;
+            hist.peak_bytes = hist.peak_bytes.max(band.len());
+        }
+        if next_row != info.height {
+            return Err(Box::new(DecodeError::Stream(format!(
+                "streamed {next_row} rows but header declared {}",
+                info.height
+            ))));
+        }
+        return Ok(hist);
+    }
+
+    // Interlaced PNG / progressive JPEG fallback: bounded by DecodeLimits, one cached tile.
     let rgba = decode_limited(path, limits)?.to_rgba8();
     let grid = TileGrid::new(info.width, info.height, PROBE_TILE_SIZE);
     let decoder = RegionDecoder::new(info.width, info.height, rgba.into_raw())?;
-    let quota = PROBE_TILE_SIZE as usize * PROBE_TILE_SIZE as usize * 4;
-    let mut cache = TileCache::new(grid, decoder, quota);
+    let tile_quota = PROBE_TILE_SIZE as usize * PROBE_TILE_SIZE as usize * 4;
+    let mut cache = TileCache::new(grid, decoder, tile_quota);
     histogram_from_tiles(&mut cache, stride)
 }
 

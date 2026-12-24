@@ -897,3 +897,148 @@ fn formats_report_and_unsupported_format_error() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn pixel_commands_accept_profile_flag_and_env_and_name_profile_in_errors() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-profile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("a.png");
+    image::RgbaImage::from_pixel(32, 24, image::Rgba([12, 34, 56, 255]))
+        .save(&png)
+        .unwrap();
+    let png_str = png.to_str().unwrap();
+    let missing = dir.join("missing.png");
+    let missing_str = missing.to_str().unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    // Default profile (no flag, no env) works.
+    let out = Command::new(bin)
+        .args(["pick-color", png_str, "--at", "3,4"])
+        .env_remove("PEEKABOO_PROFILE")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    let sample: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(sample["r"], 12);
+    assert_eq!(sample["g"], 34);
+    assert_eq!(sample["b"], 56);
+
+    // PEEKABOO_PROFILE env is honoured on pixel commands.
+    let out = Command::new(bin)
+        .args(["histogram", png_str, "--buckets", "4"])
+        .env("PEEKABOO_PROFILE", "lean")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    let hist: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(hist["sampled_pixels"], 32 * 24);
+    assert_eq!(hist["bins"], 4);
+
+    // --profile flag overrides PEEKABOO_PROFILE: env would fail if read, flag succeeds.
+    let out = Command::new(bin)
+        .args(["compare", png_str, png_str, "--profile", "roomy"])
+        .env("PEEKABOO_PROFILE", "bogus-env")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    let cmp: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(cmp["identical"], true);
+
+    // Unknown --profile value names --profile and the offending value.
+    let out = Command::new(bin)
+        .args(["pick-color", png_str, "--at", "0,0", "--profile", "huge"])
+        .env("PEEKABOO_PROFILE", "lean")
+        .output()
+        .unwrap();
+    let err = assert_error_json(&out, "invalid_argument");
+    let msg = err["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("--profile") && msg.contains("huge"), "{msg}");
+
+    // Unknown PEEKABOO_PROFILE value names the env var and the offending value.
+    let out = Command::new(bin)
+        .args(["pick-color", png_str, "--at", "0,0"])
+        .env("PEEKABOO_PROFILE", "bogus-env")
+        .output()
+        .unwrap();
+    let err = assert_error_json(&out, "invalid_argument");
+    let msg = err["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("PEEKABOO_PROFILE") && msg.contains("bogus-env"),
+        "{msg}"
+    );
+
+    // Out-of-bounds pick-color keeps machine code "error" and names the selected profile.
+    let out = Command::new(bin)
+        .args(["pick-color", png_str, "--at", "99,99", "--profile", "lean"])
+        .env("PEEKABOO_PROFILE", "roomy")
+        .output()
+        .unwrap();
+    let err = assert_error_json(&out, "error");
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("(profile 'lean')"),
+        "{err}"
+    );
+
+    // Missing input keeps io_error and names the profile for compare / histogram / thumb.
+    for args in [
+        vec!["compare", png_str, missing_str, "--profile", "roomy"],
+        vec!["histogram", missing_str, "--profile", "roomy"],
+        vec!["thumb", missing_str, "--allow-writes", "--profile", "roomy"],
+    ] {
+        let out = Command::new(bin)
+            .args(&args)
+            .env_remove("PEEKABOO_PROFILE")
+            .output()
+            .unwrap();
+        let err = assert_error_json(&out, "io_error");
+        assert!(
+            err["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("(profile 'roomy')"),
+            "{args:?}: {err}"
+        );
+    }
+
+    // Batch convert failure names the profile in item details and stderr summary.
+    let plan_path = dir.join("plan.json");
+    std::fs::write(
+        &plan_path,
+        serde_json::to_string(&json!({
+            "operations": [
+                {"op": "convert", "path": missing_str, "out": dir.join("out.png").to_str().unwrap()}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let out = Command::new(bin)
+        .args(["batch", plan_path.to_str().unwrap(), "--allow-writes"])
+        .env("PEEKABOO_PROFILE", "lean")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "stdout: {:?}", out.stdout);
+    let stderr_json: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert!(
+        stderr_json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("(profile 'lean')"),
+        "{stderr_json}"
+    );
+    let stdout_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(stdout_json["results"][0]["status"], "error");
+    assert!(
+        stdout_json["results"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("(profile 'lean')"),
+        "{stdout_json}"
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

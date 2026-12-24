@@ -56,6 +56,7 @@ pub struct ThumbnailCache {
     next_key: u64,
     evictions: usize,
     stores: u64,
+    reservation: Option<crate::quota::Reservation>,
 }
 
 impl ThumbnailCache {
@@ -68,7 +69,25 @@ impl ThumbnailCache {
             next_key: 0,
             evictions: 0,
             stores: 0,
+            reservation: None,
         }
+    }
+
+    /// Builds a thumbnail cache whose byte quota is also held as a `Category::ThumbnailCache`
+    /// reservation in `qm` until the cache is dropped. Local LRU eviction keeps resident
+    /// thumbnails within `min(quota_bytes, qm thumbnail-cache cap)`.
+    ///
+    /// # Errors
+    /// [`crate::quota::QuotaError`] when the reservation exceeds a cap or the profile total.
+    pub fn new_with_quota(
+        quota_bytes: usize,
+        qm: &crate::quota::QuotaManager,
+    ) -> Result<Self, crate::quota::QuotaError> {
+        let effective = quota_bytes.min(qm.cap_bytes(crate::quota::Category::ThumbnailCache));
+        let reservation = qm.reserve(crate::quota::Category::ThumbnailCache, effective)?;
+        let mut cache = Self::new(effective);
+        cache.reservation = Some(reservation);
+        Ok(cache)
     }
 
     pub fn quota_bytes(&self) -> usize {

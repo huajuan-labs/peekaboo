@@ -18,7 +18,7 @@ Meanwhile multimodal models can look at an image and describe it. That is a diff
 | **Clear** | true 1:1, magnifier with pixel grid, correct HiDPI mapping, ICC / HDR | ROI handed over at native resolution, no silent downscaling | no: PNG/JPEG only, no colour management | M3-04 (ICC/HDR), M3-05 (HEIC/AVIF/JXL/RAW), `VIEW-02` |
 | **Exact** | colour picker, ruler, channel view, histogram, A/B and slider comparison | the same numbers as assertable JSON with `schema_version` | partly: `pick-color`, `histogram`, `compare`, `exif` exist on the CLI; GUI has histogram and EXIF rows only | `VIEW-02`, `VIEW-03`, `VIEW-06` |
 | **Complete** | every common format, huge / panoramic / tall images, folder-level browsing | directory listing, region reads, batch operations | partly: folder strip exists; the GUI cannot open an arbitrary file yet | **M1-18 (P0)**, M3-05 |
-| **Frugal** | hard memory quota, small binary, low CPU, no background process | fewer tokens (ROI / stride / size budgets), nothing leaves the machine | partly: quota profiles exist; agent pixel commands are not yet streaming | M1-19 (P0), M1-21, M1-22, M1-33 |
+| **Frugal** | hard memory quota, small binary, low CPU, no background process | fewer tokens (ROI / stride / size budgets), nothing leaves the machine | partly: quota profiles and streaming band decode for `pick-color`/`histogram`/`compare`/`convert` exist (M1-19); ROI parameters and lazy histogram still pending | M1-21, VIEW-04, M1-22, M1-33 |
 
 Two rules cut across all five:
 

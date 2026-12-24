@@ -72,6 +72,14 @@ impl Error for CliError {}
 
 /// Classify a runtime error into a stable code, message and optional format name.
 fn classify(err: &(dyn Error + 'static)) -> (&'static str, String, Option<&'static str>) {
+    if let Some(pe) = err.downcast_ref::<peekaboo_core::ProfileError>() {
+        let (code, message, format) = classify(pe.inner.as_ref());
+        return (
+            code,
+            format!("{message} (profile '{}')", pe.profile.name()),
+            format,
+        );
+    }
     if let Some(cli) = err.downcast_ref::<CliError>() {
         return (cli.code, cli.message.clone(), None);
     }
@@ -79,17 +87,44 @@ fn classify(err: &(dyn Error + 'static)) -> (&'static str, String, Option<&'stat
     let code = match err.downcast_ref::<peekaboo_core::DecodeError>() {
         Some(peekaboo_core::DecodeError::Io(_)) => "io_error",
         Some(peekaboo_core::DecodeError::DimensionsExceeded { .. })
-        | Some(peekaboo_core::DecodeError::AllocationExceeded { .. }) => "limit_error",
+        | Some(peekaboo_core::DecodeError::AllocationExceeded { .. })
+        | Some(peekaboo_core::DecodeError::Quota { .. }) => "limit_error",
         Some(peekaboo_core::DecodeError::UnsupportedFormat { format: name, .. }) => {
             format = Some(*name);
             "unsupported_format"
         }
-        Some(peekaboo_core::DecodeError::Image(_)) => "decode_error",
+        Some(peekaboo_core::DecodeError::Image(_))
+        | Some(peekaboo_core::DecodeError::Jpeg(_))
+        | Some(peekaboo_core::DecodeError::Stream(_)) => "decode_error",
         None if err.downcast_ref::<std::io::Error>().is_some() => "io_error",
         None if err.downcast_ref::<image::ImageError>().is_some() => "decode_error",
+        None if err.downcast_ref::<peekaboo_core::QuotaError>().is_some() => "limit_error",
         _ => "error",
     };
     (code, err.to_string(), format)
+}
+
+fn parse_profile_choice(
+    flag: Option<String>,
+    env_value: Option<String>,
+) -> Result<peekaboo_core::Profile, Box<dyn Error>> {
+    let (name, source) = match flag.filter(|s| !s.trim().is_empty()) {
+        Some(name) => (name, "--profile"),
+        None => match env_value.filter(|s| !s.trim().is_empty()) {
+            Some(name) => (name, "PEEKABOO_PROFILE"),
+            None => return Ok(peekaboo_core::Profile::Default),
+        },
+    };
+    peekaboo_core::Profile::parse(name.trim()).ok_or_else(|| {
+        CliError::boxed(
+            "invalid_argument",
+            format!("unknown profile '{name}' from {source} (expected lean, default or roomy)"),
+        )
+    })
+}
+
+fn resolve_profile(flag: Option<String>) -> Result<peekaboo_core::Profile, Box<dyn Error>> {
+    parse_profile_choice(flag, std::env::var("PEEKABOO_PROFILE").ok())
 }
 
 pub(crate) fn emit<T: Serialize>(value: &T, pretty: bool) {
@@ -140,13 +175,22 @@ enum Command {
     /// Enumerate a directory and emit header-only image metadata.
     List { dir: PathBuf },
     /// Compare two images: metadata differences and structural pixel diff.
-    Compare { a: PathBuf, b: PathBuf },
+    Compare {
+        a: PathBuf,
+        b: PathBuf,
+        /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Sample one pixel as RGBA plus a #rrggbb hex string.
     PickColor {
         path: PathBuf,
         /// Pixel coordinates in image space, X,Y (0-based)
         #[arg(long)]
         at: String,
+        /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Watch a directory and emit a JSON event per new image (read-only, foreground).
     Watch {
@@ -171,6 +215,9 @@ enum Command {
         /// Explicit opt-in: execute the plan instead of reporting planned changes
         #[arg(long)]
         allow_writes: bool,
+        /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Write a downscaled PNG thumbnail (JPEG uses reduced-scale decoding).
     /// Requires --allow-writes; never overwrites the input file.
@@ -185,6 +232,9 @@ enum Command {
         /// Explicit opt-in: permit writing a thumbnail file
         #[arg(long)]
         allow_writes: bool,
+        /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Read EXIF metadata from a JPEG header (no pixel decoding) as JSON.
     Exif { path: PathBuf },
@@ -194,9 +244,12 @@ enum Command {
         /// Aggregate the 256 bins into N equal-width buckets (1..=256)
         #[arg(long)]
         buckets: Option<usize>,
-        /// Subsample every N-th pixel per axis inside each tile (default 1)
+        /// Subsample every N-th pixel per axis (default 1)
         #[arg(long, default_value_t = 1)]
         stride: usize,
+        /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Print the memory budget policy as JSON.
     Budget {
@@ -252,18 +305,31 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             let images = collect_images(&dir)?;
             emit(&json!({ "images": images }), !compact);
         }
-        Command::Compare { a, b } => {
-            let result =
-                peekaboo_core::compare_images(&a, &b, peekaboo_core::DecodeLimits::default())?;
+        Command::Compare { a, b, profile } => {
+            let profile = resolve_profile(profile)?;
+            let result = peekaboo_core::compare_images_with_profile(&a, &b, profile)?;
             emit(&result, !compact);
         }
-        Command::PickColor { path, at } => {
+        Command::PickColor { path, at, profile } => {
             let (x, y) = parse_at(&at).map_err(|e| CliError::boxed("invalid_argument", e))?;
-            let sample = peekaboo_core::pick_color(&path, x, y)?;
+            let profile = resolve_profile(profile)?;
+            let sample = peekaboo_core::pick_color_with_profile(&path, x, y, profile)?;
             emit(&sample, !compact);
         }
-        Command::Batch { plan, allow_writes } => {
-            if batch::run_batch(&plan, allow_writes)? {
+        Command::Batch {
+            plan,
+            allow_writes,
+            profile,
+        } => {
+            let profile = resolve_profile(profile)?;
+            if batch::run_batch(&plan, allow_writes, profile)? {
+                if allow_writes {
+                    return Err(format!(
+                        "batch completed with errors (profile '{}')",
+                        profile.name()
+                    )
+                    .into());
+                }
                 return Err("batch completed with errors".into());
             }
         }
@@ -281,6 +347,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             size,
             out,
             allow_writes,
+            profile,
         } => {
             if !allow_writes {
                 return Err(CliError::boxed(
@@ -288,7 +355,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     "write operations require --allow-writes",
                 ));
             }
-            let out = peekaboo_core::write_thumbnail(&path, size, out.as_deref())?;
+            let profile = resolve_profile(profile)?;
+            let out =
+                peekaboo_core::write_thumbnail_with_profile(&path, size, out.as_deref(), profile)?;
             emit(
                 &ThumbOutput {
                     path: out.display().to_string(),
@@ -304,6 +373,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             path,
             buckets,
             stride,
+            profile,
         } => {
             if stride == 0 {
                 return Err(CliError::boxed(
@@ -319,7 +389,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     "--buckets must be between 1 and 256",
                 ));
             }
-            let mut hist = peekaboo_core::histogram_file_with_stride(&path, stride)?;
+            let profile = resolve_profile(profile)?;
+            let mut hist = peekaboo_core::histogram_file_with_profile(&path, stride, profile)?;
             if let Some(b) = buckets {
                 let (red, green, blue, luma) = hist.buckets(b);
                 hist = peekaboo_core::Histogram {
@@ -378,5 +449,54 @@ fn main() {
             .expect("serialize error json")
         );
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_choice_flag_beats_env_and_default_is_default() {
+        assert_eq!(
+            parse_profile_choice(None, None).unwrap(),
+            peekaboo_core::Profile::Default
+        );
+        assert_eq!(
+            parse_profile_choice(None, Some("lean".into())).unwrap(),
+            peekaboo_core::Profile::Lean
+        );
+        assert_eq!(
+            parse_profile_choice(Some("roomy".into()), Some("lean".into())).unwrap(),
+            peekaboo_core::Profile::Roomy
+        );
+        let err = parse_profile_choice(Some("huge".into()), None).unwrap_err();
+        assert!(err.to_string().contains("huge"), "{err}");
+        let env_err = parse_profile_choice(None, Some("bogus".into())).unwrap_err();
+        assert!(
+            env_err.to_string().contains("PEEKABOO_PROFILE"),
+            "{env_err}"
+        );
+    }
+
+    #[test]
+    fn profile_errors_keep_machine_codes_and_name_profile() {
+        let inner: Box<dyn Error> = Box::new(peekaboo_core::DecodeError::AllocationExceeded {
+            bytes: 10,
+            max_bytes: 5,
+        });
+        let wrapped = peekaboo_core::ProfileError::wrap(peekaboo_core::Profile::Lean, inner);
+        let (code, msg, _) = classify(&*wrapped);
+        assert_eq!(code, "limit_error");
+        assert!(msg.contains("(profile 'lean')"), "{msg}");
+
+        let quota_err: Box<dyn Error> = Box::new(peekaboo_core::QuotaError::ProfileTotal {
+            requested: 10,
+            used: 5,
+            cap: 6,
+        });
+        let (code, msg, _) = classify(&*quota_err);
+        assert_eq!(code, "limit_error");
+        assert!(msg.contains("profile total"), "{msg}");
     }
 }

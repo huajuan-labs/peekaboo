@@ -11,12 +11,27 @@ use crate::viewport::{ImageRect, PixelRect, Viewport};
 pub const BACKGROUND_RGB: [u8; 3] = [5, 5, 6];
 
 /// RGBA8 framebuffer sized to the physical canvas.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Framebuffer {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
     dirty: Option<PixelRect>,
+    reservation: Option<crate::quota::Reservation>,
+}
+
+impl Clone for Framebuffer {
+    fn clone(&self) -> Self {
+        // A pixel-wise copy is untracked like `Framebuffer::new`; the caller's tracked
+        // allocation stays bound to the original framebuffer's reservation.
+        Self {
+            width: self.width,
+            height: self.height,
+            rgba: self.rgba.clone(),
+            dirty: self.dirty,
+            reservation: None,
+        }
+    }
 }
 
 impl PartialEq for Framebuffer {
@@ -34,7 +49,29 @@ impl Framebuffer {
             height,
             rgba: vec![0; width as usize * height as usize * 4],
             dirty: PixelRect::full(width, height),
+            reservation: None,
         }
+    }
+
+    /// Builds a framebuffer whose RGBA buffer is reserved in `Category::Framebuffer` of `qm`.
+    ///
+    /// # Errors
+    /// [`crate::quota::QuotaError`] when the reservation exceeds the framebuffer category cap
+    /// or the profile total.
+    pub fn new_with_quota(
+        width: u32,
+        height: u32,
+        qm: &crate::quota::QuotaManager,
+    ) -> Result<Self, crate::quota::QuotaError> {
+        let bytes = width as usize * height as usize * 4;
+        let reservation = qm.reserve(crate::quota::Category::Framebuffer, bytes)?;
+        Ok(Self {
+            width,
+            height,
+            rgba: vec![0; bytes],
+            dirty: PixelRect::full(width, height),
+            reservation: Some(reservation),
+        })
     }
 
     /// Rectangle changed since the caller last took it, if any.
@@ -87,14 +124,33 @@ impl Framebuffer {
     }
 
     /// Resizes the framebuffer; the contents become undefined (zeroed) when the size changes.
+    /// On a quota-tracked framebuffer a resize that would exceed quota is refused (no-op);
+    /// use [`Framebuffer::resize_checked`] to observe the error explicitly.
     pub fn resize(&mut self, width: u32, height: u32) {
+        let _ = self.resize_checked(width, height);
+    }
+
+    /// Resizes the framebuffer and, when quota-tracked, resizes its `Category::Framebuffer`
+    /// reservation atomically before allocating.
+    ///
+    /// # Errors
+    /// [`crate::quota::QuotaError`] when the new size exceeds the framebuffer cap or profile total.
+    pub fn resize_checked(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<(), crate::quota::QuotaError> {
         if self.width != width || self.height != height {
+            if let Some(guard) = self.reservation.as_mut() {
+                guard.resize(width as usize * height as usize * 4)?;
+            }
             self.width = width;
             self.height = height;
             self.rgba.resize(width as usize * height as usize * 4, 0);
             self.dirty = None;
             self.mark_all_dirty();
         }
+        Ok(())
     }
 
     /// Fills the framebuffer with an opaque colour.
@@ -143,6 +199,89 @@ impl Framebuffer {
     fn put(&mut self, x: u32, y: u32, px: [u8; 4]) {
         let i = ((y * self.width + x) * 4) as usize;
         self.rgba[i..i + 4].copy_from_slice(&px);
+    }
+}
+
+/// Persistent BGRA upload staging frame paired with a [`Framebuffer`].
+///
+/// Mirrors the shell's dirty-row RGBA → BGRA staging buffer and reserves its bytes against
+/// `Category::UiShell` (window/surface upload buffers) for the lifetime of the staging frame.
+pub struct StagingFrame {
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+    reservation: crate::quota::Reservation,
+}
+
+impl StagingFrame {
+    /// Allocates a quota-accounted staging frame of `width x height` RGBA-sized pixels.
+    ///
+    /// # Errors
+    /// [`crate::quota::QuotaError`] when the reservation exceeds `ui_shell` or profile total.
+    pub fn new(
+        width: u32,
+        height: u32,
+        qm: &crate::quota::QuotaManager,
+    ) -> Result<Self, crate::quota::QuotaError> {
+        let bytes = width as usize * height as usize * 4;
+        let reservation = qm.reserve(crate::quota::Category::UiShell, bytes)?;
+        Ok(Self {
+            width,
+            height,
+            bgra: vec![0; bytes],
+            reservation,
+        })
+    }
+
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bgra.len()
+    }
+
+    pub fn bgra(&self) -> &[u8] {
+        &self.bgra
+    }
+
+    /// Resizes staging storage and its reservation atomically before allocating.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), crate::quota::QuotaError> {
+        if self.width != width || self.height != height {
+            self.reservation
+                .resize(width as usize * height as usize * 4)?;
+            self.width = width;
+            self.height = height;
+            self.bgra.resize(width as usize * height as usize * 4, 0);
+        }
+        Ok(())
+    }
+
+    /// Copies only `fb`'s dirty rows into the BGRA staging frame and clears `fb`'s dirty mark.
+    pub fn upload_from(
+        &mut self,
+        fb: &mut Framebuffer,
+    ) -> Result<Option<PixelRect>, crate::quota::QuotaError> {
+        self.resize(fb.width(), fb.height())?;
+        let dirty = fb.take_dirty_rect();
+        if let Some(rect) = dirty {
+            let stride = self.width as usize * 4;
+            let src = fb.rgba();
+            for y in rect.y0..rect.y1 {
+                let start = y as usize * stride + rect.x0 as usize * 4;
+                let end = y as usize * stride + rect.x1 as usize * 4;
+                let dst = &mut self.bgra[start..end];
+                dst.copy_from_slice(&src[start..end]);
+                for px in dst.as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
+            }
+        }
+        Ok(dirty)
     }
 }
 

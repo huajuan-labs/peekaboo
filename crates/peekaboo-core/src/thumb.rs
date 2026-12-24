@@ -1,15 +1,19 @@
 //! Thumbnail generation.
 //!
 //! JPEG thumbnails are decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) chosen so
-//! the scaled frame still covers the requested size, then downscaled. A 50 MP JPEG is
-//! therefore never decoded at full resolution. Other formats decode normally and downscale
-//! until their codecs expose scaled decoding.
+//! the scaled frame still covers the requested size, then downscaled. Non-interlaced PNGs
+//! are streamed in bands through a box-filter downscaler that only keeps target-sized
+//! accumulators in memory (`QuotaManager` `DecodeBuffers` reserved). Other formats and
+//! interlaced/progressive inputs fall back to `decode_limited` under `DecodeLimits`.
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-use crate::decode::{DecodeLimits, StreamReader, decode_limited};
-use image::{DynamicImage, ImageFormat, RgbImage};
+use crate::Profile;
+use crate::decode::{DecodeError, DecodeLimits, ProfileError, StreamReader, decode_limited};
+use crate::quota::{Category, QuotaManager};
+use crate::streaming::RowStream;
+use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
 use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::{JpegDecoder, JpegScale};
 
@@ -59,7 +63,40 @@ pub fn write_thumbnail_with_limits(
     out: Option<&Path>,
     limits: DecodeLimits,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    let thumb = scaled_thumbnail(input, size, limits)?;
+    write_thumbnail_with_quota(
+        input,
+        size,
+        out,
+        limits,
+        &QuotaManager::new(Profile::for_decode_limits(limits)),
+    )
+}
+
+/// [`write_thumbnail_with_limits`] under an explicit memory profile; errors name `profile`.
+pub fn write_thumbnail_with_profile(
+    input: &Path,
+    size: u32,
+    out: Option<&Path>,
+    profile: Profile,
+) -> Result<PathBuf, Box<dyn Error>> {
+    write_thumbnail_with_quota(
+        input,
+        size,
+        out,
+        DecodeLimits::for_profile(profile),
+        &QuotaManager::new(profile),
+    )
+    .map_err(|e| ProfileError::wrap(profile, e))
+}
+
+fn write_thumbnail_with_quota(
+    input: &Path,
+    size: u32,
+    out: Option<&Path>,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let thumb = scaled_thumbnail(input, size, limits, quota)?;
     let out = out.map_or_else(|| default_thumb_path(input), Path::to_path_buf);
     // Never overwrite the source image, even if --out points at it (directly or via a symlink).
     if same_file(input, &out)? {
@@ -79,7 +116,13 @@ pub fn thumbnail_rgba(
     size: u32,
     limits: DecodeLimits,
 ) -> Result<ThumbnailImage, Box<dyn Error>> {
-    let image = scaled_thumbnail(input, size, limits)?.to_rgba8();
+    let image = scaled_thumbnail(
+        input,
+        size,
+        limits,
+        &QuotaManager::new(Profile::for_decode_limits(limits)),
+    )?
+    .to_rgba8();
     let (width, height) = image.dimensions();
     Ok(ThumbnailImage {
         width,
@@ -88,12 +131,13 @@ pub fn thumbnail_rgba(
     })
 }
 
-/// Shared decode path: scaled JPEG decode when a reduced scale covers `size`, otherwise a
-/// full decode under `limits` followed by downscaling.
+/// Shared decode path: scaled JPEG decode when a reduced scale covers `size`, streaming
+/// box-filter downscale for non-interlaced PNG, and `decode_limited` for the rest.
 fn scaled_thumbnail(
     input: &Path,
     size: u32,
     limits: DecodeLimits,
+    quota: &QuotaManager,
 ) -> Result<DynamicImage, Box<dyn Error>> {
     let format = image::ImageReader::open(input)?
         .with_guessed_format()?
@@ -103,8 +147,122 @@ fn scaled_thumbnail(
             Some(thumb) => Ok(thumb),
             None => Ok(decode_limited(input, limits)?.thumbnail(size, size)),
         },
+        Some(ImageFormat::Png) => {
+            if let Some(thumb) = streaming_png_thumbnail(input, size, limits, quota)? {
+                Ok(thumb)
+            } else {
+                Ok(decode_limited(input, limits)?.thumbnail(size, size))
+            }
+        }
         _ => Ok(decode_limited(input, limits)?.thumbnail(size, size)),
     }
+}
+
+fn thumbnail_target_dims(width: u32, height: u32, size: u32) -> (u32, u32) {
+    let ratio =
+        (f64::from(size) / f64::from(width.max(1))).min(f64::from(size) / f64::from(height.max(1)));
+    let tw = ((f64::from(width) * ratio).round() as u64).max(1) as u32;
+    let th = ((f64::from(height) * ratio).round() as u64).max(1) as u32;
+    (tw, th)
+}
+
+/// Box-filter downscale of a non-interlaced PNG streamed in bands, holding only target-sized
+/// accumulators in memory. Returns `None` for interlaced PNG (caller falls back to `decode_limited`).
+fn streaming_png_thumbnail(
+    input: &Path,
+    size: u32,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+) -> Result<Option<DynamicImage>, Box<dyn Error>> {
+    let Some(mut stream) = RowStream::open(input, limits, quota)? else {
+        return Ok(None);
+    };
+    let (width, height) = (stream.width(), stream.height());
+    let (tw, th) = thumbnail_target_dims(width, height, size);
+    limits.check_alloc(u64::from(tw) * u64::from(th) * 4)?;
+
+    // Accumulators: th rows x tw columns x RGBA f32 sums. Plus one horizontally reduced row.
+    let acc_elems = th as usize * tw as usize * 4;
+    let acc_bytes = acc_elems * size_of::<f32>() + tw as usize * 4 * size_of::<f32>();
+    let _acc_res = quota
+        .reserve(Category::DecodeBuffers, acc_bytes)
+        .map_err(|e| DecodeError::from_quota(quota, e))?;
+    let mut acc = vec![0_f32; acc_elems];
+    let mut row_horiz = vec![0_f32; tw as usize * 4];
+
+    let wf = width as f32;
+    let hf = height as f32;
+    let twf = tw as f32;
+    let thf = th as f32;
+
+    // Precompute horizontal overlap ranges per target column once (small: 2 indices per col).
+    let mut x_spans: Vec<(usize, usize)> = Vec::with_capacity(tw as usize);
+    for tx in 0..tw as usize {
+        let x0 = tx as f32 * wf / twf;
+        let x1 = (tx + 1) as f32 * wf / twf;
+        let s_start = x0.floor() as usize;
+        let s_end = (x1.ceil() as usize).min(width as usize);
+        x_spans.push((s_start, s_end));
+    }
+
+    let mut row_index = 0_usize;
+    while let Some(band) = stream.next_band()? {
+        let band_rows = band.len() / (width as usize * 4);
+        for r in 0..band_rows {
+            let sy = row_index + r;
+            let sy0 = sy as f32;
+            let sy1 = sy0 + 1.0;
+            // Accumulate horizontally averaged source row into overlapping target rows.
+            let ty_start = ((sy0 * thf / hf).floor() as usize).min(th as usize - 1);
+            let ty_end = (((sy1 * thf / hf).ceil() as usize).min(th as usize)).max(ty_start + 1);
+            let row_slice = &band[r * width as usize * 4..(r + 1) * width as usize * 4];
+
+            for (tx, &(s_start, s_end)) in x_spans.iter().enumerate() {
+                let x0 = tx as f32 * wf / twf;
+                let x1 = (tx + 1) as f32 * wf / twf;
+                let mut c = [0_f32; 4];
+                for sx in s_start..s_end {
+                    let wx = (sx as f32 + 1.0).min(x1) - (sx as f32).max(x0);
+                    if wx <= 0.0 {
+                        continue;
+                    }
+                    let px = &row_slice[sx * 4..sx * 4 + 4];
+                    c[0] += wx * f32::from(px[0]);
+                    c[1] += wx * f32::from(px[1]);
+                    c[2] += wx * f32::from(px[2]);
+                    c[3] += wx * f32::from(px[3]);
+                }
+                let inv_span = twf / wf; // 1 / (x1 - x0)
+                row_horiz[tx * 4] = c[0] * inv_span;
+                row_horiz[tx * 4 + 1] = c[1] * inv_span;
+                row_horiz[tx * 4 + 2] = c[2] * inv_span;
+                row_horiz[tx * 4 + 3] = c[3] * inv_span;
+            }
+
+            for ty in ty_start..ty_end {
+                let y0 = ty as f32 * hf / thf;
+                let y1 = (ty + 1) as f32 * hf / thf;
+                let wy = sy1.min(y1) - sy0.max(y0);
+                if wy <= 0.0 {
+                    continue;
+                }
+                let dst = &mut acc[ty * tw as usize * 4..(ty + 1) * tw as usize * 4];
+                for (d, &h) in dst.iter_mut().zip(row_horiz.iter()) {
+                    *d += wy * h;
+                }
+            }
+        }
+        row_index += band_rows;
+    }
+
+    let inv_y_span = thf / hf; // 1 / (H / th)
+    let mut out = RgbaImage::new(tw, th);
+    for (px, c) in out.as_mut().chunks_exact_mut(4).zip(acc.chunks_exact(4)) {
+        for ch in 0..4 {
+            px[ch] = (c[ch] * inv_y_span).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Ok(Some(DynamicImage::ImageRgba8(out)))
 }
 
 /// True when `out` resolves to the same existing file as `input`.

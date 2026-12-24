@@ -18,6 +18,7 @@ use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::formats::sniff_path;
+use crate::quota::QuotaError;
 use crate::{Budget, ImageInfo, Profile, color_name};
 
 /// Hard ceiling on either image dimension, independent of the byte budget.
@@ -122,6 +123,22 @@ pub enum DecodeError {
     Io(std::io::Error),
     /// Direct `zune-jpeg` decode failed (malformed stream, truncated data, ...).
     Jpeg(String),
+    /// A `QuotaManager` reservation was refused for the active profile.
+    Quota {
+        profile: &'static str,
+        message: String,
+    },
+    /// Streaming row/band decode failed (malformed or truncated image data).
+    Stream(String),
+}
+
+impl DecodeError {
+    pub(crate) fn from_quota(quota: &crate::QuotaManager, err: QuotaError) -> Self {
+        DecodeError::Quota {
+            profile: quota.profile().name(),
+            message: err.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for DecodeError {
@@ -146,6 +163,11 @@ impl fmt::Display for DecodeError {
             DecodeError::Image(err) => write!(f, "image decode failed: {err}"),
             DecodeError::Io(err) => write!(f, "image read failed: {err}"),
             DecodeError::Jpeg(msg) => write!(f, "JPEG decode failed: {msg}"),
+            DecodeError::Quota { profile, message } => write!(
+                f,
+                "memory budget exceeded for profile '{profile}': {message}"
+            ),
+            DecodeError::Stream(msg) => write!(f, "streaming decode failed: {msg}"),
         }
     }
 }
@@ -155,7 +177,7 @@ impl Error for DecodeError {
         match self {
             DecodeError::Image(err) => Some(err),
             DecodeError::Io(err) => Some(err),
-            DecodeError::Jpeg(_) => None,
+            DecodeError::Jpeg(_) | DecodeError::Stream(_) | DecodeError::Quota { .. } => None,
             _ => None,
         }
     }
@@ -164,6 +186,40 @@ impl Error for DecodeError {
 impl From<image::ImageError> for DecodeError {
     fn from(err: image::ImageError) -> Self {
         DecodeError::Image(err)
+    }
+}
+
+/// Error wrapper that names the active memory profile in `Display` while keeping the inner
+/// error downcastable (via `Error::source` and `ProfileError::inner`) for stable error codes.
+#[derive(Debug)]
+pub struct ProfileError {
+    pub profile: Profile,
+    pub inner: Box<dyn Error>,
+}
+
+impl ProfileError {
+    /// Wraps `err` with `profile` unless it is already a [`ProfileError`].
+    pub fn wrap(profile: Profile, err: Box<dyn Error>) -> Box<dyn Error> {
+        if err.downcast_ref::<Self>().is_some() {
+            err
+        } else {
+            Box::new(Self {
+                profile,
+                inner: err,
+            })
+        }
+    }
+}
+
+impl fmt::Display for ProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} (profile '{}')", self.inner, self.profile.name())
+    }
+}
+
+impl Error for ProfileError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.inner.as_ref())
     }
 }
 

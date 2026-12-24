@@ -6,9 +6,8 @@
 //! caller can evict (LRU) or refuse — the manager never lets usage exceed a cap and never
 //! swaps.
 
-use std::cell::RefCell;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
 
@@ -162,15 +161,21 @@ impl Ledger {
 }
 
 /// Memory quota manager for one profile. Cheap to clone; clones share the same ledger.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct QuotaManager {
-    inner: Rc<RefCell<Ledger>>,
+    inner: Arc<Mutex<Ledger>>,
+}
+
+fn lock_ledger(inner: &Arc<Mutex<Ledger>>) -> MutexGuard<'_, Ledger> {
+    inner
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl QuotaManager {
     pub fn new(profile: Profile) -> Self {
         Self {
-            inner: Rc::new(RefCell::new(Ledger {
+            inner: Arc::new(Mutex::new(Ledger {
                 profile,
                 budget: Budget::for_profile(profile),
                 used: [0; 6],
@@ -179,29 +184,29 @@ impl QuotaManager {
     }
 
     pub fn profile(&self) -> Profile {
-        self.inner.borrow().profile
+        lock_ledger(&self.inner).profile
     }
 
     pub fn budget(&self) -> Budget {
-        self.inner.borrow().budget.clone()
+        lock_ledger(&self.inner).budget.clone()
     }
 
     /// Category cap in bytes.
     pub fn cap_bytes(&self, category: Category) -> usize {
-        self.inner.borrow().cap_bytes(category)
+        lock_ledger(&self.inner).cap_bytes(category)
     }
 
     /// Profile total cap in bytes.
     pub fn total_cap_bytes(&self) -> usize {
-        self.inner.borrow().total_cap_bytes()
+        lock_ledger(&self.inner).total_cap_bytes()
     }
 
     pub fn used_bytes(&self, category: Category) -> usize {
-        self.inner.borrow().used[category.index()]
+        lock_ledger(&self.inner).used[category.index()]
     }
 
     pub fn used_total_bytes(&self) -> usize {
-        self.inner.borrow().used_total()
+        lock_ledger(&self.inner).used_total()
     }
 
     pub fn remaining_bytes(&self, category: Category) -> usize {
@@ -211,7 +216,7 @@ impl QuotaManager {
 
     /// Checks whether `bytes` could be reserved in `category` right now, without reserving.
     pub fn check(&self, category: Category, bytes: usize) -> Result<(), QuotaError> {
-        self.inner.borrow().check(category, bytes)
+        lock_ledger(&self.inner).check(category, bytes)
     }
 
     /// Quota to hand to a tile cache: the profile's `tile_cache` cap in bytes.
@@ -225,21 +230,30 @@ impl QuotaManager {
     /// # Errors
     /// [`QuotaError`] when the category cap or the profile total would be exceeded.
     pub fn reserve(&self, category: Category, bytes: usize) -> Result<Reservation, QuotaError> {
-        let mut ledger = self.inner.borrow_mut();
+        let mut ledger = lock_ledger(&self.inner);
         ledger.check(category, bytes)?;
         ledger.used[category.index()] += bytes;
+        drop(ledger);
         Ok(Reservation {
-            inner: Rc::clone(&self.inner),
+            inner: Arc::clone(&self.inner),
             category,
             bytes,
         })
     }
 }
 
+impl Clone for QuotaManager {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
 /// RAII accounting guard returned by [`QuotaManager::reserve`].
 #[derive(Debug)]
 pub struct Reservation {
-    inner: Rc<RefCell<Ledger>>,
+    inner: Arc<Mutex<Ledger>>,
     category: Category,
     bytes: usize,
 }
@@ -259,7 +273,7 @@ impl Reservation {
     /// # Errors
     /// [`QuotaError`] when the new size would exceed a cap.
     pub fn resize(&mut self, new_bytes: usize) -> Result<(), QuotaError> {
-        let mut ledger = self.inner.borrow_mut();
+        let mut ledger = lock_ledger(&self.inner);
         let idx = self.category.index();
         let previous_used = ledger.used[idx];
         ledger.used[idx] = previous_used - self.bytes;
@@ -279,7 +293,7 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        let mut ledger = self.inner.borrow_mut();
+        let mut ledger = lock_ledger(&self.inner);
         let idx = self.category.index();
         ledger.used[idx] = ledger.used[idx].saturating_sub(self.bytes);
     }

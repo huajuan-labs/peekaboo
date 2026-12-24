@@ -334,6 +334,7 @@ pub struct TileCache<D: TileDecoder> {
     pub hits: u64,
     pub misses: u64,
     map: HashMap<(u32, u32), CachedTile>,
+    reservation: Option<crate::quota::Reservation>,
 }
 
 impl<D: TileDecoder> TileCache<D> {
@@ -349,7 +350,28 @@ impl<D: TileDecoder> TileCache<D> {
             hits: 0,
             misses: 0,
             map: HashMap::new(),
+            reservation: None,
         }
+    }
+
+    /// Builds a tile cache whose byte quota is also held as a `Category::TileCache` reservation
+    /// in `qm` for the lifetime of the cache. The cache's own LRU eviction keeps resident tiles
+    /// within `min(quota_bytes, qm tile-cache cap)`; dropping the cache releases the reservation.
+    ///
+    /// # Errors
+    /// [`crate::quota::QuotaError`] when the reservation would exceed the category cap or
+    /// the profile total.
+    pub fn new_with_quota(
+        grid: TileGrid,
+        decoder: D,
+        quota_bytes: usize,
+        qm: &crate::quota::QuotaManager,
+    ) -> Result<Self, crate::quota::QuotaError> {
+        let effective = quota_bytes.min(qm.cap_bytes(crate::quota::Category::TileCache));
+        let reservation = qm.reserve(crate::quota::Category::TileCache, effective)?;
+        let mut cache = Self::new(grid, decoder, effective);
+        cache.reservation = Some(reservation);
+        Ok(cache)
     }
 
     pub fn grid(&self) -> TileGrid {

@@ -56,13 +56,21 @@ Because of this split, swapping the shell touches window setup, widgets and even
 | Misc (config, stacks, allocator slack) | 8 MB | 12 MB | 16 MB |
 | **Total** | **96 MB** | **140 MB** | **256 MB** |
 
-Decode inputs go through `peekaboo_core::DecodeLimits` (max dimension 32,768 px, buffer cap from `decode_buffers_mb`), which checks declared dimensions and decode buffer sizes before any pixel allocation; crafted headers and decompression bombs fail with a clear `DecodeError`. Every large allocation is reserved through `peekaboo_core::QuotaManager` (`reserve(category, bytes)` returns an RAII guard; dropping it releases the bytes); exceeding a category cap or the profile total is refused with a `QuotaError`, so callers evict (LRU) or refuse — never swap. `peekaboo budget [--profile lean|default|roomy]` prints these enforced caps. The caps are policy; measured RSS/footprint is tracked in [BENCHMARKS.md](BENCHMARKS.md).
+Decode inputs go through `peekaboo_core::DecodeLimits` (max dimension 32,768 px, buffer cap from `decode_buffers_mb`), which checks declared dimensions and decode buffer sizes before any pixel allocation; crafted headers and decompression bombs fail with a clear `DecodeError`. `peekaboo_core::QuotaManager` (`Send + Sync`, `Arc<Mutex<...>>` ledger) hands out RAII `Reservation` guards (`reserve(category, bytes)`); dropping a guard releases its bytes, and exceeding a category cap or the profile total is refused with a `QuotaError`, so callers evict (LRU) or refuse — never swap.
+
+Tracked reservations are wired into:
+- `Framebuffer::new_with_quota` and `resize_checked` (`framebuffer` category; plain `resize` refuses over-cap growth as a no-op).
+- `StagingFrame` (`ui_shell` category — the BGRA upload staging buffer, resized guard-first by `StagingFrame::upload_from`).
+- `TileCache::new_with_quota` and `ThumbnailCache::new_with_quota` (`tile_cache` and `thumbnail_cache` categories; the cache holds the effective cap reservation for its lifetime and LRU-evicts resident entries inside it).
+- `RowStream` and the streaming `convert` / `thumb` paths (`decode_buffers` category): `RowStream::open` reserves the exact RGBA band plus codec-native scratch (`stream.scratch_bytes()`), released on drop or early exit (`pick-color` stops reading as soon as the target band is read).
+
+Untracked legacy constructors (`Framebuffer::new`, `TileCache::new`, `ThumbnailCache` via strip helpers) leave `reservation` empty for source compatibility and stay bounded per allocation by `DecodeLimits`. `peekaboo budget [--profile lean|default|roomy]` prints these enforced caps. The caps are policy; measured RSS/footprint is tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
 Idle target with no image loaded: ≤ 40 MB.
 
 ## Hard rules for contributors (including AI agents)
 
-1. **Never decode an entire image into a `Vec<u8>` for display.** Use tiled or streaming decoding. `thumb` decodes JPEG at a native reduced IDCT scale; formats without scaled decoding (PNG) still decode at full size and downscale — the only remaining exception.
+1. **Never decode an entire image into a `Vec<u8>` for display.** Use tiled or streaming decoding. `pick-color`, `histogram`, `compare` and `convert` / `batch` stream non-interlaced PNG row-by-row and baseline/sequential JPEG MCU-stripe-by-stripe through `peekaboo_core::RowStream` in bounded RGBA bands reserved in `decode_buffers` (profile commands `*_with_profile` create their `QuotaManager` from the selected profile). `thumb` decodes JPEG at a native reduced IDCT scale and non-interlaced PNG via a streaming two-pass-over-bands box filter. Adam7 interlaced PNG and progressive/multi-scan JPEG have no forward-only scanline decoder and fall back to `decode_limited` under `DecodeLimits` (which refuses over-budget allocations rather than swapping).
 2. **Never hold a decoded buffer longer than necessary.** Scope it, drop it, let the quota manager account for it.
 3. **No runtime, no GC, no WebView, no JS engine, no bundled model weights in the core binary.**
 4. **`core` must not depend on any UI or windowing crate.**

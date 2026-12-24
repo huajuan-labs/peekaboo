@@ -11,4 +11,5 @@ image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zune-jpeg.workspace = true
+png.workspace = true
 memmap2.workspace = true

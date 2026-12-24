@@ -1,23 +1,67 @@
-//! Explicit opt-in write operations for agent-facing surfaces (MCP).
+//! Explicit opt-in write operations for agent-facing surfaces (MCP, CLI batch).
 //!
 //! These are the only mutating operations in `core`. They are never called automatically; the
 //! host must grant write permission before calling them. All of them refuse to overwrite the
-//! input file and honour [`DecodeLimits`].
+//! input file and honour [`DecodeLimits`] plus [`QuotaManager`] reservations. PNG and baseline
+//! JPEG inputs convert through streaming bands without a full-frame heap allocation.
 
 use std::error::Error;
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use image::ImageFormat;
+use image::{ImageBuffer, ImageFormat};
 
-use crate::decode::{DecodeLimits, decode_limited};
+use crate::Profile;
+use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited};
+use crate::quota::{Category, QuotaManager};
+use crate::streaming::RowStream;
 use crate::thumb::same_file;
 
+/// Temporary raw RGB file removed on drop (used to stream into the block-scanning JPEG encoder).
+struct TempRgbFile {
+    path: PathBuf,
+}
+
+impl Drop for TempRgbFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 /// Convert an image to `format` (inferred from `output`'s extension) and write it to `output`.
-/// Refuses to overwrite the input file and honours the default decode limits.
+/// Streams PNG and baseline JPEG without a full-frame allocation under `limits` and a default quota.
 pub fn convert_image(
     input: &Path,
     output: &Path,
     limits: DecodeLimits,
+) -> Result<ImageFormat, Box<dyn Error>> {
+    let qm = QuotaManager::new(Profile::for_decode_limits(limits));
+    convert_image_with_quota(input, output, limits, &qm)
+}
+
+/// [`convert_image`] under an explicit memory profile; errors name the profile used.
+pub fn convert_image_with_profile(
+    input: &Path,
+    output: &Path,
+    profile: Profile,
+) -> Result<ImageFormat, Box<dyn Error>> {
+    convert_image_with_quota(
+        input,
+        output,
+        DecodeLimits::for_profile(profile),
+        &QuotaManager::new(profile),
+    )
+    .map_err(|e| ProfileError::wrap(profile, e))
+}
+
+/// [`convert_image`] sharing a caller-supplied [`QuotaManager`] for decode scratch reservations.
+pub fn convert_image_with_quota(
+    input: &Path,
+    output: &Path,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
 ) -> Result<ImageFormat, Box<dyn Error>> {
     if same_file(input, output)? {
         return Err(format!("refusing to overwrite the input file '{}'", input.display()).into());
@@ -26,9 +70,143 @@ pub fn convert_image(
     if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
         return Err(format!("unsupported output format {format:?} (expected png or jpeg)").into());
     }
+
+    let stream = RowStream::open(input, limits, quota)?;
+    if let Some(mut stream) = stream {
+        match format {
+            ImageFormat::Png => write_streaming_png(&mut stream, output, quota)?,
+            ImageFormat::Jpeg => write_streaming_jpeg(&mut stream, output, quota)?,
+            _ => unreachable!("checked above"),
+        }
+        return Ok(format);
+    }
+
+    // Interlaced PNG / progressive JPEG fallback: bounded by DecodeLimits.
     let image = decode_limited(input, limits)?;
     image.save_with_format(output, format)?;
     Ok(format)
+}
+
+fn write_streaming_png(
+    stream: &mut RowStream,
+    output: &Path,
+    quota: &QuotaManager,
+) -> Result<(), Box<dyn Error>> {
+    let width = stream.width();
+    let height = stream.height();
+    let out_file = File::create(output)?;
+    let mut encoder = png::Encoder::new(BufWriter::new(out_file), width, height);
+    let has_alpha = stream.has_alpha();
+    if has_alpha {
+        encoder.set_color(png::ColorType::Rgba);
+    } else {
+        encoder.set_color(png::ColorType::Rgb);
+    }
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder
+        .write_header()
+        .map_err(|e| DecodeError::Stream(e.to_string()))?;
+
+    // Account StreamWriter's three row buffers and our RGB row scratch.
+    let extra = width as usize * 4 * 4;
+    let _extra_res = quota
+        .reserve(Category::DecodeBuffers, extra)
+        .map_err(|e| DecodeError::from_quota(quota, e))?;
+    let mut rgb_row = vec![0_u8; width as usize * 3];
+
+    let mut sw = writer
+        .stream_writer()
+        .map_err(|e| DecodeError::Stream(e.to_string()))?;
+    while let Some(band) = stream.next_band()? {
+        if has_alpha {
+            sw.write_all(band)
+                .map_err(|e| DecodeError::Stream(e.to_string()))?;
+        } else {
+            for row in band.chunks_exact(width as usize * 4) {
+                for (dst, px) in rgb_row.chunks_exact_mut(3).zip(row.chunks_exact(4)) {
+                    dst[0] = px[0];
+                    dst[1] = px[1];
+                    dst[2] = px[2];
+                }
+                sw.write_all(&rgb_row)
+                    .map_err(|e| DecodeError::Stream(e.to_string()))?;
+            }
+        }
+    }
+    sw.finish()
+        .map_err(|e| DecodeError::Stream(e.to_string()))?;
+    writer
+        .finish()
+        .map_err(|e| DecodeError::Stream(e.to_string()))?;
+    Ok(())
+}
+
+fn write_streaming_jpeg(
+    stream: &mut RowStream,
+    output: &Path,
+    quota: &QuotaManager,
+) -> Result<(), Box<dyn Error>> {
+    let width = stream.width();
+    let height = stream.height();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = std::env::temp_dir().join(format!(
+        "peekaboo-convert-{}-{stamp}.rgb",
+        std::process::id()
+    ));
+
+    // Extra reservation for the RGB row buffer plus a bounded working set of mmap pages read
+    // sequentially by the JPEG encoder. Clean mapped pages are reclaimable by the OS.
+    let extra = width as usize * 3 + 4 * 1024 * 1024;
+    let _extra_res = quota
+        .reserve(Category::DecodeBuffers, extra)
+        .map_err(|e| DecodeError::from_quota(quota, e))?;
+
+    let mut tmp_file = File::create(&tmp_path)?;
+    let guard = TempRgbFile {
+        path: tmp_path.clone(),
+    };
+    {
+        let mut writer = BufWriter::with_capacity(256 * 1024, &mut tmp_file);
+        let mut rgb_row = vec![0_u8; width as usize * 3];
+        while let Some(band) = stream.next_band()? {
+            for row in band.chunks_exact(width as usize * 4) {
+                for (dst, px) in rgb_row.chunks_exact_mut(3).zip(row.chunks_exact(4)) {
+                    dst[0] = px[0];
+                    dst[1] = px[1];
+                    dst[2] = px[2];
+                }
+                writer.write_all(&rgb_row)?;
+            }
+        }
+        writer.flush()?;
+    }
+    tmp_file.sync_data()?;
+    drop(tmp_file);
+
+    let map_file = File::open(&guard.path)?;
+    let expected_len = width as usize * height as usize * 3;
+    // SAFETY: read-only mapping of a freshly written temp file owned by this process; the
+    // length is checked against the expected RGB size and never mutated while mapped.
+    let mmap = unsafe { memmap2::MmapOptions::new().map(&map_file)? };
+    if mmap.len() != expected_len {
+        return Err(Box::new(DecodeError::Stream(
+            "streamed RGB byte count did not match image dimensions".into(),
+        )));
+    }
+    let out_file = File::create(output)?;
+    {
+        let img: ImageBuffer<image::Rgb<u8>, &[u8]> =
+            ImageBuffer::from_raw(width, height, mmap.as_ref())
+                .ok_or_else(|| DecodeError::Stream("failed to wrap mapped RGB rows".into()))?;
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(BufWriter::new(out_file));
+        // `encode_image` scans 8x8 blocks forward, inspecting each pixel exactly once.
+        encoder.encode_image(&img)?;
+    }
+    drop(mmap);
+    Ok(())
 }
 
 /// Rename `from` to `to`. Refuses to overwrite an existing destination or the source itself.

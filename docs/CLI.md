@@ -11,7 +11,8 @@ Status: M0/M1/M2/M3/M4. Fourteen subcommands exist today, all emitting JSON on s
 - **stderr carries diagnostics as structured error JSON.** On a runtime failure the process prints `{"schema_version":1,"error":{"code":"<code>","message":"<text>"}}` to stderr and exits with code 1; stdout stays empty. Argument-parse errors from clap exit 2 with plain text.
   - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_error`, `error` (fallback).
   - `unsupported_format` errors also carry `"format"` (e.g. `"HEIC"`).
-- **No pixel data is decoded unless the command says so.** `info`, `list` and `budget` are header-only; `compare` and `pick-color` decode through `DecodeLimits` / the tile pipeline.
+- **No pixel data is decoded unless the command says so.** `info`, `list` and `budget` are header-only; `compare` and `pick-color` stream non-interlaced PNG and baseline JPEG bands through `RowStream` under `DecodeLimits` and `QuotaManager` `decode_buffers` reservations.
+- **Memory profile on pixel commands:** `compare`, `pick-color`, `histogram`, `thumb` and `batch` accept `--profile lean|default|roomy`, or `PEEKABOO_PROFILE` when the flag is omitted (`--profile` wins over the env var; default is `default`). An unknown name exits 1 with `invalid_argument` naming the offending value and source (`--profile` or `PEEKABOO_PROFILE`). Errors from profile-aware operations append `(profile '<name>')` to the message while keeping their normal machine code (`io_error`, `limit_error`, `decode_error`, or `error` for `pick-color` out-of-bounds); `batch --allow-writes` item error details and the summary error name the profile too.
 - Exit codes: `0` success, `1` runtime error, `2` usage/argument error.
 
 ## Commands
@@ -89,9 +90,9 @@ Enumerates a directory and prints header-only metadata for each readable image a
 }
 ```
 
-### `peekaboo compare <A> <B>`
+### `peekaboo compare <A> <B> [--profile lean|default|roomy]`
 
-Read-only comparison: header metadata differences plus a structural pixel diff (`PixelDiff`: `total_pixels`, `changed_pixels`, `changed_ratio`, `max_channel_delta`, `mean_abs_delta`) when both images have the same dimensions.
+Read-only comparison: header metadata differences plus a structural pixel diff (`PixelDiff`: `total_pixels`, `changed_pixels`, `changed_ratio`, `max_channel_delta`, `mean_abs_delta`) when both images have the same dimensions. Pixel diffing streams both files band-by-band via `RowStream` (two band buffers in `decode_buffers`, never two full frames); interlaced PNG / progressive JPEG fall back to `decode_limited`.
 
 ```json
 {
@@ -110,9 +111,9 @@ Read-only comparison: header metadata differences plus a structural pixel diff (
 
 `pixels` is `null` when dimensions differ; `identical` is true only for equal dimensions and identical RGBA pixels.
 
-### `peekaboo pick-color <PATH> --at X,Y`
+### `peekaboo pick-color <PATH> --at X,Y [--profile lean|default|roomy]`
 
-Samples one pixel through the 512 px `TileCache` pipeline (not a full decode) and prints RGBA plus a `#rrggbb` hex string. `--at` takes 0-based `X,Y` coordinates.
+Samples one pixel by streaming forward through `RowStream` up to the band containing row `y` and stopping immediately after that band (no full-frame allocation on non-interlaced PNG or baseline JPEG; bands before the target band are discarded). Out-of-bounds `X,Y` is checked against header dimensions before any band is decoded and returns machine code `error` naming the profile when selected via `--profile`. Interlaced PNG / progressive JPEG fall back to `decode_limited`. `--at` takes 0-based `X,Y` coordinates.
 
 ```json
 {
@@ -127,7 +128,7 @@ Samples one pixel through the 512 px `TileCache` pipeline (not a full decode) an
 }
 ```
 
-### `peekaboo thumb <PATH> [--size N] [--out PATH] --allow-writes`
+### `peekaboo thumb <PATH> [--size N] [--out PATH] [--profile lean|default|roomy] --allow-writes`
 
 Writes a downscaled PNG thumbnail and prints its path as JSON.
 
@@ -135,7 +136,7 @@ Writes a downscaled PNG thumbnail and prints its path as JSON.
 - `--out` — output path, default `<input stem>_thumb.png` next to the input
 - `--allow-writes` — explicit opt-in required; without it `thumb` exits 1 with a `write_denied` structured error on stderr and writes nothing. The input file is never overwritten (including via `--out` or a symlink).
 
-JPEG inputs are streamed through a 1 MiB window and decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) — the most reduced scale whose frame still covers `--size` — then downscaled, so a 50 MP JPEG is never decoded at full resolution and never loaded as one buffer (peak RSS 11.6 MB vs 168.5 MB for a full decode, see [BENCHMARKS.md](BENCHMARKS.md)). PNG still decodes at full size and then downscales; it remains the documented exception to hard rule 1 in [ARCHITECTURE.md](ARCHITECTURE.md) until its codec exposes scaled decoding.
+JPEG inputs are streamed through a 1 MiB window and decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) — the most reduced scale whose frame still covers `--size` — then downscaled, so a 50 MP JPEG is never decoded at full resolution and never loaded as one buffer (peak RSS 11.6 MB vs 168.5 MB for a full decode, see [BENCHMARKS.md](BENCHMARKS.md)). Non-interlaced PNG inputs stream through `RowStream` and downscale with a two-pass box filter whose f32 accumulators (`th*tw*4` sums plus one `tw*4` row) are reserved in `decode_buffers`, so 50 MP PNG thumbnails do not allocate a full RGBA frame either; Adam7 interlaced PNG falls back to `decode_limited`.
 
 ```json
 {
@@ -158,21 +159,23 @@ after each event. No background threads, child processes or daemons: on SIGINT/S
 - `--max-events N` — exit after emitting `N` `image` events.
 - `--timeout MS` — exit after `MS` milliseconds.
 
-### `peekaboo batch <PLAN.json> [--allow-writes]`
+### `peekaboo batch <PLAN.json> [--allow-writes] [--profile lean|default|roomy]`
 
 Runs a JSON-driven batch of image operations. **Dry-run by default**: every operation is validated
 and reported (`"status": "planned"` or `"error"`) without touching the filesystem. Pass
 `--allow-writes` to execute the plan (`"status": "ok"` / `"error"`). Exit code 1 if any operation
 reports an error, else 0. No background work; all writes go through `peekaboo-core` and refuse to
-overwrite the input file or an existing rename destination.
+overwrite the input file or an existing rename destination. On write runs, `--profile` /
+`PEEKABOO_PROFILE` selects the `DecodeLimits` and `QuotaManager` for `convert` and `resize`, and any
+item error `detail` plus the stderr summary error include `(profile '<name>')`.
 
 Plan format — `{"operations": [...]}`, where each item is one of:
 
 | `op` | Fields | Effect |
 | --- | --- | --- |
-| `convert` | `path`, `out` (`.png` / `.jpg`) | convert via `core::convert_image` |
+| `convert` | `path`, `out` (`.png` / `.jpg`) | convert via `core::convert_image_with_profile` (streams non-interlaced PNG / baseline JPEG; PNG output is encoded with `png::Encoder::stream_writer`, JPEG output encodes forward from a read-only mmap of a temp RGB spool that is unlinked on drop) |
 | `rename` | `from`, `to` (must not exist) | rename via `core::rename_image` |
-| `resize` | `path`, `out`, `size` (longest edge) | downscale via `core::write_thumbnail` |
+| `resize` | `path`, `out`, `size` (longest edge) | downscale via `core::write_thumbnail_with_profile` |
 
 ```json
 {"operations": [
@@ -185,7 +188,7 @@ Result: `{"dry_run": true|false, "results": [{"op": ..., "status": "planned"|"ok
 
 ### `peekaboo budget [--profile lean|default|roomy]`
 
-Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::QuotaManager`: every large allocation is reserved against its category cap and the profile total, and exceeding a cap triggers LRU eviction (never swapping). Profiles: `lean` 96 MB (default profile shown below: `default` 140 MB, `roomy` 256 MB). An unknown profile exits 1 with an `invalid_argument` structured error.
+Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::QuotaManager` for tracked allocations: quota-aware constructors and streaming decode hold RAII reservations against their category cap and the profile total, and exceeding a cap triggers LRU eviction or refusal (never swapping). Profiles: `lean` 96 MB (default profile shown below: `default` 140 MB, `roomy` 256 MB). An unknown profile exits 1 with an `invalid_argument` structured error.
 
 ```json
 {
@@ -197,7 +200,7 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
   "thumbnail_cache_mb": 12,
   "misc_mb": 12,
   "total_mb": 140,
-  "note": "Enforced by peekaboo_core::QuotaManager: every large allocation is reserved against its category cap and the profile total; exceeding a cap triggers LRU eviction, never swapping.",
+  "note": "Enforced by peekaboo_core::QuotaManager for tracked allocations via RAII reservations: quota-constructed Framebuffer (new_with_quota), StagingFrame (ui_shell category), TileCache::new_with_quota, ThumbnailCache::new_with_quota and streaming decode scratch for profile pixel commands. Reservations check category caps and the profile total; caches evict (LRU) or refuse with a profile-named QuotaError, never swapping. Untracked legacy constructors remain bounded per allocation by DecodeLimits.",
   "schema_version": 1
 }
 ```
@@ -206,16 +209,19 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
 
 Reads EXIF metadata from a JPEG's APP1 header without decoding any pixel data, using a bounded pure-stdlib TIFF/EXIF parser in `peekaboo-core::exif` (no new dependency; IFD0, ExifIFD and GPSIFD, capped at 256 KiB and 256 entries per directory). Result: `{"entries": [{"tag": 271, "name": "Make", "value": "…"}, …], "schema_version": 1}`, sorted by tag; `entries` is empty for non-JPEG files, JPEGs without EXIF, or malformed EXIF. Exposure time, aperture and focal length are formatted as `1/250 s`, `f/2.8`, `50 mm`. Exit codes: `0` success (including no EXIF), `1` `io_error` if the file cannot be read, `2` usage error.
 
-### `peekaboo histogram <PATH> [--buckets N] [--stride N]`
+### `peekaboo histogram <PATH> [--buckets N] [--stride N] [--profile lean|default|roomy]`
 
-Computes a 256-bin RGB + luma histogram through `peekaboo-core::histogram`, feeding a
-`RegionDecoder` into a `TileCache` capped at one 512×512 RGBA tile (1 MiB) and releasing
-each tile after accumulation. Header and decode honour `DecodeLimits`. Result:
-`{"bins": 256, "sampled_pixels": 64000000, "red": [u64; 256], "green": [...], "blue": [...], "luma": [...], "peak_bytes": 1048576, "schema_version": 1}`.
+Computes a 256-bin RGB + luma histogram through `peekaboo-core::histogram`. Non-interlaced PNG and
+baseline JPEG stream via `RowStream` bands accumulated by global row index, without a full frame;
+interlaced PNG / progressive JPEG fall back to `decode_limited` + a one-tile `TileCache` (512×512
+RGBA tile = 1 MiB). Header and decode honour `DecodeLimits`. `peak_bytes` reports the peak RGBA band
+byte length on the streaming path or peak tile-cache bytes on the fallback path. Result:
+`{"bins": 256, "sampled_pixels": 64000000, "red": [u64; 256], "green": [...], "blue": [...], "luma": [...], "peak_bytes": 3571200, "schema_version": 1}`.
 - `--buckets N` (`1..=256`) sums the 256 bins into `N` equal-width buckets, conserving
   `sampled_pixels` in every channel; the response then carries `"bins": N`.
-- `--stride N` (default `1`, minimum `1`) subsamples every `N`-th pixel per axis inside
-  each tile (stride `2` samples 1/4 of the pixels).
+- `--stride N` (default `1`, minimum `1`) subsamples every `N`-th pixel per axis (stride `2` samples
+  1/4 of the pixels); sampling is anchored to global image row/column indices so band boundaries
+  never shift which pixels are sampled.
 Exit codes: `0` success, `1` `invalid_argument` for out-of-range options or `io_error` /
 `limit_error` / `decode_error` for the input, `2` usage error.
 
