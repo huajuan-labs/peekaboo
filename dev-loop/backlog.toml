@@ -8,7 +8,7 @@
 
 [meta]
 schema = 1
-updated = "2026-12-23"
+updated = "2026-12-24"
 milestones = ["M0", "M0.5", "M0.5b", "M1", "M2", "M3", "M4", "INF"]
 priorities = ["P0", "P1", "P2"]
 statuses = ["open", "in_progress", "done"]
@@ -1339,3 +1339,147 @@ depends_on = ["M1-09"]
 source = "ROADMAP.md §M4; docs/ARCHITECTURE.md §Hard rules 7"
 acceptance = ["Packs download on demand and exit after idle", "The core viewer works fully offline with no packs installed", "No telemetry or update checks in the core binary"]
 verify = ["python3 dev-loop/dev_loop.py show M1-09"]
+# ---------------------------------------------------------------------------
+# Design review 2026-12-24 — docs/DESIGN-REVIEW-2026-12-24.md
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "M1-18"
+title = "Open arbitrary image files in the GUI through a bounded image-to-tile ingest pipeline"
+milestone = "M1"
+area = "app"
+priority = "P0"
+status = "open"
+depends_on = ["M1-19"]
+source = "docs/DESIGN-REVIEW-2026-12-24.md §1; docs/DISTRIBUTION.md:107; docs/ARCHITECTURE.md:3"
+acceptance = [
+  "peekaboo-gui <image> and OS file association show the image in the canvas without --cache-dir",
+  "Previous/next loads the selected file into the canvas asynchronously and cancels stale work",
+  "Large images are prepared via a bounded streaming decode into a cache keyed by source fingerprint; the source file is never modified",
+  "First frame uses a reduced preview; EXIF and histogram do not block it",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python dev-loop/audit.py"]
+
+[[requirement]]
+id = "M1-19"
+title = "Streaming tile decode for agent commands and real QuotaManager enforcement"
+milestone = "M1"
+area = "core"
+priority = "P0"
+status = "open"
+source = "docs/DESIGN-REVIEW-2026-12-24.md §2; docs/ARCHITECTURE.md hard rule 1"
+acceptance = [
+  "pick-color, histogram, compare and convert/batch handle a 50 MP PNG/JPEG under the default profile without a full-frame allocation",
+  "QuotaManager reserves framebuffer, staging, tile cache, thumbnail cache and decode scratch; tests assert the reservations",
+  "CLI accepts --profile or PEEKABOO_PROFILE for pixel commands and errors name the profile used",
+  "Budget.note and ARCHITECTURE memory text match the implementation",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli"]
+
+[[requirement]]
+id = "M1-20"
+title = "Normalise EXIF orientation across viewer, thumbnails and write paths"
+milestone = "M1"
+area = "core"
+priority = "P0"
+status = "open"
+source = "docs/DESIGN-REVIEW-2026-12-24.md §3; crates/peekaboo-core/src/exif.rs:251"
+acceptance = [
+  "Juxtaposed test JPEGs with Orientation 2-8 render and count dimensions upright in viewer/prepared tiles, thumb, convert and batch",
+  "pick-color coordinates and histogram operate on the display-oriented image",
+  "Write paths do not double-rotate (orientation tag cleared or kept consistent)",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
+
+[[requirement]]
+id = "M1-21"
+title = "Bound histogram cost: lazy sampling instead of scanning every tile on open"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+source = "docs/DESIGN-REVIEW-2026-12-24.md §4; docs/BENCHMARKS.md 50 MP +81 MB"
+acceptance = [
+  "Histogram is not computed until the sidebar needs it",
+  "GUI histogram samples a bounded subset of tiles/pixels and reports sampled_pixels plus an approximate flag",
+  "Exact full histogram remains available via CLI/MCP",
+  "50 MP peak footprint returns within a few MB of idle on macOS; Windows delta measured and recorded",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
+
+[[requirement]]
+id = "M1-22"
+title = "Reduce GPU upload churn: partial texture update or frame coalescing"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+source = "docs/DESIGN-REVIEW-2026-12-24.md §5; crates/peekaboo-app/src/shell.rs:154-184"
+acceptance = [
+  "Bench records allocation bytes and uploaded bytes per panning second",
+  "A dirty frame does not allocate/copy a full framebuffer when the API allows incremental update; otherwise frame coalescing reduces uploads and is documented",
+  "Panning p95 remains within the ADR gate on macOS and Windows",
+]
+verify = ["cargo test -p peekaboo-app", "python benches/check_ceilings.py --self-test"]
+
+[[requirement]]
+id = "M1-23"
+title = "Create the window first, load image/EXIF/histogram asynchronously; amend per-platform targets"
+milestone = "M1"
+area = "bench"
+priority = "P1"
+status = "open"
+source = "docs/DESIGN-REVIEW-2026-12-24.md §6; README status 2026-12-24"
+acceptance = [
+  "Prepared image, EXIF and histogram work starts only after the window exists",
+  "Bench reports window-visible and first-pixel-visible times on macOS and Windows",
+  "Idle and 50 MP targets are recorded as absolute ceiling plus framework-baseline delta for every platform; README claim matches",
+  "Release Windows binary uses the GUI subsystem (no console window) and CLI view still receives structured errors",
+]
+verify = ["cargo test -p peekaboo-app", "python benches/check_ceilings.py --self-test"]
+
+[[requirement]]
+id = "M2-14"
+title = "MCP parity: exif, histogram, formats read tools, opt-in batch, tool annotations"
+milestone = "M2"
+area = "mcp"
+priority = "P1"
+status = "open"
+source = "docs/DESIGN-REVIEW-2026-12-24.md §7; docs/AGENT-NATIVE.md"
+acceptance = [
+  "tools/list exposes exif, histogram and formats as read-only tools and batch as an opt-in write tool",
+  "Every tool carries readOnlyHint/destructiveHint annotations and contract tests cover success and structured errors",
+  "Write tools remain disabled without --allow-writes",
+]
+verify = ["cargo test -p peekaboo-mcp", "cargo test -p peekaboo-cli"]
+
+[[requirement]]
+id = "M4-05"
+title = "Windows OCR sidecar using offline Windows.Media.Ocr (no model download)"
+milestone = "M4"
+area = "dist"
+priority = "P1"
+status = "open"
+source = "docs/DESIGN-REVIEW-2026-12-24.md §7; packs/ocr is macOS-only"
+acceptance = [
+  "packs/ocr-windows implements the peekaboo-ocr <PATH> -> JSON contract on Windows without network or model downloads",
+  "peekaboo pack run ocr and MCP ocr succeed on Windows when the pack is installed and fail clearly when not",
+  "Documentation lists per-platform OCR availability and a thin peekaboo ocr alias exists",
+]
+verify = ["cargo test -p peekaboo-packs -p peekaboo-mcp"]
+
+[[requirement]]
+id = "INF-06"
+title = "Documentation truth pass and known-limitations section"
+milestone = "INF"
+area = "docs"
+priority = "P1"
+status = "open"
+source = "docs/DESIGN-REVIEW-2026-12-24.md §9"
+acceptance = [
+  "ARCHITECTURE, AGENT-NATIVE, CLI, README, ROADMAP and DISTRIBUTION match tested behaviour after M3-06",
+  "Measured numbers live only in BENCHMARKS.md with links from other docs",
+  "README has a Known limitations section leading with GUI ingest status until M1-18 lands",
+  "New backlog verify commands are cross-platform (no Unix-only test -f)",
+]
+verify = ["python dev-loop/audit.py", "python dev-loop/dev_loop.py lint"]

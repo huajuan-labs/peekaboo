@@ -73,6 +73,20 @@
 - [ ] Background removal pack
 - [x] Idle shutdown, on-demand download, no telemetry (M4-04): `peekaboo-packs` sidecar lifecycle + `peekaboo pack` CLI; core viewer stays offline
 
+## Design review follow-ups (2026-12-24)
+
+Full evidence, consequences and recommendations: [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md). All are recorded in `dev-loop/backlog.toml`.
+
+- [ ] Open arbitrary image files in the GUI through a bounded image-to-tile ingest pipeline (M1-18, P0)
+- [ ] Streaming tile decode for agent commands and real `QuotaManager` enforcement (M1-19, P0)
+- [ ] Normalise EXIF orientation across viewer, thumbnails and write paths (M1-20, P0)
+- [ ] Bound histogram cost: lazy sampling instead of scanning every tile on open (M1-21, P1)
+- [ ] Reduce GPU upload churn: partial texture update or frame coalescing (M1-22, P1)
+- [ ] Create the window first, load image/EXIF/histogram asynchronously; amend per-platform targets (M1-23, P1)
+- [ ] MCP parity: `exif`, `histogram`, `formats` read tools, opt-in `batch`, tool annotations (M2-14, P1)
+- [ ] Windows OCR sidecar using offline `Windows.Media.Ocr` (M4-05, P1)
+- [ ] Documentation truth pass and known-limitations section (INF-06, P1)
+
 ## Working the roadmap
 
 Every item above (plus the hard rules, distribution plan and spike follow-ups) is tracked with IDs, acceptance criteria and verification commands in [`dev-loop/backlog.toml`](dev-loop/backlog.toml). Read [`dev-loop/README.md`](dev-loop/README.md) for the iteration protocol and run `python3 dev-loop/dev_loop.py next` to pick the next requirement.
