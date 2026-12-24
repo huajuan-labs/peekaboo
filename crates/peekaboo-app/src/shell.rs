@@ -13,10 +13,10 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Application, Bounds, ClickEvent, ClipboardItem, Context, ExternalPaths,
-    FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage, ScrollDelta,
-    ScrollHandle, ScrollWheelEvent, TitlebarOptions, Window, WindowBounds, WindowOptions, div, img,
-    point, prelude::*, px, rgb, size,
+    FocusHandle, FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage,
+    ScrollDelta, ScrollHandle, ScrollWheelEvent, SystemMenuType, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
@@ -39,6 +39,134 @@ use crate::theme;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
 const STRIP_OVERSCAN: usize = 2;
+
+mod menu_actions {
+    use gpui::actions;
+
+    actions!(
+        peekaboo,
+        [
+            MenuHide,
+            MenuQuit,
+            MenuOpen,
+            MenuOpenFolder,
+            MenuExportCopy,
+            MenuCloseWindow,
+            MenuUndo,
+            MenuRedo,
+            MenuCrop,
+            MenuMosaic,
+            MenuRedact,
+            MenuClearEdits,
+            MenuZoomIn,
+            MenuZoomOut,
+            MenuFit,
+            MenuActualSize,
+            MenuRotate,
+            MenuPrevImage,
+            MenuNextImage,
+            MenuToggleInfo,
+            MenuToggleStrip,
+            MenuMinimize,
+            MenuFullscreen
+        ]
+    );
+}
+
+pub use menu_actions::{
+    MenuActualSize, MenuClearEdits, MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit,
+    MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
+    MenuPrevImage, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo, MenuToggleStrip,
+    MenuUndo, MenuZoomIn, MenuZoomOut,
+};
+
+/// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
+/// these bindings and dispatches the action before `on_key_down`, so `secondary-*` combos
+/// are handled by the menu action handlers (not duplicated in `on_key_down`).
+fn menu_key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("secondary-o", MenuOpen, None),
+        KeyBinding::new("secondary-shift-o", MenuOpenFolder, None),
+        KeyBinding::new("secondary-e", MenuExportCopy, None),
+        KeyBinding::new("secondary-w", MenuCloseWindow, None),
+        KeyBinding::new("secondary-q", MenuQuit, None),
+        KeyBinding::new("secondary-h", MenuHide, None),
+        KeyBinding::new("secondary-z", MenuUndo, None),
+        KeyBinding::new("secondary-shift-z", MenuRedo, None),
+        KeyBinding::new("secondary-=", MenuZoomIn, None),
+        KeyBinding::new("secondary-+", MenuZoomIn, None),
+        KeyBinding::new("secondary--", MenuZoomOut, None),
+        KeyBinding::new("secondary-0", MenuFit, None),
+        KeyBinding::new("secondary-1", MenuActualSize, None),
+        KeyBinding::new("secondary-r", MenuRotate, None),
+        KeyBinding::new("secondary-b", MenuToggleInfo, None),
+        KeyBinding::new("secondary-m", MenuMinimize, None),
+        KeyBinding::new("ctrl-secondary-f", MenuFullscreen, None),
+    ]
+}
+
+/// Native menu bar layout. Index 0 is the macOS application menu; naming the last
+/// menu `"Window"` lets GPUI register it with `setWindowsMenu:` so macOS manages windows.
+fn app_menus() -> Vec<Menu> {
+    vec![
+        Menu {
+            name: "Peekaboo".into(),
+            items: vec![
+                MenuItem::action("隐藏 Peekaboo", MenuHide),
+                MenuItem::separator(),
+                MenuItem::os_submenu("服务", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("退出 Peekaboo", MenuQuit),
+            ],
+        },
+        Menu {
+            name: "文件".into(),
+            items: vec![
+                MenuItem::action("打开图片或文件夹…", MenuOpen),
+                MenuItem::action("打开文件夹…", MenuOpenFolder),
+                MenuItem::separator(),
+                MenuItem::action("导出编辑副本…", MenuExportCopy),
+                MenuItem::separator(),
+                MenuItem::action("关闭窗口", MenuCloseWindow),
+            ],
+        },
+        Menu {
+            name: "编辑".into(),
+            items: vec![
+                MenuItem::action("撤销", MenuUndo),
+                MenuItem::action("重做", MenuRedo),
+                MenuItem::separator(),
+                MenuItem::action("裁剪", MenuCrop),
+                MenuItem::action("马赛克", MenuMosaic),
+                MenuItem::action("黑条遮挡", MenuRedact),
+                MenuItem::action("清除全部编辑", MenuClearEdits),
+            ],
+        },
+        Menu {
+            name: "图像".into(),
+            items: vec![
+                MenuItem::action("放大", MenuZoomIn),
+                MenuItem::action("缩小", MenuZoomOut),
+                MenuItem::action("适应窗口", MenuFit),
+                MenuItem::action("实际大小 (1:1)", MenuActualSize),
+                MenuItem::action("顺时针旋转", MenuRotate),
+                MenuItem::separator(),
+                MenuItem::action("上一张图片", MenuPrevImage),
+                MenuItem::action("下一张图片", MenuNextImage),
+                MenuItem::separator(),
+                MenuItem::action("显示 / 收起信息栏", MenuToggleInfo),
+                MenuItem::action("显示 / 收起缩略图栏", MenuToggleStrip),
+            ],
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![
+                MenuItem::action("最小化", MenuMinimize),
+                MenuItem::action("进入 / 退出全屏", MenuFullscreen),
+            ],
+        },
+    ]
+}
 
 /// Active canvas editing tool (EDIT-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +257,9 @@ pub fn run(
             }
         })
         .detach();
+
+        cx.bind_keys(menu_key_bindings());
+        cx.set_menus(app_menus());
 
         let bounds = saved_bounds
             .filter(crate::prefs::WindowBounds::is_valid)
@@ -1160,30 +1291,6 @@ impl ShellView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.platform {
-            let key = event.keystroke.key.as_str();
-            if key.eq_ignore_ascii_case("o") {
-                self.open_dialog(false, cx);
-                return;
-            }
-            if key.eq_ignore_ascii_case("z") && self.state.info.is_some() {
-                self.state.apply(if event.keystroke.modifiers.shift {
-                    Command::RedoEdit
-                } else {
-                    Command::UndoEdit
-                });
-                if self.state.needs_render()
-                    && let Some(dirty) = self.state.render_frame()
-                {
-                    self.upload(dirty, window);
-                }
-                cx.notify();
-                return;
-            }
-            if key.eq_ignore_ascii_case("z") {
-                return;
-            }
-        }
         if self.edit_tool.is_some() || self.state.pending_crop_overlay.is_some() {
             if event.keystroke.key == "escape" {
                 self.cancel_edit_tool(cx);
@@ -3319,6 +3426,69 @@ impl Render for ShellView {
             .bg(rgb(theme::BG_APP))
             .font_family(theme::FONT_UI)
             .track_focus(&self.focus_handle)
+            .on_action::<MenuOpen>(cx.listener(|this, _, _, cx| this.open_dialog(false, cx)))
+            .on_action::<MenuOpenFolder>(cx.listener(|this, _, _, cx| this.open_dialog(true, cx)))
+            .on_action::<MenuExportCopy>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ExportEdited, window, cx);
+            }))
+            .on_action::<MenuCloseWindow>(cx.listener(|this, _, window, _cx| {
+                this.sync_prefs(window);
+                window.remove_window();
+            }))
+            .on_action::<MenuQuit>(cx.listener(|this, _, window, cx| {
+                this.sync_prefs(window);
+                cx.quit();
+            }))
+            .on_action::<MenuHide>(cx.listener(|_, _, _, cx| cx.hide()))
+            .on_action::<MenuUndo>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::UndoEdit, window, cx);
+            }))
+            .on_action::<MenuRedo>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::RedoEdit, window, cx);
+            }))
+            .on_action::<MenuCrop>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::EditCrop, window, cx);
+            }))
+            .on_action::<MenuMosaic>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::EditMosaic, window, cx);
+            }))
+            .on_action::<MenuRedact>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::EditRedact, window, cx);
+            }))
+            .on_action::<MenuClearEdits>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ClearEdits, window, cx);
+            }))
+            .on_action::<MenuZoomIn>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ZoomIn, window, cx);
+            }))
+            .on_action::<MenuZoomOut>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ZoomOut, window, cx);
+            }))
+            .on_action::<MenuFit>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::Fit, window, cx);
+            }))
+            .on_action::<MenuActualSize>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ActualSize, window, cx);
+            }))
+            .on_action::<MenuRotate>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::RotateCw, window, cx);
+            }))
+            .on_action::<MenuPrevImage>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::PrevThumbnail, window, cx);
+            }))
+            .on_action::<MenuNextImage>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::NextThumbnail, window, cx);
+            }))
+            .on_action::<MenuToggleInfo>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ToggleSidebar, window, cx);
+            }))
+            .on_action::<MenuToggleStrip>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ToggleStrip, window, cx);
+            }))
+            .on_action::<MenuMinimize>(cx.listener(|_, _, window, _| window.minimize_window()))
+            .on_action::<MenuFullscreen>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ToggleFullscreen, window, cx);
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_drop::<ExternalPaths>(cx.listener(Self::on_file_drop))
             .on_mouse_move(cx.listener(Self::on_window_mouse_move))
@@ -3516,6 +3686,33 @@ fn rgba_image_buffer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_menus_and_shortcuts_are_well_formed() {
+        let menus = app_menus();
+        assert_eq!(menus.len(), 5);
+        assert_eq!(menus[0].name.as_ref(), "Peekaboo");
+        assert!(menus.iter().any(|m| m.name.as_ref() == "Window"));
+        assert!(menus.iter().all(|m| !m.items.is_empty()));
+        let bindings = menu_key_bindings();
+        // KeyBinding::new panics on malformed syntax, so reaching here validates them all.
+        assert!(bindings.len() >= 17);
+        let action_count: usize = menus
+            .iter()
+            .flat_map(|menu| menu.items.iter())
+            .map(|item| {
+                if matches!(item, MenuItem::Action { .. }) {
+                    1
+                } else {
+                    0
+                }
+            })
+            .sum();
+        assert!(
+            action_count >= 20,
+            "expected full menu coverage, got {action_count}"
+        );
+    }
 
     #[test]
     fn rgba_image_buffer_rejects_mismatched_length_without_panicking() {
