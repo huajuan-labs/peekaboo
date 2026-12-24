@@ -9,7 +9,7 @@
 | UI shell | **GPUI** (Zed) — confirmed shell (ADR 0001) after the CPUI M0.5 gate failed on Retina | Shell stays thin and replaceable; the M0.5b spike ported the canvas to GPUI and re-ran the gate (`spikes/m05b-gpui`) |
 | Evaluated and gated out | CPUI 0.4.x (CPU-rendered, immediate mode) | Own Retina full-screen window costs 66 MB of IOSurfaces and 160–222 ms to appear; software renderer still met its 16 ms p95 target (3.83 ms) |
 | Image canvas | In-house software renderer in `core` (CPU framebuffer, tiled blit) | The canvas is the product; keeping it in `core` makes the shell replaceable |
-| Decoding | `image` (png + jpeg) as the M0 baseline; `zune-*` swap decided by benchmark in M2 | Avoids premature dependency churn |
+| Decoding | `image` for PNG and header/limit abstraction; streaming `zune-jpeg` directly for full JPEG decode (M2-12) and reduced-IDCT thumbnails | Measured −20.6 MB peak RSS on 50 MP JPEG; no new dependency |
 | CLI / MCP | Pure Rust, JSON, MCP over stdio, no UI dependency | Agent-native contract |
 | Concurrency | std threads + bounded channels; no async runtime | Fewer moving parts, predictable memory |
 | Config | TOML + serde, `dirs` for paths | No runtime, no background service |

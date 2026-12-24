@@ -7,9 +7,15 @@
 
 use std::error::Error;
 use std::fmt;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use image::{DynamicImage, ImageDecoder, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage};
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::{ZByteIoError, ZByteReaderTrait, ZSeekFrom};
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::{Budget, ImageInfo, Profile, color_name};
 
@@ -106,6 +112,8 @@ pub enum DecodeError {
     Image(image::ImageError),
     /// The file could not be read.
     Io(std::io::Error),
+    /// Direct `zune-jpeg` decode failed (malformed stream, truncated data, ...).
+    Jpeg(String),
 }
 
 impl fmt::Display for DecodeError {
@@ -126,6 +134,7 @@ impl fmt::Display for DecodeError {
             ),
             DecodeError::Image(err) => write!(f, "image decode failed: {err}"),
             DecodeError::Io(err) => write!(f, "image read failed: {err}"),
+            DecodeError::Jpeg(msg) => write!(f, "JPEG decode failed: {msg}"),
         }
     }
 }
@@ -135,6 +144,7 @@ impl Error for DecodeError {
         match self {
             DecodeError::Image(err) => Some(err),
             DecodeError::Io(err) => Some(err),
+            DecodeError::Jpeg(_) => None,
             _ => None,
         }
     }
@@ -149,6 +159,191 @@ impl From<image::ImageError> for DecodeError {
 impl From<std::io::Error> for DecodeError {
     fn from(err: std::io::Error) -> Self {
         DecodeError::Io(err)
+    }
+}
+
+/// Window size of the streaming JPEG reader.
+pub(crate) const STREAM_BUFFER_BYTES: usize = 1024 * 1024;
+
+/// Buffered forward-only file reader for `zune-jpeg`.
+///
+/// `zune-jpeg`'s blanket `BufRead + Seek` reader routes its hot per-byte path through
+/// `BufRead::read`, roughly doubling decode time. This reader keeps a 1 MiB window and
+/// serves the hot path from a slice (like the in-memory cursor) while never holding the
+/// whole JPEG: a 50 MP file is ~22 MB, which would otherwise dominate peak RSS.
+pub(crate) struct StreamReader {
+    file: File,
+    buf: Vec<u8>,
+    pos: usize,
+    filled: usize,
+    base: u64,
+    len: u64,
+}
+
+impl StreamReader {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let cap = STREAM_BUFFER_BYTES.min(len.max(1) as usize);
+        Ok(Self {
+            file,
+            buf: vec![0; cap],
+            pos: 0,
+            filled: 0,
+            base: 0,
+            len,
+        })
+    }
+
+    fn refill(&mut self) -> std::io::Result<usize> {
+        self.base += self.pos as u64;
+        self.pos = 0;
+        self.filled = 0;
+        let n = self.file.read(&mut self.buf)?;
+        self.filled = n;
+        Ok(n)
+    }
+
+    /// Makes at least `want` bytes available at `buf[pos..filled]` without advancing.
+    fn ensure(&mut self, want: usize) -> Result<(), ZByteIoError> {
+        if self.filled - self.pos >= want {
+            return Ok(());
+        }
+        let remaining = self.filled - self.pos;
+        if want > self.buf.len() {
+            self.buf.resize(want, 0);
+        }
+        if remaining > 0 && self.pos > 0 {
+            self.buf.copy_within(self.pos..self.filled, 0);
+        }
+        self.base += self.pos as u64;
+        self.pos = 0;
+        self.filled = remaining;
+        while self.filled < want {
+            let n = self.file.read(&mut self.buf[self.filled..])?;
+            if n == 0 {
+                break;
+            }
+            self.filled += n;
+        }
+        Ok(())
+    }
+}
+
+impl ZByteReaderTrait for StreamReader {
+    #[inline(always)]
+    fn read_byte_no_error(&mut self) -> u8 {
+        if self.pos == self.filled && self.refill().unwrap_or(0) == 0 {
+            return 0;
+        }
+        let byte = self.buf[self.pos];
+        self.pos += 1;
+        byte
+    }
+
+    fn read_exact_bytes(&mut self, out: &mut [u8]) -> Result<(), ZByteIoError> {
+        let mut done = 0;
+        while done < out.len() {
+            let available = self.filled - self.pos;
+            if available == 0 {
+                if self.refill()? == 0 {
+                    return Err(ZByteIoError::NotEnoughBytes(done, out.len()));
+                }
+                continue;
+            }
+            let take = available.min(out.len() - done);
+            out[done..done + take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
+            self.pos += take;
+            done += take;
+        }
+        Ok(())
+    }
+
+    fn read_bytes(&mut self, out: &mut [u8]) -> Result<usize, ZByteIoError> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos == self.filled && self.refill()? == 0 {
+            return Ok(0);
+        }
+        let take = (self.filled - self.pos).min(out.len());
+        out[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
+        self.pos += take;
+        Ok(take)
+    }
+
+    fn peek_bytes(&mut self, out: &mut [u8]) -> Result<usize, ZByteIoError> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        self.ensure(out.len())?;
+        let take = (self.filled - self.pos).min(out.len());
+        out[..take].copy_from_slice(&self.buf[self.pos..self.pos + take]);
+        Ok(take)
+    }
+
+    fn peek_exact_bytes(&mut self, out: &mut [u8]) -> Result<(), ZByteIoError> {
+        self.ensure(out.len())?;
+        let available = self.filled - self.pos;
+        if available < out.len() {
+            return Err(ZByteIoError::NotEnoughBytes(available, out.len()));
+        }
+        out.copy_from_slice(&self.buf[self.pos..self.pos + out.len()]);
+        Ok(())
+    }
+
+    fn z_seek(&mut self, from: ZSeekFrom) -> Result<u64, ZByteIoError> {
+        let current = self.base + self.pos as u64;
+        let target = match from {
+            ZSeekFrom::Start(pos) => pos as i64,
+            ZSeekFrom::Current(delta) => current as i64 + delta,
+            ZSeekFrom::End(delta) => self.len as i64 + delta,
+        };
+        if target < 0 {
+            return Err(ZByteIoError::SeekError("seek before start of file"));
+        }
+        let target = target as u64;
+        let buf_end = self.base + self.filled as u64;
+        if target >= self.base && target <= buf_end {
+            self.pos = (target - self.base) as usize;
+        } else {
+            self.file.seek(SeekFrom::Start(target))?;
+            self.base = target;
+            self.pos = 0;
+            self.filled = 0;
+        }
+        Ok(target)
+    }
+
+    fn is_eof(&mut self) -> Result<bool, ZByteIoError> {
+        Ok(self.base + self.pos as u64 >= self.len)
+    }
+
+    fn z_position(&mut self) -> Result<u64, ZByteIoError> {
+        Ok(self.base + self.pos as u64)
+    }
+
+    fn read_remaining(&mut self, sink: &mut Vec<u8>) -> Result<usize, ZByteIoError> {
+        let mut added = 0;
+        let available = self.filled - self.pos;
+        if available > 0 {
+            sink.extend_from_slice(&self.buf[self.pos..self.filled]);
+            added += available;
+        }
+        self.base += self.filled as u64;
+        self.pos = 0;
+        self.filled = 0;
+        let mut chunk = [0_u8; 16 * 1024];
+        loop {
+            let n = self.file.read(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            sink.extend_from_slice(&chunk[..n]);
+            self.base += n as u64;
+            added += n;
+        }
+        Ok(added)
     }
 }
 
@@ -178,11 +373,71 @@ pub fn inspect_limited(path: &Path, limits: DecodeLimits) -> Result<ImageInfo, D
 pub fn decode_limited(path: &Path, limits: DecodeLimits) -> Result<DynamicImage, DecodeError> {
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     reader.limits(limits.image_limits());
+    if reader.format() == Some(ImageFormat::Jpeg) {
+        return decode_jpeg_streaming(path, limits);
+    }
     let decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
     limits.check_dimensions(width, height)?;
     limits.check_alloc(decoder.total_bytes())?;
     Ok(DynamicImage::from_decoder(decoder)?)
+}
+
+/// Decodes a full-resolution JPEG via streaming `zune-jpeg` (`StreamReader`, 1 MiB window).
+///
+/// `image`'s JPEG backend reads the entire file into a `Vec<u8>` before decoding; streaming
+/// avoids holding that copy in RAM (≈20 MB lower peak RSS on a 22 MB 50 MP JPEG, M2-12).
+/// Uses the same output colour-space mapping and pre-allocation limit checks as `image`.
+fn decode_jpeg_streaming(path: &Path, limits: DecodeLimits) -> Result<DynamicImage, DecodeError> {
+    let options = DecoderOptions::default()
+        .set_strict_mode(false)
+        .set_max_width(limits.max_width as usize)
+        .set_max_height(limits.max_height as usize);
+    let mut decoder = JpegDecoder::new_with_options(StreamReader::open(path)?, options);
+    decoder
+        .decode_headers()
+        .map_err(|e| DecodeError::Jpeg(e.to_string()))?;
+    let (width, height) = decoder
+        .dimensions()
+        .ok_or_else(|| DecodeError::Jpeg("JPEG header did not report dimensions".into()))?;
+    let width = u32::try_from(width).map_err(|e| DecodeError::Jpeg(e.to_string()))?;
+    let height = u32::try_from(height).map_err(|e| DecodeError::Jpeg(e.to_string()))?;
+    limits.check_dimensions(width, height)?;
+
+    // Same colour-space selection as `image`'s JPEG backend.
+    let out_cs = match decoder.input_colorspace() {
+        Some(cs @ (ColorSpace::RGB | ColorSpace::RGBA | ColorSpace::Luma | ColorSpace::LumaA)) => {
+            cs
+        }
+        _ => ColorSpace::RGB,
+    };
+    let out_opts = (*decoder.options()).jpeg_set_out_colorspace(out_cs);
+    decoder.set_options(out_opts);
+    let buffer_len = decoder
+        .output_buffer_size()
+        .ok_or_else(|| DecodeError::Jpeg("output buffer size overflow".into()))?;
+    limits.check_alloc(buffer_len as u64)?;
+    let mut pixels = vec![0_u8; buffer_len];
+    decoder
+        .decode_into(&mut pixels)
+        .map_err(|e| DecodeError::Jpeg(e.to_string()))?;
+
+    let bad_len = || DecodeError::Jpeg("decoded buffer length mismatch".into());
+    let (w, h) = (width, height);
+    match out_cs {
+        ColorSpace::Luma => image::GrayImage::from_raw(w, h, pixels)
+            .map(DynamicImage::ImageLuma8)
+            .ok_or_else(bad_len),
+        ColorSpace::LumaA => image::ImageBuffer::from_raw(w, h, pixels)
+            .map(DynamicImage::ImageLumaA8)
+            .ok_or_else(bad_len),
+        ColorSpace::RGBA => image::RgbaImage::from_raw(w, h, pixels)
+            .map(DynamicImage::ImageRgba8)
+            .ok_or_else(bad_len),
+        _ => RgbImage::from_raw(w, h, pixels)
+            .map(DynamicImage::ImageRgb8)
+            .ok_or_else(bad_len),
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +522,44 @@ mod tests {
                 || matches!(info_err, DecodeError::Image(_)),
             "inspect must reject crafted dimensions too, got {info_err}"
         );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn jpeg_full_decode_uses_streaming_path_and_honours_limits() {
+        let dir = temp_dir("jpeg-stream");
+        let jpg = dir.join("photo.jpg");
+        image::RgbImage::from_fn(256, 192, |x, y| image::Rgb([x as u8, y as u8, 128]))
+            .save(&jpg)
+            .unwrap();
+
+        let decoded = decode_limited(&jpg, DecodeLimits::default()).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (256, 192));
+        assert!(matches!(decoded, DynamicImage::ImageRgb8(_)));
+
+        let narrow = DecodeLimits {
+            max_width: 100,
+            ..DecodeLimits::default()
+        };
+        // Either our check_dimensions or zune's DecoderOptions max_width rejects it pre-allocation.
+        assert!(matches!(
+            decode_limited(&jpg, narrow),
+            Err(DecodeError::DimensionsExceeded { .. }) | Err(DecodeError::Jpeg(_))
+        ));
+        let tight = DecodeLimits {
+            max_alloc_bytes: 1024,
+            ..DecodeLimits::default()
+        };
+        assert!(matches!(
+            decode_limited(&jpg, tight),
+            Err(DecodeError::AllocationExceeded { .. })
+        ));
+
+        // Corrupt SOF0 segment header (claims 17-byte segment, truncated payload) fails cleanly.
+        let corrupt = dir.join("corrupt.jpg");
+        std::fs::write(&corrupt, [0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08]).unwrap();
+        assert!(decode_limited(&corrupt, DecodeLimits::default()).is_err());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

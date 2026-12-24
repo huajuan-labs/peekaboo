@@ -156,6 +156,7 @@ Every version appends one row (or one row per change) with the same platform/com
 
 | Version | Date | Commit | Change | Metric before → after | Δ |
 | --- | --- | --- | --- | --- | --- |
+| v0.1.0 (post-tag) | 2026-12-24 | `4fa5c42` baseline, M2-12 swap commit | M2-12 `decode_limited` JPEG branch switched to direct streaming `zune-jpeg` (1 MiB `StreamReader`) instead of `image` (which reads the whole file into `Vec`); PNG stays on `image`; shared `StreamReader` with `thumb.rs` | macOS 50 MP JPEG (22.57 MB file) full decode peak RSS **168.69 → 148.09 MB** (−20.60 MB, −12.2 %); warm decode median 514.7–520.9 → 517.7 ms | **Pass / swap adopted**: −12.2 % peak RSS at equal decode time, bit-identical RGB output (checksum `8768445219636598407`), zero new dependencies (`zune-jpeg` was already direct dep and `image`'s JPEG backend) |
 | v0.1.0 (post-tag) | 2026-12-23 | `cdb80f0` | M3-03 background histogram over all 204 mmap'd prepared tiles | macOS GUI idle `phys_footprint` 141.0 → **108.0 MB**; 50 MP `phys_footprint` 144.0 → **189.0 MB** (+3.0 → +81.0 MB over idle); 50 MP window visible 165.6 → **219.6 ms** | **Regression**: +45.0 MB 50 MP footprint (misses ≤ 160 MB gate), +54.0 ms 50 MP cold start; idle footprint −33.0 MB; targets recorded, not adjusted |
 | v0.1.0 | 2026-12-23 | `dcdbadb` | First frozen baseline (CLI + MCP + GPUI shell) | — → [v0.1.0 baseline](#v010--first-frozen-baseline) | — |
 | v0.1.0 (post-tag) | 2026-12-23 | `c82401c` | Virtualised thumbnail strip: scaled JPEG decode (`thumbnail_rgba`), visible-window-only background decodes, byte-capped LRU (`thumbnail_cache_mb` 8/12/24 MiB) and GPU texture pruning | 100k-entry folder, 600-frame scroll sweep (harness): peak RSS 23.59 MB / footprint 21.55 MiB (< 80 MB target), 13,533 scaled decodes, 0 failures, cache peak 12,566,016 B (202 entries, 13,331 evictions) vs 12 MiB quota; GPUI shell with 100k folder: +7.5 MB RSS (73.5 → 81.0 MB), +19 MB footprint (63 → 82 MB) over idle | Meets < 80 MB 100k scroll target for the strip working set; visible window ≤ 23 items; cache never exceeds quota |
@@ -173,6 +174,8 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 
 | Date | Commit | Platform | What | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-24 | 4fa5c42 | macOS 27, Apple M4, release build (`cargo build --release --example bench_decode`) | M2-12 full decode of 50 MP JPEG (8688×5792, 22.57 MB): `image` path, single decode peak RSS via `mem.sh` (5 runs) / warm in-process decode ms (7-run median) | **168.69 MB** median RSS (min 168.66); **514.7–520.9 ms** decode (mem.sh wall median 541.0 ms) |
+| 2026-12-24 | 4fa5c42 | macOS 27, Apple M4, release build (`cargo build --release --example bench_decode`) | M2-12 same decode via streaming `zune-jpeg` (1 MiB `StreamReader`), peak RSS / warm decode ms | **148.03 MB** median RSS (min 148.02) → after M2-12 `decode_limited` JPEG swap measured **148.09 MB**; **514.4–516.2 ms** (production `decode_limited` 517.7 ms) |
 | 2026-12-23 (UTC) | 4253d38 | Ubuntu 26.04.1 LTS (kernel 7.0.0-1021-aws, x86_64), Intel Xeon 6975P-C, GitHub-hosted `ubuntu-latest` runner, release build | `peekaboo` binary size | **1553.4 KiB** (1,590,672 bytes) |
 | 2026-12-23 (UTC) | 4253d38 | Ubuntu 26.04.1 LTS (kernel 7.0.0-1021-aws, x86_64), Intel Xeon 6975P-C, GitHub-hosted `ubuntu-latest` runner, release build | `info` on deterministic 1024×1024 PNG via `benches/mem.sh`, peak RSS / wall | median **3.32 MB** (min 3.22 MB) / **1.49 ms** (min 1.44 ms), 5 runs |
 | 2026-12-23 (UTC) | 4253d38 | Ubuntu 26.04.1 LTS (kernel 7.0.0-1021-aws, x86_64), Intel Xeon 6975P-C, GitHub-hosted `ubuntu-latest` runner, release build | `budget` via `benches/mem.sh`, peak RSS / wall | median **3.28 MB** (min 3.24 MB) / **1.44 ms** (min 1.42 ms), 5 runs |
@@ -222,6 +225,28 @@ Raw `mem.sh` JSON is saved in [benchmarks/linux-ci-4253d38.json](benchmarks/linu
 **100k thumbnail scroll numbers** use a folder of 100,000 hardlinks to one 640×480 JPEG (`os.link`), built with `cargo build --release -p peekaboo-core --example thumb_scroll` and measured with `/usr/bin/time -l ./target/release/examples/thumb_scroll <dir> --frames 600 --quota-mb 12 --thumb-px 144`; the harness prints cache stats as JSON. GUI folder numbers use `footprint -p` 5 s after launch with the display locked (the window surface was not composited, so the absolute footprint sits below the 141 MB active-display baseline; the incremental figure is the comparable one). The < 80 MB target is met by the strip working set; the GPUI shell baseline is tracked separately.
 
 **M0.5 GUI spike numbers** are from the CPUI shell evaluation and measure the shell + our spike renderer; full tables, breakdown and verdict are in [docs/spikes/m0.5-report.md](spikes/m0.5-report.md). The gate failed on footprint and time-to-window (both CPUI baseline costs on Retina), so the shell switches to GPUI. **M0.5b GPUI baseline numbers** (minimal window, full-screen breakdown, ported canvas) are in [docs/spikes/m0.5b-report.md](spikes/m0.5b-report.md). CLI numbers are listed above.
+
+### Decoder benchmark and M2-12 decision (`image` vs `zune-*`)
+
+`zune-jpeg 0.5.17` is already both `peekaboo-core`'s direct dependency (used by `thumb` reduced-IDCT thumbnails) and `image 0.25.10`'s internal JPEG backend (`cargo tree -i zune-jpeg`), so a JPEG swap adds **no new dependency**. Reading `image-0.25.10/src/codecs/jpeg/decoder.rs` showed why a direct path can still differ: `image` calls `read_to_end(&mut input)` on the whole file before decoding, while `thumb.rs` streams through a 1 MiB `StreamReader`.
+
+Measured with `crates/peekaboo-core/examples/bench_decode.rs` on `target/fixtures/synthetic50mp.jpg` (8688×5792, 22,565,318 bytes) on macOS (Apple M4), release profile, commit `4fa5c42`, limits set to a 1 GiB decode cap for both paths:
+
+```bash
+cargo build --release --example bench_decode
+bash benches/mem.sh --runs 5 target/release/examples/bench_decode image target/fixtures/synthetic50mp.jpg
+bash benches/mem.sh --runs 5 target/release/examples/bench_decode zune target/fixtures/synthetic50mp.jpg
+./target/release/examples/bench_decode image target/fixtures/synthetic50mp.jpg --repeat 7
+./target/release/examples/bench_decode zune  target/fixtures/synthetic50mp.jpg --repeat 7
+```
+
+| Path | Peak RSS (median of 5, single decode) | Warm decode time (median of 7, two rounds) | Output |
+| --- | --- | --- | --- |
+| `image` (`ImageReader` → `DynamicImage::from_decoder`) | **168.69 MB** (min 168.66) | **514.68 / 520.87 ms** (mins 508.16 / 515.00) | 150,962,688-byte RGB, checksum `8768445219636598407` |
+| Direct `zune-jpeg` + 1 MiB `StreamReader` | **148.03 MB** (min 148.02) | **514.44 / 516.24 ms** (mins 511.32 / 511.21) | Same byte count and checksum (bit-identical) |
+| `decode_limited` after M2-12 swap (`core` mode in the example) | **148.09 MB** (min 148.08) | **517.69 ms** (min 513.95) | Same byte count and checksum (bit-identical) |
+
+**Decision: swap JPEG full decode to direct streaming `zune-jpeg` (`decode_jpeg_streaming` in `decode.rs`); keep `image` for PNG and general `DynamicImage` handling.** The −20.6 MB (−12.2 %) peak-RSS win comes from not materialising the 22.5 MB JPEG in RAM, costs zero new dependencies, preserves pre-allocation dimension/byte checks (checked before allocating the pixel buffer) and produces identical pixels. `zune-png` was **not** swapped in: `image`'s PNG decode is already within ceiling budgets (`info` ≤ 4 MB, `thumb` RSS gate) and no benchmark justified another dependency.
 
 ## Targets (and recorded misses)
 

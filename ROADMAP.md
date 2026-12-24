@@ -53,7 +53,7 @@
 - [x] Watch-folder workflow for screenshot-to-agent pipelines (`peekaboo watch`)
 - [x] Read-only by default; explicit opt-in for any write operation (`--allow-writes` for CLI `thumb` and MCP write tools)
 - [x] Agent-agnostic Skill and MCP integration guide (`skills/peekaboo/SKILL.md`)
-- [ ] Decoder swap to `zune-*` if benchmarks justify it
+- [x] Decoder swap to `zune-*` if benchmarks justify it (M2-12: JPEG switched to streaming `zune-jpeg`, PNG kept on `image`)
 
 ## M3 — Prosumer workflow
 
