@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod cache;
 pub mod decode;
+pub mod edit;
 pub mod exif;
 pub mod formats;
 pub mod histogram;
@@ -26,6 +27,11 @@ pub use cache::{
     TileGrid,
 };
 pub use decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
+pub use edit::{
+    ADJUST_MAX, ADJUST_MIN, Adjust, AdjustLut, EditError, EditOp, EditRect, EditStack, EditedImage,
+    MIN_MOSAIC_BLOCK, adjust_lut, apply_adjust_rgba, apply_mosaic_rgba, apply_ops_to_rgba,
+    compose_from_tiles,
+};
 pub use exif::{ExifData, ExifEntry, read_exif};
 pub use formats::{
     FormatCapability, OptionalFormat, format_capabilities, sniff_format, sniff_path,
