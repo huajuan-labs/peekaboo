@@ -1,6 +1,6 @@
 # Viewing excellence
 
-> Status: **draft, 2026-12-24.** This document states what "being excellent at viewing images" means for Peekaboo, for both consumers of the same asset: a human at the window and an agent through JSON. It does not change any hard rule; it adds a spec, a parity matrix, a draft contract and six backlog requirements (`VIEW-01` … `VIEW-06` in [`dev-loop/backlog.toml`](../dev-loop/backlog.toml)).
+> Status: **draft, 2026-12-24 (revision 2).** This document states what "being excellent at viewing images" means for Peekaboo, for both consumers of the same asset: a human at the window and an agent through JSON. It does not change any hard rule; it adds a spec, a parity matrix, a draft contract and six backlog requirements (`VIEW-01` … `VIEW-06` in [`dev-loop/backlog.toml`](../dev-loop/backlog.toml)). Revision 2 adds §9 — the product surface around the canvas: layered offline scanning, index and cache budgets, logical archiving, global browsing, file associations, smooth zoom, and on-demand formats — with nine further requirements (`IDX-01` … `IDX-04`, `BRW-01`, `ASSOC-01`, `ZOOM-01`, `FMT-01`, `FMT-02`).
 
 中文摘要：Peekaboo 要把"看图"这件事做到极致——**看得快、看得清、看得准、看得全、看得省**。人和 AI 是同一份资产、同一套能力的两种消费者：GUI 有什么，CLI/MCP 就必须有等价的 JSON；人在图上框选、滚动的"视图状态"，agent 也能读写。专业能力渐进式披露，core 保持小、离线、无守护进程。
 
@@ -124,3 +124,97 @@ Excellence is not feature count. Every requirement above must stay inside the ex
 ## 8. Deferred ideas (not committed)
 
 Terminal viewing (Sixel / Kitty / iTerm / block-character previews for SSH and container sessions), similarity clustering and duplicate detection, EXIF timeline and location browsing, annotation and redaction export, OCR as a selectable text layer. Each is a good idea that belongs in a later spec; none is registered as a requirement yet.
+
+## 9. Product design: scanning, indexing, archiving, browsing, associations, zoom, formats
+
+Good viewing starts before a file is open. This section covers the surface around the canvas. The same two rules apply: parity (GUI capability ⇔ CLI/JSON) and progressive disclosure.
+
+### 9.1 Global offline scan, in layers
+
+Principles: offline, read-only, never moves or renames user files, no background process, and **the user names the roots** — never a silent whole-disk scan.
+
+| Layer | Reads | Cost | Produces |
+| --- | --- | --- | --- |
+| **L0** | directory entries only | cheapest | path, size, mtime, folder tree |
+| **L1** | the first few KB of each file | cheap | format (magic), width / height, colour type, key EXIF (capture time, camera, orientation) |
+| **L2** | pixels, bounded and queued | expensive | thumbnails (JPEG scaled IDCT; PNG still decodes fully — the one documented exception to hard rule 1) |
+| **L3** | pixels, on open only | most expensive | tiles and the full-resolution view (M1-18, M1-19) |
+
+- Each layer is independently resumable and re-runnable, and a lower layer never blocks a higher one: the grid shows L0 + L1 immediately and fills thumbnails in as L2 completes.
+- L1 reuses the header-only paths that already exist (`core::inspect`, `read_exif`, the M3-06 sniffer) and reads one buffer per file instead of opening it twice.
+- Traversal uses std threads with bounded channels (no async runtime), streams results while it works, and skips hidden, system and recycle directories by default behind an explicit include / exclude list.
+- No filesystem watcher, no daemon: refreshing is an explicit command (`peekaboo index refresh`) that the user may schedule with their own OS scheduler.
+- **Design targets, not measurements:** L0 in the tens of thousands of entries per second, L1 well under a millisecond per file on SSD, a first L0 + L1 pass over 100k images in minutes. No number may be claimed before it is in [BENCHMARKS.md](BENCHMARKS.md) with platform, commit and command.
+
+### 9.2 Index storage and incremental refresh
+
+- The index is a **rebuildable cache, never the source of truth**. Deleting it loses nothing, and user files are never modified, moved or renamed.
+- Fingerprint is `(path, size, mtime)`; only changed entries are re-read at L1 and removed entries become tombstones.
+- No SQLite by default: any storage format must be justified against binary size, the MIT / Apache-2.0 dependency audit and the ≤ 4.0 MiB GUI gate. The choice between fixed-size records mapped read-only and sharded JSONL with periodic compaction is made and recorded in `IDX-02`.
+- Content hashes are not computed unless the user opts in; duplicate detection is a separate, later feature.
+
+### 9.3 Cache budgets — three caches, three caps
+
+| Cache | Rough size | Default cap (configurable) | Eviction |
+| --- | --- | --- | --- |
+| Index | ≈ 150 B per image (≈ 15 MB per 100k) | 64 MB | compact / rebuild |
+| Thumbnails | 4–8 KB each at 128 px JPEG or WebP (≈ 0.4–0.8 GB per 100k) | 256 MB | LRU |
+| Tiles (M1-18 prepared tiles) | depends on image size | 512 MB, or clear on exit | TTL + LRU |
+
+- Thumbnails are stored as JPEG or WebP, never PNG (5–10× larger), and nothing is pre-generated for images that are not near the visible window.
+- `peekaboo cache stats` and `peekaboo cache purge --what index|thumbs|tiles` emit JSON; the settings surface shows the same numbers with a one-click clear.
+- Everything lives in the platform cache directory (`%LOCALAPPDATA%`, `~/Library/Caches`, `$XDG_CACHE_HOME`). Deleting that directory is always safe.
+
+### 9.4 Archiving is logical grouping, never moving files
+
+- The default grouping is **the directory the image already lives in**. Overlays: capture date, format, resolution, camera, tags and stars.
+- Collections are virtual. They live in the index, they reference paths, and they never copy or relocate anything. Exporting a collection to a folder is a `batch` operation: opt-in write, dry-run, no overwrite.
+- Explicit non-goal: a managed library that renames files or moves them into its own folder structure.
+
+### 9.5 Global browsing
+
+- A virtualised two-dimensional thumbnail wall (the current strip is one-dimensional) that decodes only the visible window plus overscan, with keyboard, wheel and trackpad navigation and a hold-to-preview gesture.
+- View switch: folder tree, timeline, format, resolution, camera, tags. Filtering and search run against the index — path, format, size range, date range.
+- Prev / next follows the current sort **across folder boundaries** instead of stopping at a directory edge, and the browsing context (which filter or folder you came from) is preserved when you return from a full-size view.
+- Targets at 100k images: filtering under 100 ms, wall scrolling at display refresh rate. Both need measurement before they are claimed.
+
+### 9.6 File associations: convenient, never pushy
+
+Today: macOS declares a `Viewer` role for `public.image` plus common UTIs; Linux ships a `.desktop` with `MimeType=image/*` and becomes the default only after the user chooses it; Windows ships an **opt-in**, per-user, no-admin `associate.ps1` that registers `Peekaboo.Image` under `OpenWithProgids` and never writes a default. That posture is right — keep it.
+
+Convenience without bullying:
+
+- An explicit "set as default viewer" action in settings that hands off to the OS (Windows default-apps page, macOS system prompt, `xdg-mime default` on Linux). Nothing happens at install time and the app never nags.
+- Never write `UserChoice`; never install a shell extension or a permanent context-menu handler; never register autostart, a service or a scheduled task.
+- Registering an extension is a promise: do not associate a format whose codec pack is not installed.
+- Everything is inspectable and reversible: `peekaboo assoc status` as JSON, a dry-run preview, and a `--remove` path that deletes exactly what was written.
+- **Known defect, fixed in `ASSOC-01`:** the Windows script registers `"peekaboo.exe" "%1"`, but the CLI requires a subcommand, so a double-clicked image fails with a usage error instead of opening the viewer. `packaging/validate.py` misses it because it only checks that `"%1"` and the extensions appear in the script.
+
+### 9.7 Formats on demand: core, feature, or pack
+
+Three tiers, decided by a written rule instead of a case-by-case argument:
+
+| Tier | Formats | Rule |
+| --- | --- | --- |
+| **in-core** | PNG, JPEG | always compiled; the default binary stays ≤ 4.0 MiB |
+| **cargo feature** | e.g. WebP, GIF, AVIF if the pure-Rust route is cheap | compile-time opt-in; size cost stated in the PR |
+| **runtime pack** | HEIC, AVIF, JPEG XL, RAW, anything platform-bound | separate process on the M4-04 lifecycle (HTTPS + SHA-256, idle reaping, no telemetry) |
+
+A codec may enter the default binary only if **all** of these hold: it adds ≤ 256 KiB to `peekaboo-gui`, the binary stays under its gate, the licence is MIT or Apache-2.0, and there is no patent encumbrance. Otherwise it is a feature or a pack. The M3-05 draft already concluded that HEIC / AVIF / JXL have pure-Rust MIT / Apache routes and that RAW needs a platform decoder or a sidecar; `FMT-01` records the policy and `FMT-02` the pack contract (capability handshake, region and decode-limit inputs, streamed raw output, timeouts, licence isolation). A `packs/codec` scaffold exists in the working tree and is uncommitted at the time of writing.
+
+When a format needs a pack that is not installed, the answer is an explicit message naming the pack and its size plus one install command — never an automatic download, never a silent install, never a black canvas.
+
+### 9.8 Requirements registered from §9
+
+| ID | Title | Area | Priority | Depends on |
+| --- | --- | --- | --- | --- |
+| `IDX-01` | Layered offline scan (L0–L3) with resumable, bounded-parallel traversal | core | P1 | — |
+| `IDX-02` | Index storage format and incremental refresh | core | P1 | IDX-01 |
+| `IDX-03` | Cache budgets: index, thumbnails, tiles; stats and purge | core | P1 | IDX-02 |
+| `IDX-04` | Logical archiving by original directory plus virtual collections | cli | P1 | IDX-02 |
+| `BRW-01` | Global browsing: virtualised thumbnail wall, view switch, cross-folder navigation | app | P1 | M1-18, IDX-01 |
+| `ASSOC-01` | File associations: explicit default action, inspectable and reversible, fix the Windows launch command | dist | P1 | — |
+| `ZOOM-01` | Smooth zoom and view switching | app | P1 | M1-18 (plus the tile-level repaint work, M1-30) |
+| `FMT-01` | Format tiering policy: in-core, cargo feature, runtime pack | docs | P1 | — |
+| `FMT-02` | Codec pack contract on the M4-04 lifecycle | core | P2 | M3-05, M4-04, FMT-01 |
+
