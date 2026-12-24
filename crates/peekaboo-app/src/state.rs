@@ -1018,7 +1018,6 @@ impl ShellState {
         }
     }
 
-    #[cfg(test)]
     pub fn zoom_percent(&self) -> i32 {
         (self.viewport.zoom * 100.0).round() as i32
     }

@@ -1051,6 +1051,36 @@ impl ShellView {
             );
         }
 
+        if self.state.info.is_some() && !self.state.immersive() {
+            canvas = canvas.child(
+                div()
+                    .absolute()
+                    .bottom(px(theme::CANVAS_OVERLAY_INSET))
+                    .right(px(theme::CANVAS_OVERLAY_INSET))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_1))
+                    .p(px(theme::SPACE_1))
+                    .rounded_md()
+                    .bg(rgb(theme::BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .child(self.toolbar_button("zoom-out", "−", Command::ZoomOut, cx))
+                    .child(
+                        div()
+                            .min_w(px(theme::ZOOM_VALUE_WIDTH))
+                            .text_center()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .font_family(theme::FONT_MONO)
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child(format!("{}%", self.state.zoom_percent())),
+                    )
+                    .child(self.toolbar_button("zoom-in", "+", Command::ZoomIn, cx))
+                    .child(self.toolbar_button("zoom-fit", "适应", Command::Fit, cx)),
+            );
+        }
+
         canvas.child(
             div()
                 .absolute()
