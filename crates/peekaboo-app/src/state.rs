@@ -13,7 +13,8 @@ pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
     Adjust, AdjustLut, Budget, EditOp, EditRect, ExifData, Framebuffer, Histogram, ImageInfo,
     IngestCache, IngestFirstFrame, PreparedImage, Profile, RedactColor, ThumbnailCacheStats,
-    ThumbnailImage, ThumbnailStrip, TileGrid, Viewport, ingest_first_frame, inspect, read_exif,
+    ThumbnailImage, ThumbnailStrip, TileGrid, TileRenderError, Viewport, ingest_first_frame,
+    inspect, read_exif,
 };
 
 /// Neutral edit parameters (no brightness/contrast change, colour kept).
@@ -461,7 +462,11 @@ pub struct ShellState {
     pending_open: Option<PathBuf>,
     open_error: Option<String>,
     strip: Option<ThumbnailStrip>,
-    strip_error: bool,
+    strip_error: Option<String>,
+    /// Per-tile decode failures from the last render pass (M1-24).
+    render_errors: Vec<TileRenderError>,
+    /// Last background histogram failure; cleared on success or explicit retry (M1-24).
+    histogram_error: Option<String>,
     /// Whether the info sidebar is shown; toggled by `Tab` / the toolbar button.
     /// Hidden by default so opening the viewer gives a clean, distraction-free canvas.
     sidebar_visible: bool,
@@ -550,7 +555,9 @@ impl ShellState {
             pending_open: None,
             open_error: None,
             strip: None,
-            strip_error: false,
+            strip_error: None,
+            render_errors: Vec::new(),
+            histogram_error: None,
             sidebar_visible: false,
             show_debug: std::env::var("PEEKABOO_DEBUG")
                 .map(|v| !v.is_empty() && v != "0" && v != "false")
@@ -722,6 +729,8 @@ impl ShellState {
             .and_then(|path| read_exif(path).ok().flatten())
             .filter(|data| !data.entries.is_empty());
         self.histogram = None;
+        self.histogram_error = None;
+        self.render_errors.clear();
         self.reset_edits();
         self.viewport = Viewport::new(grid.image_w, grid.image_h);
         self.image = Some(prepared);
@@ -746,13 +755,13 @@ impl ShellState {
     pub fn set_folder(&mut self, dir: &Path) {
         self.folder = Some(dir.to_path_buf());
         self.strip = None;
-        self.strip_error = false;
+        self.strip_error = None;
     }
 
     /// Forces the shell to re-scan the folder on the next frame (e.g. after a scope change).
     pub fn invalidate_strip(&mut self) {
         self.strip = None;
-        self.strip_error = false;
+        self.strip_error = None;
     }
 
     pub fn folder(&self) -> Option<&Path> {
@@ -828,6 +837,8 @@ impl ShellState {
         self.info = Some(info);
         self.exif = None;
         self.histogram = None;
+        self.histogram_error = None;
+        self.render_errors.clear();
         self.reset_edits();
         self.reset_viewport(width, height);
         self.image = Some(prepared);
@@ -858,6 +869,8 @@ impl ShellState {
         }
         self.info = Some(info);
         self.histogram = None;
+        self.histogram_error = None;
+        self.render_errors.clear();
         if dims_changed || self.image.is_none() {
             self.reset_viewport(width, height);
         }
@@ -941,6 +954,45 @@ impl ShellState {
     /// Installs a histogram computed from the opened image's tiles.
     pub fn set_histogram(&mut self, hist: Histogram) {
         self.histogram = Some(hist);
+        self.histogram_error = None;
+    }
+
+    /// Records a failed background histogram pass so the UI can explain it and offer retry.
+    pub fn set_histogram_error(&mut self, message: String) {
+        self.histogram_error = Some(message);
+    }
+
+    pub fn histogram_error(&self) -> Option<&str> {
+        self.histogram_error.as_deref()
+    }
+
+    pub fn clear_histogram_error(&mut self) {
+        self.histogram_error = None;
+    }
+
+    /// Number of tiles that failed to decode in the latest render pass.
+    #[cfg(test)]
+    pub fn render_error_count(&self) -> usize {
+        self.render_errors.len()
+    }
+
+    /// Human-readable summary of tile decode failures for the non-blocking error strip.
+    pub fn render_error_summary(&self) -> Option<String> {
+        let first = self.render_errors.first()?;
+        Some(format!(
+            "{} 块图像瓦片读取失败（首处 ({}, {})：{}）",
+            self.render_errors.len(),
+            first.tx,
+            first.ty,
+            first.message
+        ))
+    }
+
+    /// Marks the whole framebuffer dirty so the next frame re-decodes missing/corrupt tiles
+    /// (failed tiles are not cached, so re-rendering naturally retries them).
+    pub fn retry_render(&mut self) {
+        self.framebuffer.mark_all_dirty();
+        self.dirty = true;
     }
 
     /// Remembers the image path launched from the OS so the thumbnail strip selects it.
@@ -956,12 +1008,12 @@ impl ShellState {
         self.strip.as_mut()
     }
 
-    pub fn strip_error(&self) -> bool {
-        self.strip_error
+    pub fn strip_error(&self) -> Option<&str> {
+        self.strip_error.as_deref()
     }
 
-    pub fn mark_strip_error(&mut self) {
-        self.strip_error = true;
+    pub fn mark_strip_error(&mut self, message: impl Into<String>) {
+        self.strip_error = Some(message.into());
     }
 
     /// Physical pixel target for strip thumbnails (72 logical px at the window scale).
@@ -984,7 +1036,7 @@ impl ShellState {
             strip.select_path(path);
         }
         self.strip = Some(strip);
-        self.strip_error = false;
+        self.strip_error = None;
     }
 
     /// Opens the configured folder synchronously (used by tests and headless embedders;
@@ -1245,8 +1297,11 @@ impl ShellState {
             if repaint_all {
                 self.framebuffer.mark_all_dirty();
             }
-            let _ = image.render_dirty(&mut self.framebuffer, &self.viewport, self.scale_factor);
+            let report =
+                image.render_dirty(&mut self.framebuffer, &self.viewport, self.scale_factor);
+            self.render_errors = report.tile_errors;
         } else {
+            self.render_errors.clear();
             self.framebuffer.clear(peekaboo_core::BACKGROUND_RGB);
         }
         self.apply_preview_edits();
@@ -2732,5 +2787,92 @@ mod tests {
                 "shell view must not contain {token}"
             );
         }
+    }
+
+    #[test]
+    fn missing_and_corrupt_tiles_paint_placeholder_and_surface_errors_then_retry() {
+        let dir = prepared_fixture("tile-errors");
+        let mut state = ShellState::new(Profile::Default);
+        state.set_canvas(1400, 1200, 1.0);
+        std::fs::remove_file(dir.join("tile_0_0.rgba")).unwrap();
+        // Corrupt tile (1, 0): truncated payload.
+        std::fs::write(dir.join("tile_1_0.rgba"), vec![7_u8; 128]).unwrap();
+        state.open_prepared(&dir).unwrap();
+        state.viewport.zoom = 1.0;
+        state.dirty = true;
+        state.viewport.center_x = 512.0;
+        state.viewport.center_y = 256.0;
+
+        state.render_frame();
+        assert_eq!(state.render_error_count(), 2);
+        let summary = state.render_error_summary().expect("summary present");
+        assert!(summary.contains("2 块"), "{summary}");
+
+        // Placeholder colour (140, 42, 42) appears in both failed tile regions, while
+        // healthy tile (0, 1) still paints its own colour.
+        let placeholder = [
+            peekaboo_core::PLACEHOLDER_RGB[0],
+            peekaboo_core::PLACEHOLDER_RGB[1],
+            peekaboo_core::PLACEHOLDER_RGB[2],
+            255,
+        ];
+        let mut placeholder_count = 0_usize;
+        let rgba = state.framebuffer.rgba();
+        for px in rgba.as_chunks::<4>().0 {
+            if *px == placeholder {
+                placeholder_count += 1;
+            }
+        }
+        assert!(
+            placeholder_count > 400_000,
+            "both failed tiles painted placeholders, got {placeholder_count} px"
+        );
+        assert_eq!(state.render_frame(), None, "idle frame uploads nothing new");
+        assert_eq!(
+            state.render_error_count(),
+            2,
+            "error state persists across idle frames"
+        );
+
+        // Restore the missing tile and retry: placeholders and errors clear.
+        std::fs::write(
+            dir.join("tile_0_0.rgba"),
+            [10_u8, 20, 30, 255].repeat(512 * 512),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("tile_1_0.rgba"),
+            [40_u8, 50, 60, 255].repeat(512 * 512),
+        )
+        .unwrap();
+        state.retry_render();
+        assert!(state.render_frame().is_some());
+        assert_eq!(state.render_error_summary(), None);
+        assert!(
+            !state
+                .framebuffer
+                .rgba()
+                .as_chunks::<4>()
+                .0
+                .contains(&placeholder)
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn strip_and_histogram_errors_record_details_and_clear_on_success() {
+        let mut state = ShellState::new(Profile::Default);
+        assert_eq!(state.strip_error(), None);
+        state.mark_strip_error("权限不足 (os error 13)");
+        assert_eq!(state.strip_error(), Some("权限不足 (os error 13)"));
+        state.invalidate_strip();
+        assert_eq!(state.strip_error(), None);
+
+        assert_eq!(state.histogram_error(), None);
+        state.set_histogram_error("histogram quota exceeded".into());
+        assert_eq!(state.histogram_error(), Some("histogram quota exceeded"));
+        state.clear_histogram_error();
+        assert_eq!(state.histogram_error(), None);
     }
 }

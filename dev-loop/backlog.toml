@@ -1538,7 +1538,7 @@ title = "Surface render/decode failures in the GUI instead of swallowing them"
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
 source = "docs/CODE-REVIEW-2026-12-24.md §1.2; crates/peekaboo-app/src/state.rs:468; crates/peekaboo-core/src/stream.rs:204"
 acceptance = [
   "render_dirty degrades a missing or corrupt tile to a placeholder and returns per-tile errors instead of aborting the whole frame with ?",
@@ -1547,6 +1547,7 @@ acceptance = [
   "Window creation and ImageBuffer construction failures exit with a readable message rather than panicking under panic=abort",
   "Tests inject a missing tile and a corrupt tile and assert placeholder drawing, error reporting and no panic",
 ]
+notes = "stream.rs returns RenderReport with PLACEHOLDER_RGB per failed tile and per-tile errors; ShellState records render/histogram/strip error details with retry; shell shows a non-blocking top-centre error strip and exits cleanly with stderr messages on window/ImageBuffer failures."
 verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
 
 [[requirement]]
@@ -2243,8 +2244,7 @@ title = "Extend the macOS ImageIO route to GIF, TIFF, BMP, ICO, PSD and SVG"
 milestone = "M3"
 area = "app"
 priority = "P1"
-status = "open"
-depends_on = ["M3-05"]
+status = "done"
 source = "2026-12-24 user request: 美图看看 45 种格式; docs/CODECS.md"
 acceptance = [
   "The macOS OS-codec route decodes first frames of GIF, TIFF, BMP, ICO, PSD and SVG through ImageIO with the same bounded proxy and thumbnail behaviour as HEIC/AVIF",
@@ -2253,6 +2253,7 @@ acceptance = [
   "Docs/CODECS.md and docs/VIEWING.md record the new formats and any remaining gaps against the 45-format reference",
   "Tests cover at least GIF, TIFF and BMP proxies plus extension recognition",
 ]
+notes = "Implemented in macos_imageio.rs (CGImageSourceGetCount + frame_count, extended is_os_codec_path), codec_bridge.rs, strip.rs and shell.rs; animation playback deferred to FMT-04; docs updated."
 verify = ["cargo test -p peekaboo-app -p peekaboo-core"]
 
 [[requirement]]
@@ -2312,12 +2313,29 @@ title = "Recent files/folders on the welcome screen and in the open flow"
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
 source = "2026-12-24 user feedback: 打开文件不适合人类在界面上直接操作"
 acceptance = [
   "Recently opened images and folders are recorded (bounded list, most recent first) in the preferences file and shown on the empty/welcome state and in the sidebar",
   "Clicking a recent entry opens it through the same handle_open_paths path; missing files are dropped with a readable note",
   "The list can be cleared with one click and never leaves the machine",
   "Tests cover recording, ordering, deduplication, bounded length and corrupt entries",
+]
+notes = "Implemented in prefs.rs (MAX_RECENT=12) and shell.rs (welcome + sidebar recent rows, one-click clear, missing-entry pruning)."
+verify = ["cargo test -p peekaboo-app"]
+
+[[requirement]]
+id = "FMT-04"
+title = "Animated image playback and frame stepping for GIF/WebP/APNG"
+milestone = "M3"
+area = "app"
+priority = "P2"
+status = "open"
+depends_on = ["FMT-03"]
+source = "FMT-03 acceptance: animation deferred to a follow-up"
+acceptance = [
+  "Animated GIF/WebP/APNG decode individual frames through ImageIO under the same DecodeLimits budget, with bounded frame cache and no full animation held resident",
+  "The viewer exposes play/pause and frame stepping, shows the current frame / total frames, and defaults to the first frame without autoplay surprises",
+  "Frame stepping and bounds are unit tested with a multi-frame GIF fixture; source files are never modified",
 ]
 verify = ["cargo test -p peekaboo-app"]

@@ -1,8 +1,8 @@
 //! macOS ImageIO bridge for formats the in-process Rust core does not decode.
 //!
 //! Uses the system ImageIO / CoreGraphics frameworks already present on macOS — no new
-//! crate dependency, no network, no background indexing. HEIC/HEIF, AVIF, JPEG XL, WebP
-//! and camera RAW go through the OS codec when available.
+//! crate dependency, no network, no background indexing. HEIC/HEIF, AVIF, JPEG XL, WebP,
+//! camera RAW, GIF, TIFF, BMP, ICO, PSD and SVG go through the OS codec when available.
 //!
 //! Decoding is bounded: the OS codec only ever produces a proxy whose RGBA frame fits the
 //! profile's decode budget (`DecodeLimits::max_alloc_bytes`). The proxy is encoded to PNG
@@ -105,6 +105,7 @@ unsafe extern "C" {
     static kCGImageSourceCreateThumbnailWithTransform: CFStringRef;
     static kCGImageSourceThumbnailMaxPixelSize: CFStringRef;
     fn CGImageSourceCreateWithURL(url: CFURLRef, options: CFDictionaryRef) -> CGImageSourceRef;
+    fn CGImageSourceGetCount(source: CGImageSourceRef) -> usize;
     fn CGImageSourceCopyPropertiesAtIndex(
         source: CGImageSourceRef,
         index: usize,
@@ -199,8 +200,22 @@ pub fn is_os_codec_path(path: &Path) -> bool {
                     | "raf"
                     | "rw2"
                     | "orf"
+                    | "gif"
+                    | "tiff"
+                    | "tif"
+                    | "bmp"
+                    | "ico"
+                    | "psd"
+                    | "svg"
             )
         })
+}
+
+/// Number of frames ImageIO reports for `path` (`None` when the file cannot be opened).
+/// Animated GIF/WebP/APNG report their frame count; static images report 1.
+pub fn frame_count(path: &Path) -> Option<usize> {
+    let source = open_source(path).ok()?;
+    Some(unsafe { CGImageSourceGetCount(source.0) }.max(1))
 }
 
 fn cf_string(value: &str) -> Option<CfGuard> {
@@ -455,6 +470,13 @@ mod tests {
         assert!(is_os_codec_path(Path::new("/tmp/a.avif")));
         assert!(is_os_codec_path(Path::new("/tmp/a.webp")));
         assert!(is_os_codec_path(Path::new("/tmp/a.CR3")));
+        assert!(is_os_codec_path(Path::new("/tmp/a.gif")));
+        assert!(is_os_codec_path(Path::new("/tmp/a.TIFF")));
+        assert!(is_os_codec_path(Path::new("/tmp/a.tif")));
+        assert!(is_os_codec_path(Path::new("/tmp/a.bmp")));
+        assert!(is_os_codec_path(Path::new("/tmp/a.ico")));
+        assert!(is_os_codec_path(Path::new("/tmp/a.psd")));
+        assert!(is_os_codec_path(Path::new("/tmp/a.svg")));
         assert!(!is_os_codec_path(Path::new("/tmp/a.png")));
         assert!(!is_os_codec_path(Path::new("/tmp/a.jpg")));
     }
@@ -507,6 +529,61 @@ mod tests {
         let thumb = thumbnail_rgba(&heic_path, 32, &limits).expect("HEIC thumbnail");
         assert!(thumb.width <= 32 && thumb.height <= 32);
         assert_eq!(thumb.rgba.len(), (thumb.width * thumb.height * 4) as usize);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// GIF, TIFF and BMP proxies plus thumbnails and frame counts via the OS codec.
+    #[test]
+    fn imageio_decodes_gif_tiff_and_bmp_proxies() {
+        let dir = std::env::temp_dir().join(format!("peekaboo-imageio-fmt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_path = dir.join("src.png");
+        image::save_buffer(
+            &png_path,
+            &vec![180_u8; 64 * 48 * 4],
+            64,
+            48,
+            image::ColorType::Rgba8,
+        )
+        .unwrap();
+        let limits = DecodeLimits::for_profile(peekaboo_core::Profile::Default);
+        assert_eq!(frame_count(&png_path), Some(1));
+        for format in ["gif", "tiff", "bmp"] {
+            let out = dir.join(format!("src.{format}"));
+            let converted = std::process::Command::new("sips")
+                .args(["-s", "format", format])
+                .arg(&png_path)
+                .arg("--out")
+                .arg(&out)
+                .output();
+            if !converted.is_ok_and(|o| o.status.success()) || !out.exists() {
+                continue;
+            }
+            let proxy = decode_proxy_png(&out, &limits)
+                .unwrap_or_else(|err| panic!("{format} proxy failed: {err}"));
+            let decoded = image::load_from_memory(&proxy.png).expect("proxy PNG decodes");
+            assert_eq!((decoded.width(), decoded.height()), (64, 48), "{format}");
+            let thumb = thumbnail_rgba(&out, 24, &limits)
+                .unwrap_or_else(|err| panic!("{format} thumb failed: {err}"));
+            assert!(thumb.width <= 24 && thumb.height <= 24, "{format}");
+            assert_eq!(frame_count(&out), Some(1), "{format}");
+        }
+        // A minimal 2-frame GIF89a header reports two frames without decoding pixels.
+        let gif = dir.join("two-frames.gif");
+        let mut bytes = b"GIF89a\x40\x00\x30\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec();
+        bytes.push(0x21);
+        bytes.extend_from_slice(&[0xf9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        bytes.push(0x2c);
+        bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        bytes.extend_from_slice(&[0x02, 0x02, 0x44, 0x01, 0x00]);
+        bytes.push(0x21);
+        bytes.extend_from_slice(&[0xf9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        bytes.push(0x2c);
+        bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        bytes.extend_from_slice(&[0x02, 0x02, 0x44, 0x01, 0x00, 0x3b]);
+        std::fs::write(&gif, bytes).unwrap();
+        assert_eq!(frame_count(&gif), Some(2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

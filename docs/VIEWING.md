@@ -204,6 +204,13 @@ A codec may enter the default binary only if **all** of these hold: it adds ≤ 
 
 When a format needs a pack that is not installed, the answer is an explicit message naming the pack and its size plus one install command — never an automatic download, never a silent install, never a black canvas.
 
+**macOS GUI status (FMT-03).** The viewer's OS-codec route (`macos_imageio.rs`) now covers
+GIF, TIFF, BMP, ICO, PSD and SVG in addition to HEIC/HEIF, AVIF, WebP, JPEG XL and camera
+RAW, with the same bounded proxy and thumbnail pipeline. Multi-frame sources report their
+frame count and display the first frame; playback and frame stepping are deferred to
+`FMT-04`. The CLI/MCP still report `unsupported_format` for these families — only the
+macOS GUI has the ImageIO route, and `FMT-01` / `FMT-02` remain the cross-platform policy.
+
 ### 9.8 Requirements registered from §9
 
 | ID | Title | Area | Priority | Depends on |

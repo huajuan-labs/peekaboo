@@ -101,9 +101,10 @@ platform probe must run first (`MFTEnumEx` for the HEVC/AV1 MFT, or try
 
 ## macOS ImageIO route in the viewer (implemented)
 
-The macOS GUI (`peekaboo-app`) decodes HEIC/HEIF, AVIF, WebP, JPEG XL and camera RAW
-through the system **ImageIO** framework (`crates/peekaboo-app/src/macos_imageio.rs`,
-linked with `#[link(name = "ImageIO", kind = "framework")]`; no new crate dependency,
+The macOS GUI (`peekaboo-app`) decodes HEIC/HEIF, AVIF, WebP, JPEG XL, camera RAW,
+and (since FMT-03) GIF, TIFF, BMP, ICO, PSD and SVG through the system **ImageIO**
+framework (`crates/peekaboo-app/src/macos_imageio.rs`, linked with
+`#[link(name = "ImageIO", kind = "framework")]`; no new crate dependency,
 no network, core stays framework-free per INF-01):
 
 - **Bounded proxy, never a full-frame allocation.** ImageIO returns an EXIF-oriented
@@ -116,15 +117,20 @@ no network, core stays framework-free per INF-01):
   `IngestCache::evict` skips it and `IngestCache::clear` removes it with the cache.
 - **Original identity preserved.** The title, sidebar, EXIF lookup and strip selection
   keep the user's original path and format label (`HEIC`, `AVIF`, `WebP`, `JPEG XL`,
-  `RAW`); only the decoded pixel source is the proxy.
+  `RAW`, `GIF`, `TIFF`, `BMP`, `ICO`, `PSD`, `SVG`); only the decoded pixel source is the proxy.
+- **Animated sources.** `CGImageSourceGetCount` reports the frame count in the canvas
+  overlay and sidebar (`· N 帧（首帧）` / `动画: N 帧（显示首帧）`). Animated GIF (and
+  other multi-frame containers) currently show the **first frame**; frame playback is
+  deferred and tracked separately.
 - **Thumbnail strip.** `peekaboo-core::strip` now lists these extensions, and the shell
   decodes their strip thumbnails through ImageIO's downscaling thumbnail API
   (`codec_bridge::thumbnail_rgba`); JPEG/PNG still use the core decoders.
 - **Fallback.** On non-macOS targets `codec_bridge` passes the path straight through and
   core reports its structured `unsupported_format` error, unchanged.
 - **Tests.** `macos_imageio` round-trips a `sips`-encoded HEIC (proxy + thumbnail) and
-  checks the proxy budget; `codec_bridge` verifies the `.codec` proxy cache and that core
-  ingests the proxy end to end.
+  checks the proxy budget, decodes GIF / TIFF / BMP proxies and verifies the frame count
+  of a minimal 2-frame GIF; `codec_bridge` verifies the `.codec` proxy cache and that core
+  ingests the proxy end to end; `strip` checks the extended extension list.
 
 Not yet covered: CLI/MCP commands (`peekaboo info`, `compare`, `convert`, …) still report
 `unsupported_format` for these families; only the GUI has the ImageIO route.

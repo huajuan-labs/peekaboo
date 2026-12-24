@@ -22,6 +22,8 @@ pub const SCROLL_MODE_TOKENS: &[&str] = &["smart", "zoom", "navigate"];
 pub const SCAN_SCOPE_TOKENS: &[&str] = &["folder", "recursive", "library"];
 /// Stable on-disk tokens for [`Grouping`].
 pub const GROUPING_TOKENS: &[&str] = &["flat", "folder"];
+/// Maximum number of recent files/folders kept in preferences (OPEN-03).
+pub const MAX_RECENT: usize = 12;
 
 /// Persisted window frame in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -94,6 +96,9 @@ pub struct Preferences {
     pub grouping: Option<String>,
     pub sidebar_visible: Option<bool>,
     pub window_bounds: Option<WindowBounds>,
+    /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
+    /// Stored locally only; never uploaded or shared.
+    pub recent: Vec<PathBuf>,
 }
 
 impl Preferences {
@@ -147,6 +152,40 @@ impl Preferences {
 
     pub fn set_grouping(&mut self, grouping: Grouping) {
         self.grouping = Some(grouping_token(grouping).to_string());
+    }
+
+    /// Moves `path` to the front of the recent list, deduplicating and bounding it.
+    /// Returns `true` when the list changed.
+    pub fn record_recent(&mut self, path: PathBuf) -> bool {
+        if path.as_os_str().is_empty() {
+            return false;
+        }
+        let existing = self.recent.iter().position(|entry| entry == &path);
+        if existing == Some(0) && self.recent.len() <= MAX_RECENT {
+            return false;
+        }
+        if let Some(index) = existing {
+            self.recent.remove(index);
+        }
+        self.recent.insert(0, path);
+        self.recent.truncate(MAX_RECENT);
+        true
+    }
+
+    /// Clears the recent list. Returns `true` when it was non-empty.
+    pub fn clear_recent(&mut self) -> bool {
+        if self.recent.is_empty() {
+            return false;
+        }
+        self.recent.clear();
+        true
+    }
+
+    /// Drops recent entries that no longer exist locally. Returns the dropped count.
+    pub fn prune_missing_recent(&mut self) -> usize {
+        let before = self.recent.len();
+        self.recent.retain(|path| path.exists());
+        before - self.recent.len()
     }
 
     /// Resolves persisted values with explicit CLI overrides and built-in defaults.
@@ -221,6 +260,15 @@ impl Preferences {
                 "\"window_bounds\": {{\"x\": {}, \"y\": {}, \"width\": {}, \"height\": {}}}",
                 bounds.x, bounds.y, bounds.width, bounds.height
             ));
+        }
+        if !self.recent.is_empty() {
+            let items: Vec<String> = self
+                .recent
+                .iter()
+                .take(MAX_RECENT)
+                .map(|path| json_string(&path.to_string_lossy()))
+                .collect();
+            fields.push(format!("\"recent\": [{}]", items.join(", ")));
         }
         if fields.is_empty() {
             "{}\n".to_string()
@@ -457,6 +505,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "window_bounds" => reader
                     .parse_window_bounds()
                     .map(|value| prefs.window_bounds = Some(value)),
+                "recent" => reader
+                    .parse_string_array()
+                    .map(|values| prefs.recent = normalise_recent(values)),
                 _ => reader.skip_value(),
             };
             if let Err(message) = result {
@@ -501,7 +552,26 @@ fn is_known_key(key: &str) -> bool {
             | "grouping"
             | "sidebar_visible"
             | "window_bounds"
+            | "recent"
     )
+}
+
+/// Filters empty/duplicate entries and caps the list at [`MAX_RECENT`].
+fn normalise_recent(entries: Vec<String>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::with_capacity(entries.len().min(MAX_RECENT));
+    for entry in entries {
+        if entry.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(entry);
+        if !out.contains(&path) {
+            out.push(path);
+        }
+        if out.len() == MAX_RECENT {
+            break;
+        }
+    }
+    out
 }
 
 fn json_string(value: &str) -> String {
@@ -703,6 +773,29 @@ impl<'a> JsonReader<'a> {
         }
     }
 
+    fn parse_string_array(&mut self) -> Result<Vec<String>, String> {
+        self.expect(b'[')?;
+        let mut values = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(values);
+        }
+        loop {
+            self.skip_ws();
+            values.push(self.parse_string()?);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(values);
+                }
+                _ => return Err("expected ',' or ']' in string array".to_string()),
+            }
+        }
+    }
+
     fn parse_window_bounds(&mut self) -> Result<WindowBounds, String> {
         self.expect(b'{')?;
         let mut x = None;
@@ -877,7 +970,79 @@ mod tests {
                 width: 1280.0,
                 height: 800.0,
             }),
+            recent: vec![PathBuf::from("/tmp/a.png"), PathBuf::from("/tmp/b")],
         }
+    }
+
+    #[test]
+    fn recent_records_newest_first_deduplicates_and_bounds() {
+        let mut prefs = Preferences::default();
+        assert!(!prefs.record_recent(PathBuf::new()));
+        for i in 0..(MAX_RECENT + 5) {
+            assert!(prefs.record_recent(PathBuf::from(format!("/img/{i}.png"))));
+        }
+        assert_eq!(prefs.recent.len(), MAX_RECENT);
+        assert_eq!(
+            prefs.recent[0],
+            PathBuf::from(format!("/img/{}.png", MAX_RECENT + 4))
+        );
+        assert_eq!(prefs.recent[MAX_RECENT - 1], PathBuf::from("/img/5.png"));
+        // Re-recording an existing entry moves it to the front without growing the list.
+        assert!(prefs.record_recent(PathBuf::from("/img/8.png")));
+        assert_eq!(prefs.recent.len(), MAX_RECENT);
+        assert_eq!(prefs.recent[0], PathBuf::from("/img/8.png"));
+        // Recording the front entry again is a no-op.
+        assert!(!prefs.record_recent(PathBuf::from("/img/8.png")));
+        assert!(prefs.clear_recent());
+        assert!(prefs.recent.is_empty());
+        assert!(!prefs.clear_recent());
+    }
+
+    #[test]
+    fn recent_round_trip_and_corrupt_entries_are_handled() {
+        let dir = TempDir::new("recent");
+        let prefs = full_preferences();
+        prefs.save_to_dir(dir.path()).unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.prefs.recent, prefs.recent);
+
+        // Duplicate, empty and over-long entries in a hand-edited file are normalised.
+        let many = (0..20)
+            .map(|i| format!("/p/{i}.png"))
+            .collect::<Vec<_>>()
+            .join("\", \"");
+        let json = format!(r#"{{"recent": ["", "/p/1.png", "/p/1.png", "{many}"]}}"#);
+        std::fs::write(dir.path().join(PREFERENCES_FILE), json).unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.prefs.recent.len(), MAX_RECENT);
+        assert_eq!(loaded.prefs.recent[0], PathBuf::from("/p/1.png"));
+        assert_eq!(loaded.prefs.recent[1], PathBuf::from("/p/0.png"));
+
+        // Non-string array entries produce a warning and drop just the recent field.
+        std::fs::write(
+            dir.path().join(PREFERENCES_FILE),
+            r#"{"recent": ["/ok.png", 42], "strip_visible": true}"#,
+        )
+        .unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert!(loaded.warning.is_some());
+        assert!(loaded.prefs.recent.is_empty());
+        assert_eq!(loaded.prefs.strip_visible, Some(true));
+    }
+
+    #[test]
+    fn prune_missing_recent_drops_deleted_paths_only() {
+        let dir = TempDir::new("prune");
+        let alive = dir.path().join("alive.png");
+        std::fs::write(&alive, b"png").unwrap();
+        let mut prefs = Preferences {
+            recent: vec![alive.clone(), dir.path().join("gone.png")],
+            ..Preferences::default()
+        };
+        assert_eq!(prefs.prune_missing_recent(), 1);
+        assert_eq!(prefs.recent, vec![alive]);
     }
 
     #[test]

@@ -434,6 +434,19 @@ impl<D: TileDecoder> TileCache<D> {
         }
         self.misses += 1;
         let data = self.decoder.decode_tile(&self.grid, tx, ty)?;
+        let (ew, eh) = self.grid.tile_dims(tx, ty);
+        let expected = ew as usize * eh as usize * 4;
+        if data.rgba.len() != expected {
+            // Reject short/overlong payloads before inserting into the cache so a corrupt
+            // tile is never pinned in memory and a later render can retry cleanly (M1-24).
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "tile ({tx}, {ty}) decoded to {} bytes, expected {expected}",
+                    data.rgba.len()
+                ),
+            ));
+        }
         let bytes = data.byte_len();
         if bytes > self.quota_bytes {
             return Err(io::Error::new(

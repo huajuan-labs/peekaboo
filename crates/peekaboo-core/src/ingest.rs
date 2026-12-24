@@ -647,7 +647,7 @@ mod tests {
         viewport.zoom = 1.0;
         viewport.center_x = 350.0;
         viewport.center_y = 260.0;
-        prepared.render(&mut fb, &viewport, 1.0).unwrap();
+        prepared.render(&mut fb, &viewport, 1.0);
         let left = fb.pixel(100, 100).unwrap();
         let right = fb.pixel(600, 100).unwrap();
         assert!(left[0] > 150 && right[1] > 150, "{left:?} {right:?}");
@@ -797,7 +797,7 @@ mod tests {
         viewport.zoom = 1.0;
         viewport.center_x = 320.0;
         viewport.center_y = 240.0;
-        let stats = image.render_dirty(&mut fb, &viewport, 1.0).unwrap();
+        let stats = image.render_dirty(&mut fb, &viewport, 1.0);
         assert!(stats.overview_used);
         let preview_pixel = fb.pixel(100, 100).unwrap();
         assert!(close_to_red(preview_pixel), "{preview_pixel:?}");
@@ -816,7 +816,7 @@ mod tests {
         assert!(!prepared.is_preview_only());
         let mut refined = prepared;
         let mut fb = Framebuffer::new(640, 480);
-        refined.render(&mut fb, &viewport, 1.0).unwrap();
+        refined.render(&mut fb, &viewport, 1.0);
         let tile_pixel = fb.pixel(100, 100).unwrap();
         assert!(close_to_red(tile_pixel), "{tile_pixel:?}");
 

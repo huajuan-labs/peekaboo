@@ -51,6 +51,12 @@ fn format_label(path: &Path) -> String {
         "webp" => "WebP".into(),
         "jxl" => "JPEG XL".into(),
         "cr2" | "cr3" | "nef" | "arw" | "dng" | "raf" | "rw2" | "orf" => "RAW".into(),
+        "gif" => "GIF".into(),
+        "tiff" | "tif" => "TIFF".into(),
+        "bmp" => "BMP".into(),
+        "ico" => "ICO".into(),
+        "psd" => "PSD".into(),
+        "svg" => "SVG".into(),
         other => other.to_ascii_uppercase(),
     }
 }

@@ -27,6 +27,8 @@ use peekaboo_core::{
 
 use crate::codec_bridge;
 use crate::edit_export;
+#[cfg(target_os = "macos")]
+use crate::macos_imageio;
 use crate::parent_dir;
 use crate::plugins;
 use crate::state::{
@@ -138,7 +140,7 @@ pub fn run(
                     cx,
                 )
             });
-        cx.open_window(
+        if let Err(err) = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -167,8 +169,10 @@ pub fn run(
                     view
                 })
             },
-        )
-        .expect("open window");
+        ) {
+            eprintln!("peekaboo-gui: 无法创建窗口 (failed to create window): {err}");
+            std::process::exit(1);
+        }
         cx.activate(true);
     });
     Ok(())
@@ -238,6 +242,11 @@ struct ShellView {
     /// Export/edit status message shown in the sidebar.
     edit_message: Option<String>,
     export_in_flight: bool,
+    /// Note shown when missing recent entries were pruned (OPEN-03).
+    recent_note: Option<String>,
+    last_recent_prune: Option<Instant>,
+    /// Frame count for animated sources (GIF/WebP/APNG), `None` when static.
+    frame_count: Option<usize>,
     /// Canvas origin in window logical pixels and physical scale for pointer mapping.
     canvas_origin_x: f32,
     canvas_origin_y: f32,
@@ -285,6 +294,9 @@ impl ShellView {
             edit_drag_start: None,
             edit_message: None,
             export_in_flight: false,
+            recent_note: None,
+            last_recent_prune: None,
+            frame_count: None,
             canvas_origin_x: 0.0,
             canvas_origin_y: 0.0,
             canvas_scale: 1.0,
@@ -335,6 +347,7 @@ impl ShellView {
             }
         }
         if let Some(dir) = folder {
+            self.record_recent_path(&dir);
             self.state.set_folder(&dir);
             self.strip_requested = None;
             if let Some(first) = first_image_in_dir(&dir) {
@@ -344,6 +357,7 @@ impl ShellView {
                     .set_open_error(Some(format!("'{}' 中没有支持的图片", dir.display())));
             }
         } else if let Some(file) = image {
+            self.record_recent_path(&file);
             if let Some(parent) = file.parent() {
                 let parent = if parent.as_os_str().is_empty() {
                     PathBuf::from(".")
@@ -357,6 +371,42 @@ impl ShellView {
             }
             self.request_open(file, cx);
         }
+        cx.notify();
+    }
+
+    /// Records an opened file or folder in the local recent list (OPEN-03).
+    fn record_recent_path(&mut self, path: &Path) {
+        if self.prefs.record_recent(path.to_path_buf()) {
+            if let Err(err) = self.prefs.save() {
+                eprintln!("peekaboo-gui: could not save recent list: {err}");
+            }
+            self.recent_note = None;
+        }
+    }
+
+    /// Throttled check for recently opened paths that have since been deleted.
+    fn prune_recent_if_needed(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self
+            .last_recent_prune
+            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(5))
+        {
+            return;
+        }
+        self.last_recent_prune = Some(now);
+        let dropped = self.prefs.prune_missing_recent();
+        if dropped > 0 {
+            self.recent_note = Some(format!("已自动忽略 {dropped} 条已删除的最近项"));
+            let _ = self.prefs.save();
+            cx.notify();
+        }
+    }
+
+    fn clear_recent(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.clear_recent() {
+            let _ = self.prefs.save();
+        }
+        self.recent_note = None;
         cx.notify();
     }
 
@@ -558,8 +608,12 @@ impl ShellView {
         {
             return;
         }
+        self.record_recent_path(&path);
         self.open_epoch = self.open_epoch.wrapping_add(1);
         let epoch = self.open_epoch;
+        self.frame_count = None;
+        #[cfg(target_os = "macos")]
+        self.spawn_frame_count(path.clone(), epoch, cx);
         self.reset_ocr();
         self.edit_tool = None;
         self.edit_selection = None;
@@ -698,6 +752,25 @@ impl ShellView {
         task.detach();
     }
 
+    /// Reports the frame count of animated sources (GIF/WebP/APNG) via ImageIO.
+    #[cfg(target_os = "macos")]
+    fn spawn_frame_count(&mut self, path: PathBuf, epoch: u64, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let count = cx
+                .background_executor()
+                .spawn(async move { macos_imageio::frame_count(&path) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.open_epoch == epoch {
+                    view.frame_count = count.filter(|frames| *frames > 1);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
     /// Clears the OCR panel and cancels any in-flight run when the image changes.
     fn reset_ocr(&mut self) {
         self.ocr_cancel.store(true, Ordering::Relaxed);
@@ -805,8 +878,13 @@ impl ShellView {
             }
         }
         let pixels = self.staging.clone();
-        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels)
-            .expect("framebuffer size matches dimensions");
+        let buffer = match rgba_image_buffer(width, height, pixels) {
+            Ok(buffer) => buffer,
+            Err(message) => {
+                eprintln!("peekaboo-gui: {message}");
+                std::process::exit(1);
+            }
+        };
         let new_image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
         // GPUI keeps one GPU texture per RenderImage id; drop the previous frame's entry.
         if let Some(old) = self.image.replace(new_image) {
@@ -861,7 +939,7 @@ impl ShellView {
         let scope = self.state.scan_scope();
         if let Some(dir) = self.state.folder().map(Path::to_path_buf)
             && self.state.strip().is_none()
-            && !self.state.strip_error()
+            && self.state.strip_error().is_none()
             && self.strip_requested.as_ref() != Some(&(dir.clone(), scope))
         {
             self.strip_requested = Some((dir.clone(), scope));
@@ -898,7 +976,7 @@ impl ShellView {
                             view.state.install_strip(strip);
                             view.reveal_selection = true;
                         }
-                        Err(_) => view.state.mark_strip_error(),
+                        Err(err) => view.state.mark_strip_error(err),
                     }
                     cx.notify();
                 })
@@ -1049,9 +1127,12 @@ impl ShellView {
             return;
         };
         if self.histogram_requested.as_deref() == Some(dir.as_path())
-            && self.state.histogram.is_some()
+            && (self.state.histogram.is_some() || self.state.histogram_error().is_some())
         {
             return;
+        }
+        if self.histogram_requested.as_deref() != Some(dir.as_path()) {
+            self.state.clear_histogram_error();
         }
         self.histogram_requested = Some(dir.clone());
         self.histogram_epoch = self.histogram_epoch.wrapping_add(1);
@@ -1067,10 +1148,11 @@ impl ShellView {
                 if view.histogram_epoch != epoch {
                     return;
                 }
-                if let Ok(hist) = computed {
-                    view.state.set_histogram(hist);
-                    cx.notify();
+                match computed {
+                    Ok(hist) => view.state.set_histogram(hist),
+                    Err(message) => view.state.set_histogram_error(message),
                 }
+                cx.notify();
             })
             .ok();
         });
@@ -1613,7 +1695,7 @@ impl ShellView {
                             div()
                                 .id("ocr-result-scroll")
                                 .w_full()
-                                .max_h(px(180.0))
+                                .max_h(px(theme::OCR_RESULT_MAX_HEIGHT))
                                 .overflow_y_scroll()
                                 .track_scroll(&self.ocr_scroll)
                                 .p(px(theme::SPACE_2))
@@ -1901,6 +1983,103 @@ impl ShellView {
         ))
     }
 
+    /// Clickable recent file/folder rows shared by the welcome state and sidebar.
+    fn recent_rows(&self, cx: &mut Context<Self>, limit: usize) -> Vec<AnyElement> {
+        self.prefs
+            .recent
+            .iter()
+            .take(limit)
+            .enumerate()
+            .map(|(index, path)| {
+                let path = path.clone();
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                let parent = path
+                    .parent()
+                    .map(|parent| parent.display().to_string())
+                    .filter(|parent| !parent.is_empty())
+                    .unwrap_or_default();
+                let short_parent = if parent.chars().count() > 46 {
+                    let kept: String = parent.chars().take(44).collect();
+                    format!("{kept}…")
+                } else {
+                    parent
+                };
+                div()
+                    .id(("recent-open", index))
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .px(px(theme::SPACE_2))
+                    .py(px(theme::SPACE_1_5))
+                    .rounded_md()
+                    .bg(rgb(theme::BG_CONTROL))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                    .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                        this.handle_open_paths(vec![path.clone()], cx);
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                            .child(short_parent),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn recent_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .children(self.recent_rows(cx, crate::prefs::MAX_RECENT));
+        if self.prefs.recent.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .child("还没有最近打开记录"),
+            );
+        } else {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(self.sidebar_action(
+                        "recent-clear",
+                        "清空最近",
+                        true,
+                        cx,
+                        |this, _window, cx| this.clear_recent(cx),
+                    )),
+            );
+        }
+        if let Some(note) = &self.recent_note {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(note.clone()),
+            );
+        }
+        body.into_any_element()
+    }
+
     fn edit_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_image = self.state.info.is_some();
         let crop_active = self.edit_tool == Some(EditTool::Crop);
@@ -2121,6 +2300,90 @@ impl ShellView {
 
     /// High-contrast floating edit toolbar on the canvas so light editing is reachable
     /// without first opening the sidebar.
+    /// Non-blocking error strip at the top-centre of the canvas (M1-24).
+    /// Shows tile decode failures (with a one-click retry) and histogram failures.
+    fn error_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let render_msg = self.state.render_error_summary();
+        let hist_msg = self.state.histogram_error().map(str::to_string);
+        if render_msg.is_none() && hist_msg.is_none() {
+            return None;
+        }
+        let mut column = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(theme::SPACE_1));
+        if let Some(message) = render_msg {
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .px(px(theme::SPACE_3))
+                    .py(px(theme::SPACE_1_5))
+                    .rounded_md()
+                    .bg(rgb(theme::BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(theme::HIST_RED))
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(message)
+                    .child(self.sidebar_action(
+                        "retry-render-errors",
+                        "重试",
+                        true,
+                        cx,
+                        |this, _window, cx| {
+                            this.state.retry_render();
+                            cx.notify();
+                        },
+                    )),
+            );
+        }
+        if let Some(message) = hist_msg {
+            column = column.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .px(px(theme::SPACE_3))
+                    .py(px(theme::SPACE_1_5))
+                    .rounded_md()
+                    .bg(rgb(theme::BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(theme::HIST_RED))
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(format!("直方图生成失败：{message}"))
+                    .child(self.sidebar_action(
+                        "retry-histogram",
+                        "重试",
+                        true,
+                        cx,
+                        |this, _window, cx| {
+                            this.state.clear_histogram_error();
+                            this.histogram_requested = None;
+                            this.histogram_epoch = this.histogram_epoch.wrapping_add(1);
+                            cx.notify();
+                        },
+                    )),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .top(px(theme::CANVAS_OVERLAY_INSET))
+                .left(px(0.0))
+                .right(px(0.0))
+                .flex()
+                .justify_center()
+                .child(column)
+                .into_any_element(),
+        )
+    }
+
     fn edit_toolbar_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.state.info.is_none() || (self.state.immersive() && !self.immersive_reveal) {
             return None;
@@ -2246,13 +2509,13 @@ impl ShellView {
     }
 
     fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let content: AnyElement =
-            match &self.image {
-                Some(image) => div()
-                    .size_full()
-                    .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
-                    .into_any_element(),
-                None => div()
+        let content: AnyElement = match &self.image {
+            Some(image) => div()
+                .size_full()
+                .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
+                .into_any_element(),
+            None => {
+                let mut empty = div()
                     .size_full()
                     .flex()
                     .flex_col()
@@ -2272,7 +2535,7 @@ impl ShellView {
                     )
                     .child(
                         div()
-                            .max_w(px(420.0))
+                            .max_w(px(theme::WELCOME_CONTENT_WIDTH))
                             .text_size(px(theme::TYPE_BODY))
                             .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
                             .child(self.state.open_error().map(str::to_string).unwrap_or_else(
@@ -2297,9 +2560,43 @@ impl ShellView {
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
                             .child("也可以按 ⌘O 打开 · 或把图片/文件夹拖进窗口"),
-                    )
-                    .into_any_element(),
-            };
+                    );
+                if !self.prefs.recent.is_empty() {
+                    empty = empty
+                        .child(
+                            div()
+                                .mt(px(theme::SPACE_3))
+                                .text_size(px(theme::TYPE_CAPTION))
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child("最近打开"),
+                        )
+                        .child(
+                            div()
+                                .w(px(theme::WELCOME_CONTENT_WIDTH))
+                                .flex()
+                                .flex_col()
+                                .gap(px(theme::SPACE_1))
+                                .children(self.recent_rows(cx, 5)),
+                        )
+                        .child(self.sidebar_action(
+                            "recent-clear-welcome",
+                            "清空最近记录",
+                            true,
+                            cx,
+                            |this, _window, cx| this.clear_recent(cx),
+                        ));
+                    if let Some(note) = &self.recent_note {
+                        empty = empty.child(
+                            div()
+                                .text_size(px(theme::TYPE_MICRO))
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(note.clone()),
+                        );
+                    }
+                }
+                empty.into_any_element()
+            }
+        };
 
         let mut canvas = div()
             .relative()
@@ -2331,11 +2628,14 @@ impl ShellView {
                     .font_family(theme::FONT_MONO)
                     .text_color(rgb(theme::TEXT_SECONDARY))
                     .child(format!(
-                        "{} × {} · {} · {}",
+                        "{} × {} · {} · {}{}",
                         info.width,
                         info.height,
                         info.format,
-                        format_bytes(info.bytes)
+                        format_bytes(info.bytes),
+                        self.frame_count
+                            .map(|frames| format!(" · {frames} 帧（首帧）"))
+                            .unwrap_or_default()
                     )),
             );
         }
@@ -2440,7 +2740,7 @@ impl ShellView {
                     .to_string()
             }
         };
-        canvas.child(
+        canvas.children(self.error_strip(cx)).child(
             div()
                 .absolute()
                 .bottom(px(theme::CANVAS_OVERLAY_INSET))
@@ -2453,18 +2753,23 @@ impl ShellView {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let info_body: AnyElement = match &self.state.info {
-            Some(info) => div()
-                .flex()
-                .flex_col()
-                .gap(px(theme::SPACE_2))
-                .child(info_row(
-                    "尺寸",
-                    format!("{} × {}", info.width, info.height),
-                ))
-                .child(info_row("格式", info.format.clone()))
-                .child(info_row("大小", format_bytes(info.bytes)))
-                .child(info_row("色彩", info.color_type.clone()))
-                .into_any_element(),
+            Some(info) => {
+                let mut body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_2))
+                    .child(info_row(
+                        "尺寸",
+                        format!("{} × {}", info.width, info.height),
+                    ))
+                    .child(info_row("格式", info.format.clone()))
+                    .child(info_row("大小", format_bytes(info.bytes)))
+                    .child(info_row("色彩", info.color_type.clone()));
+                if let Some(frames) = self.frame_count {
+                    body = body.child(info_row("动画", format!("{frames} 帧（显示首帧）")));
+                }
+                body.into_any_element()
+            }
             None => div()
                 .text_size(px(theme::TYPE_BODY))
                 .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
@@ -2602,6 +2907,7 @@ impl ShellView {
             ));
 
         let mut sections: Vec<AnyElement> = vec![
+            section("最近打开", self.recent_section_body(cx)).into_any_element(),
             section("编辑", self.edit_section_body(cx)).into_any_element(),
             section("视图与交互", view_settings).into_any_element(),
             section("图像信息", info_body).into_any_element(),
@@ -2626,6 +2932,8 @@ impl ShellView {
         }
         if let Some(hist) = &self.state.histogram {
             sections.push(section("直方图", histogram_body(hist)).into_any_element());
+        } else if let Some(err) = self.state.histogram_error() {
+            sections.push(section("直方图", info_row("错误", err.to_string())).into_any_element());
         }
         if self.state.show_debug() {
             sections.push(section("内存预算", budget_body).into_any_element());
@@ -2680,7 +2988,7 @@ impl ShellView {
 
     fn thumbnail_strip(&self, cx: &mut Context<Self>, win_w: f32, win_h: f32) -> impl IntoElement {
         let strip = self.state.strip();
-        let (count, empty_hint) = match strip {
+        let (count, empty_hint): (String, Option<String>) = match strip {
             Some(strip) if !strip.is_empty() => (
                 match strip.selected() {
                     Some(index) => format!("{} / {}", index + 1, strip.len()),
@@ -2689,11 +2997,18 @@ impl ShellView {
                 None,
             ),
             Some(_) => ("0 / 0".to_string(), None),
-            None if self.state.strip_error() => ("0 / 0".to_string(), Some("无法读取文件夹")),
-            None if self.state.folder().is_some() => ("0 / 0".to_string(), Some("读取文件夹…")),
+            None if self.state.strip_error().is_some() => (
+                "0 / 0".to_string(),
+                self.state
+                    .strip_error()
+                    .map(|err| format!("无法读取文件夹：{err}")),
+            ),
+            None if self.state.folder().is_some() => {
+                ("0 / 0".to_string(), Some("读取文件夹…".to_string()))
+            }
             None => (
                 "0 / 0".to_string(),
-                Some("使用 --folder DIR 打开图片文件夹"),
+                Some("使用 --folder DIR 打开图片文件夹".to_string()),
             ),
         };
 
@@ -2790,7 +3105,7 @@ impl ShellView {
                                     .left(px(theme::SPACE_2))
                                     .w(px(theme::THUMBNAIL_STRIP_HEIGHT
                                         - theme::THUMBNAIL_PADDING * 2.0))
-                                    .h(px(1.0))
+                                    .h(px(theme::DIVIDER))
                                     .bg(rgb(theme::BORDER_STRONG))
                                     .into_any_element()
                             } else {
@@ -2857,7 +3172,7 @@ impl ShellView {
                 .min_w(px(0.0))
                 .text_size(px(theme::TYPE_CAPTION))
                 .text_color(rgb(theme::TEXT_TERTIARY))
-                .child(empty_hint.unwrap_or("没有图片"))
+                .child(empty_hint.unwrap_or_else(|| "没有图片".to_string()))
                 .into_any_element(),
         };
 
@@ -3001,6 +3316,7 @@ fn file_url_to_path(url: &str) -> Option<PathBuf> {
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prune_recent_if_needed(cx);
         if let Some(queue) = &self.os_open_paths {
             let paths = std::mem::take(&mut *queue.lock().expect("os open queue lock"));
             if let Some(path) = paths.into_iter().last()
@@ -3283,9 +3599,28 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Builds an RGBA frame buffer without panicking under `panic = "abort"` (M1-24).
+fn rgba_image_buffer(
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+) -> Result<ImageBuffer<Rgba<u8>, Vec<u8>>, String> {
+    let expected = width as usize * height as usize * 4;
+    ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels).ok_or_else(|| {
+        format!("framebuffer size mismatch: {width}x{height} expects {expected} RGBA bytes")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgba_image_buffer_rejects_mismatched_length_without_panicking() {
+        assert!(rgba_image_buffer(4, 4, vec![0; 64]).is_ok());
+        let err = rgba_image_buffer(4, 4, vec![0; 10]).unwrap_err();
+        assert!(err.contains("size mismatch"), "{err}");
+    }
 
     #[test]
     fn file_url_to_path_decodes_percent_escapes_and_rejects_non_file_urls() {

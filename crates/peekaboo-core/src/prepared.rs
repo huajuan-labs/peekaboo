@@ -6,7 +6,6 @@
 //! neighbour ring resident under the tile-cache quota.
 
 use std::error::Error;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -15,7 +14,7 @@ use crate::cache::{RawTileDecoder, TileGrid};
 use crate::histogram::{Histogram, histogram_tiles};
 use crate::ingest::{INGEST_TILE_SIZE, SourceFingerprint};
 use crate::render::Framebuffer;
-use crate::stream::{StreamRenderer, StreamStats};
+use crate::stream::{RenderReport, StreamRenderer, StreamStats};
 use crate::viewport::Viewport;
 
 #[derive(Debug, Deserialize)]
@@ -181,7 +180,7 @@ impl PreparedImage {
         fb: &mut Framebuffer,
         viewport: &Viewport,
         scale_factor: f32,
-    ) -> io::Result<StreamStats> {
+    ) -> RenderReport {
         let overview = self
             .overview
             .as_ref()
@@ -195,7 +194,7 @@ impl PreparedImage {
         fb: &mut Framebuffer,
         viewport: &Viewport,
         scale_factor: f32,
-    ) -> io::Result<StreamStats> {
+    ) -> RenderReport {
         let overview = self
             .overview
             .as_ref()
@@ -283,7 +282,7 @@ mod tests {
         let mut fb = Framebuffer::new(400, 300);
         let mut viewport = Viewport::new(1024, 1024);
         viewport.fit(1024, 1024, 400, 300, 1.0);
-        let stats = image.render(&mut fb, &viewport, 1.0).unwrap();
+        let stats = image.render(&mut fb, &viewport, 1.0);
         assert!(stats.overview_used);
         assert_eq!(fb.pixel(200, 150), Some([0, 200, 0, 255]));
 
@@ -293,7 +292,7 @@ mod tests {
         viewport.zoom = 1.0;
         viewport.center_x = 256.0;
         viewport.center_y = 256.0;
-        let stats = image.render(&mut fb, &viewport, 1.0).unwrap();
+        let stats = image.render(&mut fb, &viewport, 1.0);
         assert!(!stats.overview_used);
         assert!(stats.drawn_tiles >= 1);
         assert_eq!(fb.pixel(100, 100), Some([10, 20, 30, 255]));
@@ -312,14 +311,14 @@ mod tests {
         viewport.center_x = 512.0;
         viewport.center_y = 512.0;
 
-        image.render_dirty(&mut fb, &viewport, 1.0).unwrap();
+        image.render_dirty(&mut fb, &viewport, 1.0);
         assert_eq!(
             fb.take_dirty_rect(),
             crate::viewport::PixelRect::full(fb_w, fb_h)
         );
 
         // Idle frame: no tile is drawn and nothing is marked for upload.
-        let stats = image.render_dirty(&mut fb, &viewport, 1.0).unwrap();
+        let stats = image.render_dirty(&mut fb, &viewport, 1.0);
         assert_eq!(stats.drawn_tiles, 0);
         assert_eq!(fb.dirty_rect(), None);
 
@@ -327,7 +326,7 @@ mod tests {
         // columns stay untouched.
         let mut moved = viewport;
         moved.center_x += 10.0;
-        let stats = image.render_dirty(&mut fb, &moved, 1.0).unwrap();
+        let stats = image.render_dirty(&mut fb, &moved, 1.0);
         assert!(stats.drawn_tiles > 0);
         let dirty = fb.take_dirty_rect().expect("pan dirties a region");
         assert!(dirty.width() < fb_w, "letterbox columns stay clean");
@@ -336,7 +335,7 @@ mod tests {
         // Partial repaint matches a fresh full render pixel for pixel.
         let mut fresh = PreparedImage::open(&dir, 4 * 1024 * 1024).unwrap();
         let mut full_fb = Framebuffer::new(fb_w, fb_h);
-        fresh.render(&mut full_fb, &moved, 1.0).unwrap();
+        fresh.render(&mut full_fb, &moved, 1.0);
         assert_eq!(fb.rgba(), full_fb.rgba());
 
         std::fs::remove_dir_all(&dir).unwrap();

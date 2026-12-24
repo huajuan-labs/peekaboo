@@ -11,7 +11,7 @@
 //! A 50 MP image therefore never triggers a full-frame decode: only the tiles that
 //! intersect the viewport and their immediate neighbours are ever decoded or resident.
 
-use std::io;
+use std::ops::Deref;
 
 use crate::cache::{TileCache, TileDecoder, TileGrid};
 use crate::render::{
@@ -25,6 +25,10 @@ pub const OVERVIEW_ZOOM_THRESHOLD: f32 = 0.6;
 /// Tiles kept around the visible range: one-tile ring.
 pub const NEIGHBOUR_RADIUS: u32 = 1;
 
+/// Colour of the placeholder drawn where an individual tile failed to decode.
+/// Distinct from [`BACKGROUND_RGB`] so a missing tile is never mistaken for letterboxing.
+pub const PLACEHOLDER_RGB: [u8; 3] = [140, 42, 42];
+
 /// Per-render statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StreamStats {
@@ -36,6 +40,42 @@ pub struct StreamStats {
     pub resident_tiles: usize,
     /// True when the low-zoom overview path was taken.
     pub overview_used: bool,
+}
+
+/// One tile that failed to decode during a render pass (M1-24).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileRenderError {
+    pub tx: u32,
+    pub ty: u32,
+    pub message: String,
+}
+
+/// Outcome of a render pass: frame statistics plus per-tile failures.
+///
+/// A missing or corrupt tile does not abort the frame: the affected tile region is
+/// painted with [`PLACEHOLDER_RGB`] and the error is reported here so the shell can
+/// show it instead of uploading an unexplained half-drawn frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderReport {
+    pub stats: StreamStats,
+    pub tile_errors: Vec<TileRenderError>,
+}
+
+impl Deref for RenderReport {
+    type Target = StreamStats;
+
+    fn deref(&self) -> &Self::Target {
+        &self.stats
+    }
+}
+
+impl RenderReport {
+    fn with_errors(stats: StreamStats, tile_errors: &[TileRenderError]) -> Self {
+        Self {
+            stats,
+            tile_errors: tile_errors.to_vec(),
+        }
+    }
 }
 
 /// Expands a visible tile range `(tx0, ty0, tx1, ty1)` by `radius` tiles and clamps it to
@@ -88,6 +128,7 @@ pub struct StreamRenderer<D: TileDecoder> {
     force_overview: bool,
     stats: StreamStats,
     last_frame: Option<FrameKey>,
+    last_tile_errors: Vec<TileRenderError>,
 }
 
 impl<D: TileDecoder> StreamRenderer<D> {
@@ -101,6 +142,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
             force_overview: false,
             stats: StreamStats::default(),
             last_frame: None,
+            last_tile_errors: Vec::new(),
         }
     }
 
@@ -184,13 +226,15 @@ impl<D: TileDecoder> StreamRenderer<D> {
     /// - Pending damage on the framebuffer itself (for example a `clear_region` or
     ///   `mark_dirty` from the shell) is repaired on the next call without repainting the
     ///   rest of the canvas.
+    /// - A missing or corrupt tile does not abort the frame: its region is painted with
+    ///   [`PLACEHOLDER_RGB`] and reported in [`RenderReport::tile_errors`].
     pub fn render_dirty(
         &mut self,
         fb: &mut Framebuffer,
         viewport: &Viewport,
         scale_factor: f32,
         overview: Option<(&[u8], (u32, u32))>,
-    ) -> io::Result<StreamStats> {
+    ) -> RenderReport {
         let overview_used =
             (self.force_overview || viewport.zoom < OVERVIEW_ZOOM_THRESHOLD) && overview.is_some();
         let (fb_w, fb_h) = (fb.width(), fb.height());
@@ -209,7 +253,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 resident_tiles: self.cache.len(),
                 overview_used,
             };
-            return Ok(self.stats);
+            return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         }
 
         let dirty = if self.last_frame == Some(key) {
@@ -244,7 +288,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 resident_tiles: self.cache.len(),
                 overview_used,
             };
-            return Ok(self.stats);
+            return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         };
 
         fb.clear_region(BACKGROUND_RGB, dirty);
@@ -267,7 +311,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 resident_tiles: 0,
                 overview_used: true,
             };
-            return Ok(self.stats);
+            self.last_tile_errors.clear();
+            return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         }
 
         let Some(visible) = viewport.visible_tile_range(
@@ -281,7 +326,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
             self.cache.retain_tiles(|_, _| false);
             self.last_frame = Some(key);
             self.stats = StreamStats::default();
-            return Ok(self.stats);
+            self.last_tile_errors.clear();
+            return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         };
 
         let keep = expand_tile_range(visible, &self.grid, self.neighbour_radius);
@@ -298,21 +344,44 @@ impl<D: TileDecoder> StreamRenderer<D> {
         }
 
         let mut drawn = 0;
+        let mut tile_errors = Vec::new();
         for ty in visible.1..=visible.3 {
             for tx in visible.0..=visible.2 {
                 let (x, y) = self.grid.tile_origin(tx, ty);
                 let (w, h) = self.grid.tile_dims(tx, ty);
-                let intersects = viewport
+                let Some(dest) = viewport
                     .tile_dest_rect(ImageRect::new(x, y, w, h), (fb_w, fb_h), scale_factor)
                     .and_then(|dest| dest.intersect(dirty))
-                    .is_some();
-                if !intersects {
+                else {
                     continue;
+                };
+                let blitted = self.cache.with_tile(tx, ty, |tile| {
+                    let expected = tile.width as usize * tile.height as usize * 4;
+                    if tile.rgba.len() != expected {
+                        return false;
+                    }
+                    blit_tile_clipped(fb, viewport, tile.as_ref(), scale_factor, Some(dirty))
+                        .is_some()
+                });
+                match blitted {
+                    Ok(true) => drawn += 1,
+                    Ok(false) => {
+                        fb.clear_region(PLACEHOLDER_RGB, dest);
+                        tile_errors.push(TileRenderError {
+                            tx,
+                            ty,
+                            message: "tile buffer has an unexpected size".into(),
+                        });
+                    }
+                    Err(err) => {
+                        fb.clear_region(PLACEHOLDER_RGB, dest);
+                        tile_errors.push(TileRenderError {
+                            tx,
+                            ty,
+                            message: err.to_string(),
+                        });
+                    }
                 }
-                self.cache.with_tile(tx, ty, |tile| {
-                    blit_tile_clipped(fb, viewport, tile.as_ref(), scale_factor, Some(dirty));
-                })?;
-                drawn += 1;
             }
         }
 
@@ -328,7 +397,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
             resident_tiles: self.cache.len(),
             overview_used: false,
         };
-        Ok(self.stats)
+        self.last_tile_errors = tile_errors;
+        RenderReport::with_errors(self.stats, &self.last_tile_errors)
     }
 
     pub fn grid(&self) -> TileGrid {
@@ -357,7 +427,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
         viewport: &Viewport,
         scale_factor: f32,
         overview: Option<(&[u8], (u32, u32))>,
-    ) -> io::Result<StreamStats> {
+    ) -> RenderReport {
         fb.clear(BACKGROUND_RGB);
         let (fb_w, fb_h) = (fb.width(), fb.height());
         let overview_used =
@@ -387,7 +457,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 resident_tiles: 0,
                 overview_used: true,
             };
-            return Ok(self.stats);
+            self.last_tile_errors.clear();
+            return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         }
 
         let Some(visible) = viewport.visible_tile_range(
@@ -401,7 +472,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
             self.cache.retain_tiles(|_, _| false);
             self.last_frame = Some(key);
             self.stats = StreamStats::default();
-            return Ok(self.stats);
+            self.last_tile_errors.clear();
+            return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         };
 
         let keep = expand_tile_range(visible, &self.grid, self.neighbour_radius);
@@ -423,12 +495,44 @@ impl<D: TileDecoder> StreamRenderer<D> {
         }
 
         let mut drawn = 0;
+        let mut tile_errors = Vec::new();
         for ty in visible.1..=visible.3 {
             for tx in visible.0..=visible.2 {
-                self.cache.with_tile(tx, ty, |tile| {
-                    blit_tile(fb, viewport, tile.as_ref(), scale_factor);
-                })?;
-                drawn += 1;
+                let (x, y) = self.grid.tile_origin(tx, ty);
+                let (w, h) = self.grid.tile_dims(tx, ty);
+                let dest =
+                    viewport.tile_dest_rect(ImageRect::new(x, y, w, h), (fb_w, fb_h), scale_factor);
+                let blitted = self.cache.with_tile(tx, ty, |tile| {
+                    let expected = tile.width as usize * tile.height as usize * 4;
+                    if tile.rgba.len() != expected {
+                        return false;
+                    }
+                    let _ = blit_tile(fb, viewport, tile.as_ref(), scale_factor);
+                    true
+                });
+                match blitted {
+                    Ok(true) => drawn += 1,
+                    Ok(false) => {
+                        if let Some(dest) = dest {
+                            fb.clear_region(PLACEHOLDER_RGB, dest);
+                        }
+                        tile_errors.push(TileRenderError {
+                            tx,
+                            ty,
+                            message: "tile buffer has an unexpected size".into(),
+                        });
+                    }
+                    Err(err) => {
+                        if let Some(dest) = dest {
+                            fb.clear_region(PLACEHOLDER_RGB, dest);
+                        }
+                        tile_errors.push(TileRenderError {
+                            tx,
+                            ty,
+                            message: err.to_string(),
+                        });
+                    }
+                }
             }
         }
 
@@ -445,7 +549,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
             resident_tiles: self.cache.len(),
             overview_used: false,
         };
-        Ok(self.stats)
+        self.last_tile_errors = tile_errors;
+        RenderReport::with_errors(self.stats, &self.last_tile_errors)
     }
 }
 
@@ -525,7 +630,7 @@ mod tests {
         vp.zoom = 1.0;
         let scale = 1.0_f32;
 
-        let stats = renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        let stats = renderer.render_dirty(&mut fb, &vp, scale, None);
         assert!(stats.drawn_tiles > 0);
         assert_eq!(
             fb.take_dirty_rect(),
@@ -534,14 +639,14 @@ mod tests {
         );
 
         // Identical frame: nothing is re-rendered and nothing is marked for upload.
-        let stats = renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        let stats = renderer.render_dirty(&mut fb, &vp, scale, None);
         assert_eq!(stats.drawn_tiles, 0);
         assert_eq!(fb.dirty_rect(), None);
 
         // Pan: only the union of the old and new image rectangles is repainted.
         let mut moved = vp;
         moved.center_x += 10.0;
-        let stats = renderer.render_dirty(&mut fb, &moved, scale, None).unwrap();
+        let stats = renderer.render_dirty(&mut fb, &moved, scale, None);
         assert!(stats.drawn_tiles > 0);
         let dirty = fb.take_dirty_rect().expect("pan marks the changed region");
         assert!(dirty.width() < fb_w, "letterbox columns stay untouched");
@@ -552,9 +657,7 @@ mod tests {
         let mut full_renderer =
             StreamRenderer::new(grid2, decoder2, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
         let mut full_fb = Framebuffer::new(fb_w, fb_h);
-        full_renderer
-            .render(&mut full_fb, &moved, scale, None)
-            .unwrap();
+        full_renderer.render(&mut full_fb, &moved, scale, None);
         assert_eq!(fb.rgba(), full_fb.rgba());
     }
 
@@ -569,7 +672,7 @@ mod tests {
         vp.zoom = 1.0;
         let scale = 1.0_f32;
 
-        renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        renderer.render_dirty(&mut fb, &vp, scale, None);
         assert_eq!(fb.take_dirty_rect(), PixelRect::full(fb_w, fb_h));
 
         // Damage a 20x20 patch that lies inside tile (0, 0) only: image rect is
@@ -588,7 +691,7 @@ mod tests {
         }
         fb.mark_dirty(damage);
 
-        let stats = renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        let stats = renderer.render_dirty(&mut fb, &vp, scale, None);
         assert_eq!(stats.drawn_tiles, 1, "only the damaged tile is re-blitted");
         assert_eq!(fb.take_dirty_rect(), Some(damage));
         assert_eq!(fb.pixel(510, 110), Some([20, 30, 200, 255]));
@@ -599,9 +702,9 @@ mod tests {
         let mut fresh =
             StreamRenderer::new(grid2, decoder2, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
         let mut full_fb = Framebuffer::new(fb_w, fb_h);
-        fresh.render(&mut full_fb, &vp, scale, None).unwrap();
+        fresh.render(&mut full_fb, &vp, scale, None);
         assert_eq!(fb.rgba(), full_fb.rgba());
-        let idle = renderer.render_dirty(&mut fb, &vp, scale, None).unwrap();
+        let idle = renderer.render_dirty(&mut fb, &vp, scale, None);
         assert_eq!(idle.drawn_tiles, 0);
         assert_eq!(fb.dirty_rect(), None);
     }
@@ -617,7 +720,7 @@ mod tests {
         let mut vp = Viewport::new(8688, 5792);
         vp.zoom = 3.0;
 
-        let first = renderer.render_dirty(&mut fb, &vp, 2.0, None).unwrap();
+        let first = renderer.render_dirty(&mut fb, &vp, 2.0, None);
         assert_eq!(
             first.drawn_tiles, 2,
             "lazy startup draws only visible tiles"
@@ -626,7 +729,7 @@ mod tests {
         let decoded_at_start = decoded_log.borrow().len();
 
         for _ in 0..10 {
-            let stats = renderer.render_dirty(&mut fb, &vp, 2.0, None).unwrap();
+            let stats = renderer.render_dirty(&mut fb, &vp, 2.0, None);
             assert_eq!(stats.drawn_tiles, 0);
             assert_eq!(stats.resident_tiles, 2);
             assert_eq!(fb.dirty_rect(), None, "idle frames mark nothing for upload");
@@ -670,9 +773,7 @@ mod tests {
             .iter()
             .enumerate()
         {
-            let stats = renderer
-                .render_dirty(&mut fb, view, scale, Some((&overview, (ow, oh))))
-                .unwrap();
+            let stats = renderer.render_dirty(&mut fb, view, scale, Some((&overview, (ow, oh))));
             assert!(
                 stats.drawn_tiles > 0 || stats.overview_used,
                 "view {i} drew nothing"
@@ -682,9 +783,7 @@ mod tests {
                 "view {i} marks a dirty rect"
             );
 
-            let idle = renderer
-                .render_dirty(&mut fb, view, scale, Some((&overview, (ow, oh))))
-                .unwrap();
+            let idle = renderer.render_dirty(&mut fb, view, scale, Some((&overview, (ow, oh))));
             assert_eq!(idle.drawn_tiles, 0);
             assert_eq!(fb.dirty_rect(), None, "view {i} idle repeat is clean");
 
@@ -692,9 +791,7 @@ mod tests {
             let mut fresh =
                 StreamRenderer::new(grid2, decoder2, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
             let mut full_fb = Framebuffer::new(fb_w, fb_h);
-            fresh
-                .render(&mut full_fb, view, scale, Some((&overview, (ow, oh))))
-                .unwrap();
+            fresh.render(&mut full_fb, view, scale, Some((&overview, (ow, oh))));
             assert_eq!(
                 fb.rgba(),
                 full_fb.rgba(),
@@ -733,7 +830,7 @@ mod tests {
         let mut fb = Framebuffer::new(fb_w, fb_h);
 
         // Lazy startup: the first frame loads only the visible tiles.
-        let stats = renderer.render(&mut fb, &vp, scale, None).unwrap();
+        let stats = renderer.render(&mut fb, &vp, scale, None);
 
         // Visible: image area 504 x 327 px around the centre -> tiles (7..8, 5).
         assert_eq!(stats.visible_tiles, 2);
@@ -744,7 +841,7 @@ mod tests {
         assert!(renderer.cache.contains(7, 5) && renderer.cache.contains(8, 5));
 
         // From the next frame on the one-tile ring is prefetched: (6..9, 4..6) = 12 tiles.
-        let stats = renderer.render(&mut fb, &vp, scale, None).unwrap();
+        let stats = renderer.render(&mut fb, &vp, scale, None);
         assert_eq!(stats.resident_tiles, 12);
         let keep = expand_tile_range((7, 5, 8, 5), &grid, 1);
         let keys = renderer.cache.resident_keys();
@@ -780,7 +877,7 @@ mod tests {
         vp.zoom = 3.0;
         let mut fb = Framebuffer::new(3024, 1964);
 
-        let stats = renderer.render(&mut fb, &vp, 2.0, None).unwrap();
+        let stats = renderer.render(&mut fb, &vp, 2.0, None);
         assert_eq!(stats.visible_tiles, 2);
         assert_eq!(stats.resident_tiles, 12);
         assert_eq!(decoded_log.borrow().len(), 12);
@@ -802,13 +899,13 @@ mod tests {
         let mut vp = Viewport::new(8688, 5792);
         vp.zoom = 3.0;
 
-        renderer.render(&mut fb, &vp, scale, None).unwrap();
+        renderer.render(&mut fb, &vp, scale, None);
         assert!(renderer.cache.contains(7, 5));
 
         // Pan to the top-left corner of the image.
         vp.center_x = 300.0;
         vp.center_y = 200.0;
-        let stats = renderer.render(&mut fb, &vp, scale, None).unwrap();
+        let stats = renderer.render(&mut fb, &vp, scale, None);
         let visible = vp
             .visible_tile_range(512, 8688, 5792, fb_w, fb_h, scale)
             .unwrap();
@@ -845,7 +942,7 @@ mod tests {
         let mut fb = Framebuffer::new(fb_w, fb_h);
         let mut zoomed = vp;
         zoomed.zoom = 1.0;
-        renderer.render(&mut fb, &zoomed, 2.0, None).unwrap();
+        renderer.render(&mut fb, &zoomed, 2.0, None);
         assert!(!renderer.cache.is_empty());
 
         let (ow, oh) = (128_u32, 128_u32);
@@ -855,9 +952,7 @@ mod tests {
             .cycle()
             .take((ow * oh * 4) as usize)
             .collect();
-        let stats = renderer
-            .render(&mut fb, &vp, 2.0, Some((&overview, (ow, oh))))
-            .unwrap();
+        let stats = renderer.render(&mut fb, &vp, 2.0, Some((&overview, (ow, oh))));
         assert!(stats.overview_used);
         assert_eq!(stats.drawn_tiles, 0);
         assert_eq!(stats.resident_tiles, 0);
@@ -884,7 +979,7 @@ mod tests {
         vp.center_y = 512.07;
         let mut fb = Framebuffer::new(fb_w, fb_h);
 
-        let stats = renderer.render(&mut fb, &vp, 1.0, None).unwrap();
+        let stats = renderer.render(&mut fb, &vp, 1.0, None);
         assert_eq!(stats.visible_tiles, 4);
         assert_eq!(stats.drawn_tiles, 4);
         assert_eq!(stats.resident_tiles, 1);
@@ -906,13 +1001,14 @@ mod tests {
         let mut fb = Framebuffer::new(200, 200);
         let mut vp = Viewport::new(1024, 1024);
         vp.zoom = 1.0;
-        renderer.render(&mut fb, &vp, 1.0, None).unwrap();
+        renderer.render(&mut fb, &vp, 1.0, None);
         assert!(!renderer.cache.is_empty());
 
         vp.center_x = 5000.0;
         vp.center_y = 5000.0;
-        let stats = renderer.render(&mut fb, &vp, 1.0, None).unwrap();
-        assert_eq!(stats, StreamStats::default());
+        let stats = renderer.render(&mut fb, &vp, 1.0, None);
+        assert_eq!(stats.stats, StreamStats::default());
+        assert!(stats.tile_errors.is_empty());
         assert!(renderer.cache.is_empty());
     }
 
@@ -949,14 +1045,14 @@ mod tests {
         let mut fb = Framebuffer::new(fb_w, fb_h);
 
         for (step, vp) in viewports.iter().enumerate() {
-            dirty_renderer.render_dirty(&mut fb, vp, scale, ov).unwrap();
+            dirty_renderer.render_dirty(&mut fb, vp, scale, ov);
             let _ = fb.take_dirty_rect();
 
             let (grid2, decoder2) = solid_2x2_image();
             let mut fresh =
                 StreamRenderer::new(grid2, decoder2, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
             let mut full_fb = Framebuffer::new(fb_w, fb_h);
-            fresh.render(&mut full_fb, vp, scale, ov).unwrap();
+            fresh.render(&mut full_fb, vp, scale, ov);
 
             if fb.rgba() != full_fb.rgba() {
                 let mut diffs = 0;
@@ -996,5 +1092,116 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// M1-24: a missing tile (`Err` from the decoder) and a corrupt tile (wrong buffer
+    /// size) degrade to `PLACEHOLDER_RGB` in their own regions, are reported in
+    /// `RenderReport::tile_errors`, do not stop healthy tiles from drawing, and clear
+    /// once a later render succeeds.
+    #[test]
+    fn missing_and_corrupt_tiles_degrade_to_placeholder_and_report_errors() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct FlakyDecoder {
+            missing: (u32, u32),
+            short_buffer: (u32, u32),
+            broken: Arc<AtomicBool>,
+        }
+
+        impl TileDecoder for FlakyDecoder {
+            fn decode_tile(&mut self, grid: &TileGrid, tx: u32, ty: u32) -> io::Result<TileData> {
+                let (x, y) = grid.tile_origin(tx, ty);
+                let (width, height) = grid.tile_dims(tx, ty);
+                if self.broken.load(Ordering::Relaxed) {
+                    if (tx, ty) == self.missing {
+                        return Err(io::Error::new(
+                            io::ErrorKind::NotFound,
+                            "tile_0_0.rgba: No such file or directory",
+                        ));
+                    }
+                    if (tx, ty) == self.short_buffer {
+                        return Ok(TileData {
+                            x,
+                            y,
+                            width,
+                            height,
+                            rgba: vec![0_u8; 64].into(),
+                        });
+                    }
+                }
+                Ok(TileData {
+                    x,
+                    y,
+                    width,
+                    height,
+                    rgba: vec![[10, 200, 30, 255]; width as usize * height as usize]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<u8>>()
+                        .into(),
+                })
+            }
+        }
+
+        let grid = TileGrid::new(1024, 1024, 512);
+        let broken = Arc::new(AtomicBool::new(true));
+        let decoder = FlakyDecoder {
+            missing: (0, 0),
+            short_buffer: (1, 1),
+            broken: Arc::clone(&broken),
+        };
+        let mut renderer = StreamRenderer::new(grid, decoder, 16 * 1024 * 1024);
+        let mut fb = Framebuffer::new(1400, 1200);
+        let mut vp = Viewport::new(1024, 1024);
+        vp.zoom = 1.0;
+        vp.center_x = 512.0;
+        vp.center_y = 512.0;
+
+        let report = renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert_eq!(report.tile_errors.len(), 2, "two bad tiles reported");
+        assert_eq!(report.drawn_tiles, 2, "two healthy tiles still drawn");
+        let messages: String = report
+            .tile_errors
+            .iter()
+            .map(|err| format!("{}:{} {};", err.tx, err.ty, err.message))
+            .collect();
+        assert!(messages.contains("No such file or directory"), "{messages}");
+        assert!(messages.contains("decoded to 64 bytes"), "{messages}");
+
+        for (tx, ty) in [(0, 0), (1, 1)] {
+            let (x, y) = grid.tile_origin(tx, ty);
+            let (w, h) = grid.tile_dims(tx, ty);
+            let dest = vp
+                .tile_dest_rect(ImageRect::new(x, y, w, h), (1400, 1200), 1.0)
+                .expect("tile visible");
+            let cx = (dest.x0 + dest.x1) / 2;
+            let cy = (dest.y0 + dest.y1) / 2;
+            assert_eq!(
+                fb.pixel(cx, cy),
+                Some([
+                    PLACEHOLDER_RGB[0],
+                    PLACEHOLDER_RGB[1],
+                    PLACEHOLDER_RGB[2],
+                    255
+                ]),
+                "placeholder painted for tile ({tx}, {ty})"
+            );
+        }
+
+        // An idle frame (after the shell uploads the dirty region) keeps reporting the
+        // unresolved failures (placeholder still on canvas).
+        assert!(fb.take_dirty_rect().is_some());
+        let idle = renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert_eq!(idle.drawn_tiles, 0);
+        assert_eq!(idle.tile_errors, report.tile_errors);
+
+        // Recovery: once tiles decode cleanly again, a repaint clears placeholders and errors.
+        broken.store(false, Ordering::Relaxed);
+        renderer.render(&mut fb, &vp, 1.0, None);
+        let clean = renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert!(clean.tile_errors.is_empty());
+        let healthy = fb.pixel(300, 300).expect("inside image");
+        assert_eq!(healthy, [10, 200, 30, 255]);
     }
 }

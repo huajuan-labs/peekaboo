@@ -16,9 +16,9 @@ use crate::thumb::ThumbnailImage;
 /// Extensions listed in the thumbnail strip. JPEG/PNG decode in-process; the remaining
 /// families are decoded by the platform OS codec (macOS ImageIO) when the shell asks for
 /// their thumbnails, and fail with a clear unsupported-format error elsewhere.
-const SUPPORTED_EXTENSIONS: [&str; 16] = [
+const SUPPORTED_EXTENSIONS: [&str; 23] = [
     "jpg", "jpeg", "png", "heic", "heif", "avif", "webp", "jxl", "cr2", "cr3", "nef", "arw", "dng",
-    "raf", "rw2", "orf",
+    "raf", "rw2", "orf", "gif", "tiff", "tif", "bmp", "ico", "psd", "svg",
 ];
 
 /// True when `name` has a supported image extension (case-insensitive).
@@ -479,6 +479,11 @@ mod tests {
         assert!(is_supported_image_name("anim.webp"));
         assert!(is_supported_image_name("shot.dng"));
         assert!(is_supported_image_name("raw.ORF"));
+        assert!(is_supported_image_name("anim.GIF"));
+        assert!(is_supported_image_name("scan.tiff"));
+        assert!(is_supported_image_name("icon.ico"));
+        assert!(is_supported_image_name("design.psd"));
+        assert!(is_supported_image_name("vector.svg"));
         assert!(!is_supported_image_name("notes.txt"));
         assert!(!is_supported_image_name("no-extension"));
     }

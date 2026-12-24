@@ -48,7 +48,10 @@ pub use ops::{convert_image, convert_image_with_profile, convert_image_with_quot
 pub use prepared::PreparedImage;
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};
 pub use render::{BACKGROUND_RGB, Framebuffer, StagingFrame, TileRef, blit_overview, blit_tile};
-pub use stream::{NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, StreamRenderer, StreamStats};
+pub use stream::{
+    NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, PLACEHOLDER_RGB, RenderReport, StreamRenderer,
+    StreamStats, TileRenderError,
+};
 pub use streaming::RowStream;
 pub use strip::{
     FolderGroup, StripScan, ThumbnailCache, ThumbnailCacheStats, ThumbnailStrip,
