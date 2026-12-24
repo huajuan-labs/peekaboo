@@ -722,7 +722,17 @@ impl ShellView {
                             .child(format!("{}%", self.state.zoom_percent())),
                     )
                     .child(self.toolbar_button("zoom-in", "+", Command::ZoomIn, cx))
-                    .child(self.toolbar_button("rotate", "旋转", Command::RotateCw, cx)),
+                    .child(self.toolbar_button("rotate", "旋转", Command::RotateCw, cx))
+                    .child(self.toolbar_button(
+                        "toggle-sidebar",
+                        if self.state.sidebar_visible() {
+                            "收起信息"
+                        } else {
+                            "信息"
+                        },
+                        Command::ToggleSidebar,
+                        cx,
+                    )),
             )
     }
 
@@ -1240,7 +1250,12 @@ impl Render for ShellView {
         let viewport = window.viewport_size();
         let win_w = viewport.width.to_f64() as f32;
         let win_h = viewport.height.to_f64() as f32;
-        let canvas_w = (win_w - theme::SIDEBAR_INFO_WIDTH).max(1.0);
+        let sidebar_w = if self.state.sidebar_visible() {
+            theme::SIDEBAR_INFO_WIDTH
+        } else {
+            0.0
+        };
+        let canvas_w = (win_w - sidebar_w).max(1.0);
         let canvas_h = (win_h - theme::TITLEBAR_HEIGHT - theme::THUMBNAIL_STRIP_HEIGHT).max(1.0);
         let fb_w = (canvas_w * scale).round().max(1.0) as u32;
         let fb_h = (canvas_h * scale).round().max(1.0) as u32;
@@ -1274,7 +1289,11 @@ impl Render for ShellView {
                     .min_h(px(0.0))
                     .overflow_hidden()
                     .child(self.canvas(cx))
-                    .child(self.sidebar()),
+                    .child(if self.state.sidebar_visible() {
+                        self.sidebar().into_any_element()
+                    } else {
+                        div().into_any_element()
+                    }),
             )
             .child(self.thumbnail_strip(cx, win_w))
     }

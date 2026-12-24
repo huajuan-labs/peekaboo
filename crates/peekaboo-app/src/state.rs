@@ -32,6 +32,7 @@ pub enum Command {
     PanDown,
     PrevThumbnail,
     NextThumbnail,
+    ToggleSidebar,
     Quit,
 }
 
@@ -50,6 +51,7 @@ impl Command {
             "down" => Some(Command::PanDown),
             "[" | "pageup" => Some(Command::PrevThumbnail),
             "]" | "pagedown" => Some(Command::NextThumbnail),
+            "tab" => Some(Command::ToggleSidebar),
             "escape" => Some(Command::Quit),
             _ => None,
         }
@@ -138,6 +140,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::NextThumbnail,
     },
     Shortcut {
+        key: "Tab",
+        label: "收起/展开信息栏",
+        command: Command::ToggleSidebar,
+    },
+    Shortcut {
         key: "Esc",
         label: "关闭",
         command: Command::Quit,
@@ -165,6 +172,8 @@ pub struct ShellState {
     open_error: Option<String>,
     strip: Option<ThumbnailStrip>,
     strip_error: bool,
+    /// Whether the info sidebar is shown; toggled by `Tab` / the toolbar button.
+    sidebar_visible: bool,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -188,7 +197,17 @@ impl ShellState {
             open_error: None,
             strip: None,
             strip_error: false,
+            sidebar_visible: true,
         }
+    }
+
+    pub fn sidebar_visible(&self) -> bool {
+        self.sidebar_visible
+    }
+
+    pub fn toggle_sidebar(&mut self) -> bool {
+        self.sidebar_visible = !self.sidebar_visible;
+        self.sidebar_visible
     }
 
     /// Opens a prepared tile directory (manifest + raw tiles + overview) through core.
@@ -578,6 +597,10 @@ impl ShellState {
     pub fn apply(&mut self, command: Command) -> bool {
         match command {
             Command::Quit => return false,
+            Command::ToggleSidebar => {
+                self.toggle_sidebar();
+                return true;
+            }
             Command::PrevThumbnail => return self.step_thumbnail(-1),
             Command::NextThumbnail => return self.step_thumbnail(1),
             Command::PanLeft => return self.pan_by(ARROW_PAN_STEP, 0.0),
@@ -613,6 +636,7 @@ impl ShellState {
             | Command::PanRight
             | Command::PanUp
             | Command::PanDown
+            | Command::ToggleSidebar
             | Command::Quit => unreachable!("handled above"),
         }
         self.viewport.clamp_center(image_w, image_h);
@@ -713,6 +737,7 @@ mod tests {
             Command::PanDown,
             Command::PrevThumbnail,
             Command::NextThumbnail,
+            Command::ToggleSidebar,
             Command::Quit,
         ] {
             assert!(
@@ -732,8 +757,19 @@ mod tests {
         assert_eq!(Command::from_key("down"), Some(Command::PanDown));
         assert_eq!(Command::from_key("["), Some(Command::PrevThumbnail));
         assert_eq!(Command::from_key("]"), Some(Command::NextThumbnail));
+        assert_eq!(Command::from_key("tab"), Some(Command::ToggleSidebar));
         assert_eq!(Command::from_key("escape"), Some(Command::Quit));
         assert_eq!(Command::from_key("q"), None);
+    }
+
+    #[test]
+    fn sidebar_toggles_visible_and_back_without_touching_the_image() {
+        let mut state = ShellState::new(Profile::Default);
+        assert!(state.sidebar_visible());
+        assert!(state.apply(Command::ToggleSidebar));
+        assert!(!state.sidebar_visible());
+        assert!(state.apply(Command::ToggleSidebar));
+        assert!(state.sidebar_visible());
     }
 
     #[test]
