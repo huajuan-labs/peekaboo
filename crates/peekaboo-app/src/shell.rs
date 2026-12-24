@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Application, Bounds, ClickEvent, Context, FocusHandle, FontWeight,
@@ -22,7 +23,10 @@ use peekaboo_core::{
 };
 
 use crate::parent_dir;
-use crate::state::{Command, SHORTCUTS, ShellState, zoom_factor_from_scroll};
+use crate::state::{
+    Command, SHORTCUTS, ScrollMode, ShellState, StripPosition, scroll_navigation_step,
+    zoom_factor_from_scroll,
+};
 use crate::theme;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
@@ -37,11 +41,13 @@ pub fn run(
     open_path: Option<PathBuf>,
     no_cache: bool,
     debug: bool,
+    view: crate::state::ViewConfig,
 ) -> Result<(), Box<dyn Error>> {
     let mut state = ShellState::new(profile);
     if debug {
         state.set_show_debug(true);
     }
+    state.apply_view_config(view);
     if let Some(dir) = &cache_dir {
         state.open_prepared(dir)?;
     }
@@ -98,9 +104,17 @@ pub fn run(
             },
             |window, cx| {
                 let os_open = Arc::clone(&os_open_paths);
+                if state.immersive() {
+                    window.toggle_fullscreen();
+                }
                 cx.new(|cx| {
                     let mut view = ShellView::new(state, cache, cx);
                     view.os_open_paths = Some(os_open);
+                    view.immersive_toggle_at = if view.state.immersive() {
+                        Some(Instant::now())
+                    } else {
+                        None
+                    };
                     view.focus_handle.focus(window);
                     view
                 })
@@ -143,6 +157,14 @@ struct ShellView {
     drag_last: Option<Point<Pixels>>,
     /// Paths delivered via macOS LaunchServices / OS file association (`open -a`, Finder).
     os_open_paths: Option<Arc<std::sync::Mutex<Vec<PathBuf>>>>,
+    /// Immersive chrome is revealed while the pointer hovers near the top edge.
+    immersive_reveal: bool,
+    /// Time of the last fullscreen toggle, used to ignore native transition frames.
+    immersive_toggle_at: Option<Instant>,
+    /// Accumulator for wheel/trackpad image navigation.
+    scroll_accum: f32,
+    /// Timestamp of the last image navigation step (debounces momentum scrolling).
+    last_scroll_step: Option<Instant>,
     focus_handle: FocusHandle,
 }
 
@@ -166,12 +188,32 @@ impl ShellView {
             reveal_selection: false,
             drag_last: None,
             os_open_paths: None,
+            immersive_reveal: false,
+            immersive_toggle_at: None,
+            scroll_accum: 0.0,
+            last_scroll_step: None,
             focus_handle: cx.focus_handle(),
         }
     }
 
     fn dispatch(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if command == Command::ToggleFullscreen {
+            window.toggle_fullscreen();
+            self.state.toggle_immersive();
+            self.immersive_reveal = false;
+            self.immersive_toggle_at = Some(Instant::now());
+            cx.notify();
+            return;
+        }
         if command == Command::Quit {
+            if self.state.immersive() {
+                window.toggle_fullscreen();
+                self.state.set_immersive(false);
+                self.immersive_reveal = false;
+                self.immersive_toggle_at = Some(Instant::now());
+                cx.notify();
+                return;
+            }
             cx.quit();
             return;
         }
@@ -181,6 +223,9 @@ impl ShellView {
                 if let Some(path) = self.state.selected_thumbnail_path() {
                     self.request_open(path, cx);
                 }
+            }
+            if matches!(command, Command::ToggleStrip | Command::CycleStripPosition) {
+                self.reveal_selection = true;
             }
             if self.state.needs_render()
                 && let Some(dirty) = self.state.render_frame()
@@ -381,6 +426,31 @@ impl ShellView {
             .max(1.0)
     }
 
+    fn strip_viewport_height(win_h: f32) -> f32 {
+        (win_h
+            - theme::TITLEBAR_HEIGHT
+            - theme::THUMBNAIL_STRIP_HEIGHT * 0.5
+            - theme::THUMBNAIL_PADDING * 2.0)
+            .max(1.0)
+    }
+
+    fn strip_viewport(&self, win_w: f32, win_h: f32) -> f32 {
+        if self.state.strip_position().is_vertical() {
+            Self::strip_viewport_height(win_h)
+        } else {
+            Self::strip_viewport_width(win_w)
+        }
+    }
+
+    fn strip_offset(&self) -> f32 {
+        let offset = if self.state.strip_position().is_vertical() {
+            self.strip_scroll.offset().y
+        } else {
+            self.strip_scroll.offset().x
+        };
+        -offset.to_f64() as f32
+    }
+
     fn strip_extent() -> f32 {
         theme::THUMBNAIL_SIZE + theme::THUMBNAIL_GAP
     }
@@ -388,7 +458,13 @@ impl ShellView {
     /// Loads the folder index in the background, keeps the selected thumbnail visible,
     /// prunes GPU textures for evicted cache entries and starts decodes for the visible
     /// window only. Runs once per rendered frame.
-    fn update_thumbnails(&mut self, window: &mut Window, cx: &mut Context<Self>, win_w: f32) {
+    fn update_thumbnails(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        win_w: f32,
+        win_h: f32,
+    ) {
         if let Some(dir) = self.state.folder().map(Path::to_path_buf)
             && self.state.strip().is_none()
             && !self.state.strip_error()
@@ -427,26 +503,31 @@ impl ShellView {
             task.detach();
         }
 
-        let viewport_w = Self::strip_viewport_width(win_w);
+        let viewport_len = self.strip_viewport(win_w, win_h);
         let extent = Self::strip_extent();
+        let vertical = self.state.strip_position().is_vertical();
 
         if self.reveal_selection {
             if let Some(strip) = self.state.strip()
                 && let Some(index) = strip.selected()
             {
-                let offset = -self.strip_scroll.offset().x.to_f64() as f32;
-                let item_left = index as f32 * extent;
-                let item_right = item_left + theme::THUMBNAIL_SIZE;
-                let max_scroll = (strip.len() as f32 * extent - viewport_w).max(0.0);
-                let target = if item_left < offset {
-                    item_left
-                } else if item_right > offset + viewport_w {
-                    (item_right + theme::THUMBNAIL_GAP - viewport_w).max(0.0)
+                let offset = self.strip_offset();
+                let item_start = index as f32 * extent;
+                let item_end = item_start + theme::THUMBNAIL_SIZE;
+                let max_scroll = (strip.len() as f32 * extent - viewport_len).max(0.0);
+                let target = if item_start < offset {
+                    item_start
+                } else if item_end > offset + viewport_len {
+                    (item_end + theme::THUMBNAIL_GAP - viewport_len).max(0.0)
                 } else {
                     offset
                 };
-                self.strip_scroll
-                    .set_offset(point(px(-target.clamp(0.0, max_scroll)), px(0.0)));
+                let target = target.clamp(0.0, max_scroll);
+                self.strip_scroll.set_offset(if vertical {
+                    point(px(0.0), px(-target))
+                } else {
+                    point(px(-target), px(0.0))
+                });
             }
             self.reveal_selection = false;
         }
@@ -473,9 +554,9 @@ impl ShellView {
             let Some(strip) = self.state.strip() else {
                 return;
             };
-            let offset = -self.strip_scroll.offset().x.to_f64() as f32;
+            let offset = self.strip_offset();
             (
-                strip.visible_range(offset, viewport_w, extent, STRIP_OVERSCAN),
+                strip.visible_range(offset, viewport_len, extent, STRIP_OVERSCAN),
                 strip.thumb_px(),
             )
         };
@@ -622,6 +703,14 @@ impl ShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.state.immersive() {
+            let y = event.position.y.to_f64() as f32;
+            let reveal = y <= theme::TITLEBAR_HEIGHT + theme::SPACE_3;
+            if reveal != self.immersive_reveal {
+                self.immersive_reveal = reveal;
+                cx.notify();
+            }
+        }
         let Some(last) = self.drag_last else {
             return;
         };
@@ -645,15 +734,48 @@ impl ShellView {
     fn on_canvas_scroll_wheel(
         &mut self,
         event: &ScrollWheelEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let delta_y = match event.delta {
-            ScrollDelta::Pixels(p) => p.y.to_f64() as f32,
-            ScrollDelta::Lines(p) => p.y,
-        };
         // macOS delivers trackpad magnification as a ctrl-modified scroll wheel event.
         let pinch = event.modifiers.control;
+        let (delta_x, delta_y) = match event.delta {
+            ScrollDelta::Pixels(p) => (p.x.to_f64() as f32, p.y.to_f64() as f32),
+            ScrollDelta::Lines(p) => (p.x, p.y),
+        };
+        let navigate = match self.state.scroll_mode() {
+            ScrollMode::Smart => !pinch && !event.modifiers.platform,
+            ScrollMode::Zoom => false,
+            ScrollMode::Navigate => !pinch,
+        };
+        if navigate {
+            let step = scroll_navigation_step(
+                delta_x,
+                delta_y,
+                event.delta.precise(),
+                &mut self.scroll_accum,
+            );
+            if step != 0 {
+                let now = Instant::now();
+                let throttled = self
+                    .last_scroll_step
+                    .is_some_and(|last| now.duration_since(last) < Duration::from_millis(180));
+                if !throttled {
+                    self.last_scroll_step = Some(now);
+                    self.dispatch(
+                        if step > 0 {
+                            Command::NextThumbnail
+                        } else {
+                            Command::PrevThumbnail
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            }
+            return;
+        }
+        self.scroll_accum = 0.0;
         let factor = zoom_factor_from_scroll(delta_y, event.delta.precise(), pinch);
         let anchor = (
             event.position.x.to_f64() as f32,
@@ -664,7 +786,10 @@ impl ShellView {
         }
     }
 
-    fn titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn titlebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.state.immersive() && !self.immersive_reveal {
+            return div().h(px(0.0)).into_any_element();
+        }
         let (title, subtitle) = match &self.state.info {
             Some(info) => (
                 file_name(&info.path),
@@ -735,6 +860,7 @@ impl ShellView {
                         cx,
                     )),
             )
+            .into_any_element()
     }
 
     fn toolbar_button(
@@ -765,6 +891,44 @@ impl ShellView {
                 this.dispatch(command, window, cx);
             }))
             .child(label)
+    }
+
+    fn setting_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: &'static str,
+        command: Command,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .px(px(theme::SPACE_2))
+            .py(px(theme::SPACE_1_5))
+            .rounded_md()
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                this.dispatch(command, window, cx);
+            }))
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_BODY))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(value),
+            )
+            .into_any_element()
     }
 
     fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -874,7 +1038,7 @@ impl ShellView {
         )
     }
 
-    fn sidebar(&self) -> impl IntoElement {
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let info_body: AnyElement = match &self.state.info {
             Some(info) => div()
                 .flex()
@@ -969,7 +1133,51 @@ impl ShellView {
                 .child(keycap(shortcut.key))
         });
 
-        let mut sections: Vec<AnyElement> = vec![section("图像信息", info_body).into_any_element()];
+        let view_settings = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_1))
+            .child(self.setting_row(
+                "setting-strip",
+                "缩略图栏",
+                if self.state.strip_visible() {
+                    "显示"
+                } else {
+                    "隐藏"
+                },
+                Command::ToggleStrip,
+                cx,
+            ))
+            .child(self.setting_row(
+                "setting-strip-position",
+                "缩略图位置",
+                self.state.strip_position().label(),
+                Command::CycleStripPosition,
+                cx,
+            ))
+            .child(self.setting_row(
+                "setting-wheel-mode",
+                "滚轮模式",
+                self.state.scroll_mode().short_label(),
+                Command::CycleScrollMode,
+                cx,
+            ))
+            .child(self.setting_row(
+                "setting-fullscreen",
+                "沉浸全屏",
+                if self.state.immersive() {
+                    "退出"
+                } else {
+                    "进入"
+                },
+                Command::ToggleFullscreen,
+                cx,
+            ));
+
+        let mut sections: Vec<AnyElement> = vec![
+            section("视图与交互", view_settings).into_any_element(),
+            section("图像信息", info_body).into_any_element(),
+        ];
         if let Some(exif) = self.state.exif() {
             let rows = exif
                 .entries
@@ -1040,7 +1248,7 @@ impl ShellView {
             )
     }
 
-    fn thumbnail_strip(&self, cx: &mut Context<Self>, win_w: f32) -> impl IntoElement {
+    fn thumbnail_strip(&self, cx: &mut Context<Self>, win_w: f32, win_h: f32) -> impl IntoElement {
         let strip = self.state.strip();
         let (count, empty_hint) = match strip {
             Some(strip) if !strip.is_empty() => (
@@ -1059,6 +1267,7 @@ impl ShellView {
             ),
         };
 
+        let vertical = self.state.strip_position().is_vertical();
         let label = div()
             .flex()
             .flex_col()
@@ -1079,14 +1288,15 @@ impl ShellView {
                     .child(count),
             );
 
-        let viewport_w = Self::strip_viewport_width(win_w);
+        let viewport_len = self.strip_viewport(win_w, win_h);
         let extent = Self::strip_extent();
+        let offset = self.strip_offset();
         let body: AnyElement = match strip {
             Some(strip) if !strip.is_empty() => {
-                let offset = -self.strip_scroll.offset().x.to_f64() as f32;
-                let range = strip.visible_range(offset, viewport_w, extent, STRIP_OVERSCAN);
-                let total_w = strip.len() as f32 * extent;
+                let range = strip.visible_range(offset, viewport_len, extent, STRIP_OVERSCAN);
+                let total_len = strip.len() as f32 * extent;
                 let selected = strip.selected();
+                let cross_center = (theme::THUMBNAIL_STRIP_HEIGHT - theme::THUMBNAIL_SIZE) / 2.0;
                 let mut items: Vec<AnyElement> = Vec::new();
                 for index in range {
                     let image = strip
@@ -1106,58 +1316,73 @@ impl ShellView {
                             .bg(rgb(theme::BG_CONTROL))
                             .into_any_element(),
                     };
-                    items.push(
-                        div()
-                            .id(("thumb", index))
-                            .absolute()
-                            .left(px(index as f32 * extent))
-                            .top(px(
-                                (theme::THUMBNAIL_STRIP_HEIGHT - theme::THUMBNAIL_SIZE) / 2.0
-                            ))
-                            .size(px(theme::THUMBNAIL_SIZE))
-                            .rounded(px(theme::RADIUS_SM))
-                            .border_2()
-                            .border_color(rgb(if is_selected {
-                                theme::ACCENT
-                            } else {
-                                theme::BG_PANEL
-                            }))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
-                                if this.state.select_thumbnail(index) {
-                                    if let Some(path) = this.state.selected_thumbnail_path() {
-                                        this.request_open(path, cx);
-                                    }
-                                    cx.notify();
+                    let mut item = div()
+                        .id(("thumb", index))
+                        .absolute()
+                        .size(px(theme::THUMBNAIL_SIZE))
+                        .rounded(px(theme::RADIUS_SM))
+                        .border_2()
+                        .border_color(rgb(if is_selected {
+                            theme::ACCENT
+                        } else {
+                            theme::BG_PANEL
+                        }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                            if this.state.select_thumbnail(index) {
+                                if let Some(path) = this.state.selected_thumbnail_path() {
+                                    this.request_open(path, cx);
                                 }
-                            }))
-                            .child(thumb)
-                            .into_any_element(),
-                    );
+                                cx.notify();
+                            }
+                        }))
+                        .child(thumb);
+                    item = if vertical {
+                        item.top(px(index as f32 * extent)).left(px(cross_center))
+                    } else {
+                        item.left(px(index as f32 * extent)).top(px(cross_center))
+                    };
+                    items.push(item.into_any_element());
                 }
-                div()
+                let inner = if vertical {
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px(total_len.max(viewport_len)))
+                        .flex_shrink_0()
+                        .children(items)
+                } else {
+                    div()
+                        .relative()
+                        .h_full()
+                        .w(px(total_len.max(viewport_len)))
+                        .flex_shrink_0()
+                        .children(items)
+                };
+                let mut scroll = div()
                     .id("thumbnail-strip-scroll")
                     .flex()
-                    .flex_row()
                     .flex_1()
-                    .h_full()
-                    .min_w(px(0.0))
-                    .overflow_x_scroll()
-                    .track_scroll(&self.strip_scroll)
-                    .child(
-                        div()
-                            .relative()
-                            .h_full()
-                            .w(px(total_w.max(viewport_w)))
-                            .flex_shrink_0()
-                            .children(items),
-                    )
-                    .into_any_element()
+                    .track_scroll(&self.strip_scroll);
+                scroll = if vertical {
+                    scroll
+                        .flex_col()
+                        .w_full()
+                        .h_full()
+                        .min_h(px(0.0))
+                        .overflow_y_scroll()
+                } else {
+                    scroll
+                        .flex_row()
+                        .h_full()
+                        .min_w(px(0.0))
+                        .overflow_x_scroll()
+                };
+                scroll.child(inner).into_any_element()
             }
             _ => div()
                 .flex()
                 .flex_1()
-                .h_full()
                 .items_center()
                 .min_w(px(0.0))
                 .text_size(px(theme::TYPE_CAPTION))
@@ -1166,20 +1391,30 @@ impl ShellView {
                 .into_any_element(),
         };
 
-        div()
+        let mut strip_div = div()
             .flex()
-            .flex_row()
             .items_center()
             .gap(px(theme::SPACE_3))
-            .w_full()
-            .h(px(theme::THUMBNAIL_STRIP_HEIGHT))
             .flex_shrink_0()
             .bg(rgb(theme::BG_PANEL))
-            .border_t_1()
             .border_color(rgb(theme::BORDER_SUBTLE))
-            .px(px(theme::THUMBNAIL_PADDING))
+            .p(px(theme::THUMBNAIL_PADDING))
             .child(label)
-            .child(body)
+            .child(body);
+        strip_div = if vertical {
+            strip_div
+                .flex_col()
+                .w(px(theme::THUMBNAIL_STRIP_HEIGHT))
+                .h_full()
+                .border_r_1()
+        } else {
+            strip_div
+                .flex_row()
+                .w_full()
+                .h(px(theme::THUMBNAIL_STRIP_HEIGHT))
+                .border_t_1()
+        };
+        strip_div
     }
 }
 
@@ -1249,17 +1484,47 @@ impl Render for ShellView {
         if let Some(path) = self.state.take_pending_open() {
             self.request_open(path, cx);
         }
+        // Sync immersive state when fullscreen was toggled outside our shortcuts
+        // (green traffic light / macOS Esc), ignoring transient animation frames.
+        if let Some(toggled_at) = self.immersive_toggle_at
+            && toggled_at.elapsed() > Duration::from_millis(1200)
+        {
+            self.immersive_toggle_at = None;
+        }
+        if self.immersive_toggle_at.is_none() && window.is_fullscreen() != self.state.immersive() {
+            self.state.set_immersive(window.is_fullscreen());
+            self.immersive_reveal = false;
+        }
+
         let scale = window.scale_factor();
         let viewport = window.viewport_size();
         let win_w = viewport.width.to_f64() as f32;
         let win_h = viewport.height.to_f64() as f32;
-        let sidebar_w = if self.state.sidebar_visible() {
+        let immersive = self.state.immersive();
+        let titlebar_h = if immersive && !self.immersive_reveal {
+            0.0
+        } else {
+            theme::TITLEBAR_HEIGHT
+        };
+        let strip_visible = self.state.strip_visible() && !immersive;
+        let strip_position = self.state.strip_position();
+        let strip_side = if strip_visible && strip_position.is_vertical() {
+            theme::THUMBNAIL_STRIP_HEIGHT
+        } else {
+            0.0
+        };
+        let strip_bottom = if strip_visible && !strip_position.is_vertical() {
+            theme::THUMBNAIL_STRIP_HEIGHT
+        } else {
+            0.0
+        };
+        let sidebar_w = if self.state.sidebar_visible() && !immersive {
             theme::SIDEBAR_INFO_WIDTH
         } else {
             0.0
         };
-        let canvas_w = (win_w - sidebar_w).max(1.0);
-        let canvas_h = (win_h - theme::TITLEBAR_HEIGHT - theme::THUMBNAIL_STRIP_HEIGHT).max(1.0);
+        let canvas_w = (win_w - sidebar_w - strip_side).max(1.0);
+        let canvas_h = (win_h - titlebar_h - strip_bottom).max(1.0);
         let fb_w = (canvas_w * scale).round().max(1.0) as u32;
         let fb_h = (canvas_h * scale).round().max(1.0) as u32;
         self.state.set_canvas(fb_w, fb_h, scale);
@@ -1268,10 +1533,22 @@ impl Render for ShellView {
         {
             self.upload(dirty, window);
         }
-        self.update_thumbnails(window, cx, win_w);
+        self.update_thumbnails(window, cx, win_w, win_h);
         self.update_histogram(cx);
 
-        div()
+        let mut row_children: Vec<AnyElement> = Vec::new();
+        if strip_visible && strip_position == StripPosition::Left {
+            row_children.push(self.thumbnail_strip(cx, win_w, win_h).into_any_element());
+        }
+        row_children.push(self.canvas(cx).into_any_element());
+        if self.state.sidebar_visible() && !immersive {
+            row_children.push(self.sidebar(cx).into_any_element());
+        }
+        if strip_visible && strip_position == StripPosition::Right {
+            row_children.push(self.thumbnail_strip(cx, win_w, win_h).into_any_element());
+        }
+
+        let mut root = div()
             .flex()
             .flex_col()
             .size_full()
@@ -1291,14 +1568,12 @@ impl Render for ShellView {
                     .w_full()
                     .min_h(px(0.0))
                     .overflow_hidden()
-                    .child(self.canvas(cx))
-                    .child(if self.state.sidebar_visible() {
-                        self.sidebar().into_any_element()
-                    } else {
-                        div().into_any_element()
-                    }),
-            )
-            .child(self.thumbnail_strip(cx, win_w))
+                    .children(row_children),
+            );
+        if strip_visible && !strip_position.is_vertical() {
+            root = root.child(self.thumbnail_strip(cx, win_w, win_h));
+        }
+        root
     }
 }
 

@@ -33,7 +33,94 @@ pub enum Command {
     PrevThumbnail,
     NextThumbnail,
     ToggleSidebar,
+    ToggleStrip,
+    CycleStripPosition,
+    CycleScrollMode,
+    ToggleFullscreen,
     Quit,
+}
+
+/// How wheel and trackpad gestures are interpreted on the canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollMode {
+    /// Trackpad pinch zooms; wheel / two-finger scroll switches images (default).
+    #[default]
+    Smart,
+    /// Every scroll gesture zooms; pinch also zooms.
+    Zoom,
+    /// Wheel / two-finger scroll switches images; pinch still zooms.
+    Navigate,
+}
+
+impl ScrollMode {
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Smart => "智能",
+            Self::Zoom => "缩放",
+            Self::Navigate => "切换",
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Smart => Self::Zoom,
+            Self::Zoom => Self::Navigate,
+            Self::Navigate => Self::Smart,
+        }
+    }
+}
+
+/// Where the thumbnail strip is docked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StripPosition {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+impl StripPosition {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bottom => "底部",
+            Self::Left => "左侧",
+            Self::Right => "右侧",
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Bottom => Self::Left,
+            Self::Left => Self::Right,
+            Self::Right => Self::Bottom,
+        }
+    }
+
+    pub fn is_vertical(self) -> bool {
+        !matches!(self, Self::Bottom)
+    }
+}
+
+/// Accumulates a scroll delta until it crosses one navigation threshold.
+/// Returns the number of images to step (usually -1, 0 or 1).
+pub fn scroll_navigation_step(delta_x: f32, delta_y: f32, precise: bool, accum: &mut f32) -> i32 {
+    let primary = if delta_y.abs() >= delta_x.abs() {
+        delta_y
+    } else {
+        delta_x
+    };
+    let scale = if precise { 1.0 } else { 48.0 };
+    *accum += primary * scale;
+    let threshold = 80.0;
+    if *accum >= threshold {
+        *accum -= threshold;
+        1
+    } else if *accum <= -threshold {
+        *accum += threshold;
+        -1
+    } else {
+        0
+    }
 }
 
 impl Command {
@@ -52,6 +139,10 @@ impl Command {
             "[" | "pageup" => Some(Command::PrevThumbnail),
             "]" | "pagedown" => Some(Command::NextThumbnail),
             "tab" => Some(Command::ToggleSidebar),
+            "s" => Some(Command::ToggleStrip),
+            "p" => Some(Command::CycleStripPosition),
+            "w" => Some(Command::CycleScrollMode),
+            "F" => Some(Command::ToggleFullscreen),
             "escape" => Some(Command::Quit),
             _ => None,
         }
@@ -145,11 +236,40 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::ToggleSidebar,
     },
     Shortcut {
+        key: "S",
+        label: "收起/展开缩略图栏",
+        command: Command::ToggleStrip,
+    },
+    Shortcut {
+        key: "P",
+        label: "缩略图栏位置（底/左/右）",
+        command: Command::CycleStripPosition,
+    },
+    Shortcut {
+        key: "W",
+        label: "滚轮模式（智能/缩放/切换）",
+        command: Command::CycleScrollMode,
+    },
+    Shortcut {
+        key: "⇧F",
+        label: "沉浸式全屏",
+        command: Command::ToggleFullscreen,
+    },
+    Shortcut {
         key: "Esc",
         label: "关闭",
         command: Command::Quit,
     },
 ];
+
+/// Launch-time view preferences (CLI / environment), all optional.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ViewConfig {
+    pub strip_visible: Option<bool>,
+    pub strip_position: Option<StripPosition>,
+    pub scroll_mode: Option<ScrollMode>,
+    pub immersive: bool,
+}
 
 /// Shell state: document metadata, the core viewport and the core framebuffer.
 pub struct ShellState {
@@ -178,6 +298,14 @@ pub struct ShellState {
     /// Whether developer-only diagnostics (memory budget breakdown) are shown in the
     /// sidebar. Enabled via `PEEKABOO_DEBUG=1` or `--debug`.
     show_debug: bool,
+    /// Whether the thumbnail strip is shown; toggled by `S` or the strip button.
+    strip_visible: bool,
+    /// Edge the thumbnail strip is docked to.
+    strip_position: StripPosition,
+    /// How wheel / trackpad scroll gestures are interpreted.
+    scroll_mode: ScrollMode,
+    /// Whether immersive fullscreen (chrome hidden) is active.
+    immersive: bool,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -205,6 +333,10 @@ impl ShellState {
             show_debug: std::env::var("PEEKABOO_DEBUG")
                 .map(|v| !v.is_empty() && v != "0" && v != "false")
                 .unwrap_or(false),
+            strip_visible: true,
+            strip_position: StripPosition::Bottom,
+            scroll_mode: ScrollMode::Smart,
+            immersive: false,
         }
     }
 
@@ -223,6 +355,73 @@ impl ShellState {
     pub fn toggle_sidebar(&mut self) -> bool {
         self.sidebar_visible = !self.sidebar_visible;
         self.sidebar_visible
+    }
+
+    pub fn strip_visible(&self) -> bool {
+        self.strip_visible
+    }
+
+    pub fn set_strip_visible(&mut self, visible: bool) {
+        self.strip_visible = visible;
+    }
+
+    pub fn toggle_strip(&mut self) -> bool {
+        self.strip_visible = !self.strip_visible;
+        self.strip_visible
+    }
+
+    pub fn strip_position(&self) -> StripPosition {
+        self.strip_position
+    }
+
+    pub fn set_strip_position(&mut self, position: StripPosition) {
+        self.strip_position = position;
+    }
+
+    pub fn cycle_strip_position(&mut self) -> StripPosition {
+        self.strip_position = self.strip_position.cycle();
+        self.strip_position
+    }
+
+    pub fn scroll_mode(&self) -> ScrollMode {
+        self.scroll_mode
+    }
+
+    pub fn set_scroll_mode(&mut self, mode: ScrollMode) {
+        self.scroll_mode = mode;
+    }
+
+    pub fn cycle_scroll_mode(&mut self) -> ScrollMode {
+        self.scroll_mode = self.scroll_mode.cycle();
+        self.scroll_mode
+    }
+
+    pub fn immersive(&self) -> bool {
+        self.immersive
+    }
+
+    pub fn set_immersive(&mut self, enabled: bool) {
+        self.immersive = enabled;
+    }
+
+    pub fn apply_view_config(&mut self, config: ViewConfig) {
+        if let Some(visible) = config.strip_visible {
+            self.set_strip_visible(visible);
+        }
+        if let Some(position) = config.strip_position {
+            self.set_strip_position(position);
+        }
+        if let Some(mode) = config.scroll_mode {
+            self.set_scroll_mode(mode);
+        }
+        if config.immersive {
+            self.set_immersive(true);
+        }
+    }
+
+    pub fn toggle_immersive(&mut self) -> bool {
+        self.immersive = !self.immersive;
+        self.immersive
     }
 
     /// Opens a prepared tile directory (manifest + raw tiles + overview) through core.
@@ -616,6 +815,22 @@ impl ShellState {
                 self.toggle_sidebar();
                 return true;
             }
+            Command::ToggleStrip => {
+                self.toggle_strip();
+                return true;
+            }
+            Command::CycleStripPosition => {
+                self.cycle_strip_position();
+                return true;
+            }
+            Command::CycleScrollMode => {
+                self.cycle_scroll_mode();
+                return true;
+            }
+            Command::ToggleFullscreen => {
+                self.toggle_immersive();
+                return true;
+            }
             Command::PrevThumbnail => return self.step_thumbnail(-1),
             Command::NextThumbnail => return self.step_thumbnail(1),
             Command::PanLeft => return self.pan_by(ARROW_PAN_STEP, 0.0),
@@ -652,6 +867,10 @@ impl ShellState {
             | Command::PanUp
             | Command::PanDown
             | Command::ToggleSidebar
+            | Command::ToggleStrip
+            | Command::CycleStripPosition
+            | Command::CycleScrollMode
+            | Command::ToggleFullscreen
             | Command::Quit => unreachable!("handled above"),
         }
         self.viewport.clamp_center(image_w, image_h);
@@ -754,6 +973,10 @@ mod tests {
             Command::PrevThumbnail,
             Command::NextThumbnail,
             Command::ToggleSidebar,
+            Command::ToggleStrip,
+            Command::CycleStripPosition,
+            Command::CycleScrollMode,
+            Command::ToggleFullscreen,
             Command::Quit,
         ] {
             assert!(
@@ -786,6 +1009,57 @@ mod tests {
         assert!(state.sidebar_visible());
         assert!(state.apply(Command::ToggleSidebar));
         assert!(!state.sidebar_visible());
+    }
+
+    #[test]
+    fn view_settings_cycle_and_toggle() {
+        let mut state = ShellState::new(Profile::Default);
+        assert!(state.strip_visible());
+        assert_eq!(state.strip_position(), StripPosition::Bottom);
+        assert_eq!(state.scroll_mode(), ScrollMode::Smart);
+        assert!(!state.immersive());
+
+        assert!(state.apply(Command::ToggleStrip));
+        assert!(!state.strip_visible());
+        assert!(state.apply(Command::ToggleStrip));
+        assert!(state.strip_visible());
+
+        assert!(state.apply(Command::CycleStripPosition));
+        assert_eq!(state.strip_position(), StripPosition::Left);
+        assert!(state.strip_position().is_vertical());
+        assert!(state.apply(Command::CycleStripPosition));
+        assert_eq!(state.strip_position(), StripPosition::Right);
+        assert!(state.apply(Command::CycleStripPosition));
+        assert_eq!(state.strip_position(), StripPosition::Bottom);
+
+        assert!(state.apply(Command::CycleScrollMode));
+        assert_eq!(state.scroll_mode(), ScrollMode::Zoom);
+        assert!(state.apply(Command::CycleScrollMode));
+        assert_eq!(state.scroll_mode(), ScrollMode::Navigate);
+        assert!(state.apply(Command::CycleScrollMode));
+        assert_eq!(state.scroll_mode(), ScrollMode::Smart);
+
+        assert!(state.apply(Command::ToggleFullscreen));
+        assert!(state.immersive());
+        assert!(state.apply(Command::ToggleFullscreen));
+        assert!(!state.immersive());
+    }
+
+    #[test]
+    fn scroll_navigation_step_accumulates_and_steps_once_per_threshold() {
+        let mut accum = 0.0;
+        assert_eq!(scroll_navigation_step(0.0, 30.0, true, &mut accum), 0);
+        assert_eq!(scroll_navigation_step(0.0, 30.0, true, &mut accum), 0);
+        assert_eq!(scroll_navigation_step(0.0, 30.0, true, &mut accum), 1);
+        assert_eq!(scroll_navigation_step(0.0, -30.0, true, &mut accum), 0);
+        assert_eq!(scroll_navigation_step(0.0, -30.0, true, &mut accum), 0);
+        assert_eq!(scroll_navigation_step(0.0, -30.0, true, &mut accum), -1);
+
+        // Discrete wheel lines and horizontal swipes also navigate.
+        let mut accum = 0.0;
+        assert_eq!(scroll_navigation_step(2.0, 0.0, false, &mut accum), 1);
+        let mut accum = 0.0;
+        assert_eq!(scroll_navigation_step(0.0, -2.0, false, &mut accum), -1);
     }
 
     #[test]

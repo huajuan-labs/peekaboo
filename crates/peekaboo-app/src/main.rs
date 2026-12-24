@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use peekaboo_core::Profile;
 
+use crate::state::{ScrollMode, StripPosition, ViewConfig};
+
 fn parent_dir(path: &Path) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     if parent.as_os_str().is_empty() {
@@ -27,13 +29,17 @@ fn parent_dir(path: &Path) -> PathBuf {
 const USAGE: &str = "\
 peekaboo-gui — 秒看 viewer shell
 
-Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy] [--debug]
+Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
+       [--strip bottom|left|right|none] [--wheel smart|zoom|navigate] [--immersive] [--debug]
        peekaboo-gui --version
 
 Options:
   PATH              image file or folder opened from the OS file association
   --cache-dir DIR   open a prepared tile directory (manifest.json + raw tiles + overview)
   --folder DIR      show the image thumbnails in DIR in the thumbnail strip
+  --strip POS       thumbnail strip: bottom (default), left, right, none
+  --wheel MODE      wheel/trackpad: smart (default, wheel switches + pinch zooms), zoom, navigate
+  --immersive       start in fullscreen immersive mode (chrome hidden)
   --no-cache        use a temporary ingest cache for this session (cleared on exit)
   --profile NAME    memory budget profile: lean, default (default), roomy
   --debug           show developer diagnostics (memory budget) in the info sidebar
@@ -48,6 +54,7 @@ struct Args {
     no_cache: bool,
     profile: Profile,
     debug: bool,
+    view: ViewConfig,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
@@ -55,6 +62,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
     let mut folder = None;
     let mut no_cache = false;
     let mut debug = false;
+    let mut immersive = false;
+    let mut strip = None;
+    let mut wheel = None;
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut profile = Profile::Default;
     while let Some(arg) = args.next() {
@@ -75,6 +85,34 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                 let dir = args.next().ok_or("--folder requires a directory")?;
                 folder = Some(PathBuf::from(dir));
             }
+            "--strip" => {
+                let name = args.next().ok_or("--strip requires a value")?;
+                strip = Some(match name.as_str() {
+                    "bottom" => (true, StripPosition::Bottom),
+                    "left" => (true, StripPosition::Left),
+                    "right" => (true, StripPosition::Right),
+                    "none" => (false, StripPosition::Bottom),
+                    other => {
+                        return Err(format!(
+                            "unknown strip position: {other} (expected bottom, left, right or none)"
+                        ));
+                    }
+                });
+            }
+            "--wheel" => {
+                let name = args.next().ok_or("--wheel requires a value")?;
+                wheel = Some(match name.as_str() {
+                    "smart" => ScrollMode::Smart,
+                    "zoom" => ScrollMode::Zoom,
+                    "navigate" => ScrollMode::Navigate,
+                    other => {
+                        return Err(format!(
+                            "unknown wheel mode: {other} (expected smart, zoom or navigate)"
+                        ));
+                    }
+                });
+            }
+            "--immersive" => immersive = true,
             "--no-cache" => no_cache = true,
             "--debug" => debug = true,
             "--profile" => {
@@ -110,6 +148,12 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
             folder = Some(parent_dir(path));
         }
     }
+    let view = ViewConfig {
+        strip_visible: strip.map(|(visible, _)| visible),
+        strip_position: strip.map(|(_, position)| position),
+        scroll_mode: wheel,
+        immersive,
+    };
     Ok(Some(Args {
         cache_dir,
         folder,
@@ -117,6 +161,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         no_cache,
         profile,
         debug,
+        view,
     }))
 }
 
@@ -141,6 +186,7 @@ fn main() {
             args.open_path,
             args.no_cache,
             args.debug,
+            args.view,
         ) {
             eprintln!("peekaboo-gui: {err}");
             std::process::exit(1);
@@ -216,6 +262,32 @@ mod tests {
 
         assert!(parse(&[&image_str, &dir_str]).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn parses_view_preferences_and_rejects_invalid_values() {
+        let args = parse(&["--strip", "left", "--wheel", "navigate", "--immersive"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(args.view.strip_visible, Some(true));
+        assert_eq!(args.view.strip_position, Some(StripPosition::Left));
+        assert_eq!(args.view.scroll_mode, Some(ScrollMode::Navigate));
+        assert!(args.view.immersive);
+
+        let args = parse(&["--strip", "none"]).unwrap().unwrap();
+        assert_eq!(args.view.strip_visible, Some(false));
+        assert_eq!(args.view.strip_position, Some(StripPosition::Bottom));
+
+        assert!(
+            parse(&["--strip", "top"])
+                .unwrap_err()
+                .contains("unknown strip position")
+        );
+        assert!(
+            parse(&["--wheel", "spin"])
+                .unwrap_err()
+                .contains("unknown wheel mode")
+        );
     }
 
     #[test]
