@@ -21,8 +21,8 @@ use gpui::{
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
     DecodeLimits, EditRect, Histogram, IngestCache, IngestFirstFrame, PixelRect, Profile,
-    StripScan, ThumbnailStrip, histogram_tiles, ingest_first_frame, is_supported_image_name,
-    read_exif,
+    RedactColor, StripScan, ThumbnailStrip, histogram_tiles, ingest_first_frame,
+    is_supported_image_name, read_exif,
 };
 
 use crate::codec_bridge;
@@ -43,6 +43,7 @@ const STRIP_OVERSCAN: usize = 2;
 enum EditTool {
     Crop,
     Mosaic,
+    Redact(RedactColor),
 }
 
 /// Upper bound for one local OCR run (Vision's first model load can take a few seconds).
@@ -461,11 +462,19 @@ impl ShellView {
     }
 
     fn dispatch(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(command, Command::EditCrop | Command::EditMosaic) {
-            let tool = if command == Command::EditCrop {
-                EditTool::Crop
-            } else {
-                EditTool::Mosaic
+        if matches!(
+            command,
+            Command::EditCrop
+                | Command::EditMosaic
+                | Command::EditRedact
+                | Command::EditRedactWhite
+        ) {
+            let tool = match command {
+                Command::EditCrop => EditTool::Crop,
+                Command::EditMosaic => EditTool::Mosaic,
+                Command::EditRedact => EditTool::Redact(RedactColor::Black),
+                Command::EditRedactWhite => EditTool::Redact(RedactColor::White),
+                _ => unreachable!(),
             };
             self.toggle_edit_tool(tool, window, cx);
             return;
@@ -1199,13 +1208,15 @@ impl ShellView {
                     self.edit_tool = None;
                     match selection {
                         Some(rect) => {
-                            let min_side = rect.width.min(rect.height).max(2);
-                            let block = (min_side / 12).clamp(8, 64);
+                            let block = self.state.mosaic_block_for(rect);
                             match self.state.add_mosaic(rect, block) {
                                 Ok(()) => {
                                     self.edit_message = Some(format!(
-                                        "已加马赛克 {}×{} · 再按 M 可继续涂抹",
-                                        rect.width, rect.height
+                                        "已加马赛克 {}×{}（块 {}px · {}档）· 再按 M 继续，文字密码请用 B 黑条",
+                                        rect.width,
+                                        rect.height,
+                                        block,
+                                        self.state.mosaic_level().label()
                                     ));
                                 }
                                 Err(err) => self.edit_message = Some(err),
@@ -1214,6 +1225,38 @@ impl ShellView {
                         None => {
                             self.edit_message =
                                 Some("选区太小，请拖出一个更大的区域再打码".to_string());
+                        }
+                    }
+                    if self.state.needs_render()
+                        && let Some(dirty) = self.state.render_frame()
+                    {
+                        self.upload(dirty, window);
+                    }
+                    cx.notify();
+                    return;
+                }
+                Some(EditTool::Redact(color)) => {
+                    self.edit_selection = None;
+                    // Keep redact tool active so several lines/fields can be covered in a row.
+                    match selection {
+                        Some(rect) => {
+                            let color_name = match color {
+                                RedactColor::Black => "黑条",
+                                RedactColor::White => "白条",
+                            };
+                            match self.state.add_redact(rect, color) {
+                                Ok(()) => {
+                                    self.edit_message = Some(format!(
+                                        "已加{}遮挡 {}×{}（不保留块均值）· 可继续涂下一块，Esc 退出",
+                                        color_name, rect.width, rect.height
+                                    ));
+                                }
+                                Err(err) => self.edit_message = Some(err),
+                            }
+                        }
+                        None => {
+                            self.edit_message =
+                                Some("遮挡区域太小，请拖出一个完整覆盖敏感内容的矩形".to_string());
                         }
                     }
                     if self.state.needs_render()
@@ -1691,7 +1734,16 @@ impl ShellView {
         self.state.set_pending_crop_overlay(None);
         self.edit_message = Some(match tool {
             EditTool::Crop => "裁剪：在图片上拖拽框选保留区域".to_string(),
-            EditTool::Mosaic => "马赛克：在图片上拖拽要模糊的区域".to_string(),
+            EditTool::Mosaic => format!(
+                "马赛克（{}档）：拖拽打码，按 U 换粗细；文字密码建议用 B 黑条遮挡",
+                self.state.mosaic_level().label()
+            ),
+            EditTool::Redact(RedactColor::Black) => {
+                "黑条遮挡（防 AI 猜测）：拖拽框住密码/号码/人脸，松手生效，可连续涂多块".to_string()
+            }
+            EditTool::Redact(RedactColor::White) => {
+                "白条遮挡：拖拽框住敏感区域，松手生效，可连续涂多块".to_string()
+            }
         });
         cx.notify();
     }
@@ -1851,16 +1903,19 @@ impl ShellView {
 
     fn edit_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_image = self.state.info.is_some();
-        let has_selection = self.edit_selection.is_some() && self.edit_tool == Some(EditTool::Crop);
+        let crop_active = self.edit_tool == Some(EditTool::Crop);
+        let has_selection = self.edit_selection.is_some() && crop_active;
+        let black_active = self.edit_tool == Some(EditTool::Redact(RedactColor::Black));
+        let white_active = self.edit_tool == Some(EditTool::Redact(RedactColor::White));
         let adjust = self.state.edit_adjust();
-        let mut row1 = div()
+        let row1 = div()
             .flex()
             .flex_row()
             .gap(px(theme::SPACE_2))
             .child(self.sidebar_action(
                 "edit-crop",
-                if self.edit_tool == Some(EditTool::Crop) {
-                    "裁剪中…"
+                if crop_active {
+                    "退出裁剪"
                 } else {
                     "裁剪 C"
                 },
@@ -1871,7 +1926,7 @@ impl ShellView {
             .child(self.sidebar_action(
                 "edit-mosaic",
                 if self.edit_tool == Some(EditTool::Mosaic) {
-                    "打码中…"
+                    "退出打码"
                 } else {
                     "马赛克 M"
                 },
@@ -1890,85 +1945,124 @@ impl ShellView {
                 cx,
                 |this, _window, cx| this.export_edited(cx),
             ));
-        let mut row2 = div()
+        let row_redact = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .child(self.sidebar_action(
+                "edit-redact-black",
+                if black_active {
+                    "黑条遮挡中…"
+                } else {
+                    "黑条 B"
+                },
+                has_image,
+                cx,
+                |this, window, cx| this.dispatch(Command::EditRedact, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-redact-white",
+                if white_active {
+                    "白条遮挡中…"
+                } else {
+                    "白条 ⇧B"
+                },
+                has_image,
+                cx,
+                |this, window, cx| this.dispatch(Command::EditRedactWhite, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-mosaic-level",
+                format!("粗细:{}", self.state.mosaic_level().label()),
+                true,
+                cx,
+                |this, window, cx| this.dispatch(Command::CycleMosaicLevel, window, cx),
+            ));
+        let row2 = div()
             .flex()
             .flex_row()
             .gap(px(theme::SPACE_2))
             .child(self.sidebar_action(
                 "edit-bright-down",
-                "亮度− J",
+                "亮度 −",
                 has_image && adjust.brightness > -100,
                 cx,
                 |this, window, cx| this.dispatch(Command::BrightnessDown, window, cx),
             ))
             .child(self.sidebar_action(
                 "edit-bright-up",
-                "亮度+ K",
+                "亮度 +",
                 has_image && adjust.brightness < 100,
                 cx,
                 |this, window, cx| this.dispatch(Command::BrightnessUp, window, cx),
             ))
             .child(self.sidebar_action(
+                "edit-grayscale",
+                if adjust.grayscale {
+                    "彩色 T"
+                } else {
+                    "灰度 T"
+                },
+                has_image,
+                cx,
+                |this, window, cx| this.dispatch(Command::ToggleGrayscale, window, cx),
+            ));
+        let row_contrast = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .child(self.sidebar_action(
                 "edit-contrast-down",
-                "对比− N",
+                "对比 −",
                 has_image && adjust.contrast > -100,
                 cx,
                 |this, window, cx| this.dispatch(Command::ContrastDown, window, cx),
             ))
             .child(self.sidebar_action(
                 "edit-contrast-up",
-                "对比+ ⇧N",
+                "对比 +",
                 has_image && adjust.contrast < 100,
                 cx,
                 |this, window, cx| this.dispatch(Command::ContrastUp, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-clear",
+                "清除 X",
+                self.state.edits_active(),
+                cx,
+                |this, window, cx| this.dispatch(Command::ClearEdits, window, cx),
             ));
-        row2 = row2.child(self.sidebar_action(
-            "edit-grayscale",
-            if adjust.grayscale {
-                "彩色 T"
-            } else {
-                "灰度 T"
-            },
-            has_image,
-            cx,
-            |this, window, cx| this.dispatch(Command::ToggleGrayscale, window, cx),
-        ));
         let mut row3 = div()
             .flex()
             .flex_row()
             .gap(px(theme::SPACE_2))
             .child(self.sidebar_action(
                 "edit-undo",
-                "撤销",
+                "撤销 ⌘Z",
                 self.state.can_undo_edit(),
                 cx,
                 |this, window, cx| this.dispatch(Command::UndoEdit, window, cx),
             ))
             .child(self.sidebar_action(
                 "edit-redo",
-                "重做",
+                "重做 ⇧⌘Z",
                 self.state.can_redo_edit(),
                 cx,
                 |this, window, cx| this.dispatch(Command::RedoEdit, window, cx),
-            ))
-            .child(self.sidebar_action(
-                "edit-clear",
-                "清除",
-                self.state.edits_active(),
-                cx,
-                |this, window, cx| this.dispatch(Command::ClearEdits, window, cx),
             ));
         if has_selection {
-            row1 = row1.child(self.sidebar_action(
+            row3 = row3.child(self.sidebar_action(
                 "edit-apply-crop",
                 "应用裁剪",
                 true,
                 cx,
                 |this, window, cx| this.apply_pending_crop(window, cx),
             ));
+        }
+        if self.edit_tool.is_some() {
             row3 = row3.child(self.sidebar_action(
                 "edit-cancel-tool",
-                "取消",
+                "取消 Esc",
                 true,
                 cx,
                 |this, _window, cx| this.cancel_edit_tool(cx),
@@ -1979,7 +2073,9 @@ impl ShellView {
             .flex_col()
             .gap(px(theme::SPACE_2))
             .child(row1)
+            .child(row_redact)
             .child(row2)
+            .child(row_contrast)
             .child(row3);
         if has_image {
             let crop_info = self
@@ -2009,6 +2105,12 @@ impl ShellView {
             );
         }
         body.child(
+            div()
+                .text_size(px(theme::TYPE_MICRO))
+                .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                .child("黑/白条遮挡不泄露块均值，防模型/OCR 猜测；文字、密码、二维码优先用黑条"),
+        )
+        .child(
             div()
                 .text_size(px(theme::TYPE_MICRO))
                 .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
@@ -2090,10 +2192,24 @@ impl ShellView {
                 Command::EditMosaic,
                 active(EditTool::Mosaic),
             ))
+            .child(tool_button(
+                "pill-redact",
+                if self
+                    .edit_tool
+                    .is_some_and(|t| matches!(t, EditTool::Redact(_)))
+                {
+                    "退出遮挡"
+                } else {
+                    "黑条"
+                },
+                Command::EditRedact,
+                self.edit_tool
+                    .is_some_and(|t| matches!(t, EditTool::Redact(_))),
+            ))
             .child(tool_button("pill-undo", "撤销", Command::UndoEdit, false))
             .child(tool_button(
                 "pill-export",
-                "导出副本",
+                "导出",
                 Command::ExportEdited,
                 false,
             ));
@@ -2287,7 +2403,7 @@ impl ShellView {
         if let Some(pill) = self.edit_toolbar_pill(cx) {
             canvas = canvas.child(pill);
         }
-        if self.edit_tool == Some(EditTool::Mosaic)
+        if matches!(self.edit_tool, Some(EditTool::Mosaic | EditTool::Redact(_)))
             && let Some((x, y, w, h)) = self.selection_logical_bounds()
         {
             canvas = canvas.child(
@@ -2307,11 +2423,20 @@ impl ShellView {
                 "裁剪：在图片上拖拽框选 · Enter / 点「应用裁剪」确认 · Esc 取消 · ⌘Z 撤销"
                     .to_string()
             }
-            Some(EditTool::Mosaic) => {
-                "马赛克：在要模糊的区域按住拖一下松开即可 · Esc 退出打码".to_string()
+            Some(EditTool::Mosaic) => format!(
+                "马赛克（{}档 · U 换粗细）：拖拽区域松手打码 · 文字/密码请改用 B 黑条遮挡 · Esc 退出",
+                self.state.mosaic_level().label()
+            ),
+            Some(EditTool::Redact(RedactColor::Black)) => {
+                "黑条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · ⌘Z 撤销"
+                    .to_string()
+            }
+            Some(EditTool::Redact(RedactColor::White)) => {
+                "白条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · ⌘Z 撤销"
+                    .to_string()
             }
             None => {
-                "左上角可轻编辑/打码 · 右下角缩放/适应 · 拖拽平移 · 空格 适应 · 1 实际大小 · R 旋转"
+                "左上角编辑：B 黑条防 AI 猜测 · M 马赛克 · C 裁剪 · 右下角缩放 · 空格适应 · R 旋转"
                     .to_string()
             }
         };

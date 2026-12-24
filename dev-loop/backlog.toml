@@ -2109,6 +2109,25 @@ notes = "edit_export::export_edited_copy composes from prepared tiles (bounded 2
 verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
 
 [[requirement]]
+id = "EDIT-04"
+title = "Privacy-safe solid redaction (black/white bars) and coarser mosaic presets against AI reconstruction"
+milestone = "M1"
+area = "app"
+priority = "P0"
+status = "done"
+depends_on = ["EDIT-01", "EDIT-02", "EDIT-03"]
+source = "2026-12-24 user question: 马赛克能防止大模型恢复或破解吗; privacy redaction for text/codes/QR/faces"
+acceptance = [
+  "peekaboo-core::edit adds an opaque EditOp::Redact (black/white) whose covered pixels are written with exact solid RGBA and alpha 255, never sampling underlying pixels in the tile composer",
+  "Adjust ops are ordered before Redact in all_edit_ops so brightness/contrast never lifts a black bar or reveals residual structure",
+  "GUI exposes 黑条 B / 白条 ⇧B tools with drag selection (multi-stroke, Esc exits), sidebar 编辑 section, and canvas floating edit pill, plus an explicit privacy hint that text/passwords/QR codes should use solid redaction",
+  "Mosaic gains 粗/中/细 presets (U cycles) with a coarser default (min_side/6, capped at 128 px) and matching block size for live preview and export",
+  "Tests verify redact pixel exactness against the reference composer, serde round-trip, brightness-after-redact ordering, preset block sizes and source immutability",
+]
+notes = "EditOp::Redact { color: RedactColor::{Black,White} } + apply_redact_rgba; Composer::sample returns opaque colour without reading underlying tiles; GUI black/white bar tools with B / Shift+B, mosaic U presets default Standard (1/6, cap 128). 62 app tests + 11 core edit tests pass, clippy/audit clean."
+verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python3 dev-loop/audit.py"]
+
+[[requirement]]
 id = "PLUG-01"
 title = "Plugin panel and local runner in the viewer while GUI stays packs-free"
 milestone = "M4"

@@ -107,6 +107,35 @@ pub enum EditOp {
         height: u32,
         block: u32,
     },
+    /// Opaque solid-colour redaction (black or white bar) over `(x, y, width, height)` in
+    /// source-image pixels. Unlike mosaic, no block average or underlying pixel is kept:
+    /// every covered pixel becomes the exact opaque redaction colour with alpha 255, so
+    /// no residual signal remains inside the box for models or OCR to guess from.
+    Redact {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        color: RedactColor,
+    },
+}
+
+/// Solid fill colour for [`EditOp::Redact`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RedactColor {
+    Black,
+    White,
+}
+
+impl RedactColor {
+    /// Opaque straight RGBA8 value written to covered pixels.
+    pub const fn rgba(self) -> [u8; 4] {
+        match self {
+            Self::Black => [0, 0, 0, 255],
+            Self::White => [255, 255, 255, 255],
+        }
+    }
 }
 
 /// Structured edit validation, composition and tile-reading error.
@@ -482,11 +511,43 @@ fn check_buffer_len(width: u32, height: u32, actual: usize) -> Result<usize, Edi
     }
 }
 
+/// Writes an opaque solid redaction fill into `rect` (clamped to image bounds) of a
+/// straight RGBA8 buffer, setting alpha to 255 so transparency never peeks through.
+///
+/// # Errors
+/// Structured [`EditError`] for zero dimensions, degenerate/out-of-bounds rects or a
+/// mismatched buffer length.
+pub fn apply_redact_rgba(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    rect: EditRect,
+    color: RedactColor,
+) -> Result<(), EditError> {
+    if width == 0 || height == 0 {
+        return Err(EditError::ZeroDimensions);
+    }
+    let rect = clamp_rect(rect, width, height)?;
+    check_buffer_len(width, height, rgba.len())?;
+    let fill = color.rgba();
+    let stride = width as usize * 4;
+    let x_start = rect.x as usize * 4;
+    let row_bytes = rect.width as usize * 4;
+    for y in rect.y..(rect.y + rect.height) {
+        let row = y as usize * stride + x_start;
+        for pixel in rgba[row..row + row_bytes].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&fill);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy)]
 enum PreparedOp {
     Crop,
     Adjust(Adjust),
     Mosaic { rect: EditRect, block: u32 },
+    Redact { rect: EditRect, rgba: [u8; 4] },
 }
 
 struct PreparedOps {
@@ -556,6 +617,28 @@ fn prepare_ops(ops: &[EditOp], source_w: u32, source_h: u32) -> Result<PreparedO
                 )?;
                 prepared.push(PreparedOp::Mosaic { rect, block });
             }
+            EditOp::Redact {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } => {
+                let rect = clamp_rect(
+                    EditRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    source_w,
+                    source_h,
+                )?;
+                prepared.push(PreparedOp::Redact {
+                    rect,
+                    rgba: color.rgba(),
+                });
+            }
         }
     }
     let output = last_crop.unwrap_or(EditRect {
@@ -604,6 +687,17 @@ pub fn apply_ops_to_rgba(
             PreparedOp::Adjust(adjust) => adjust_lut(&adjust).apply(rgba),
             PreparedOp::Mosaic { rect, block } => {
                 apply_mosaic_rgba(rgba, width, height, rect, block)?;
+            }
+            PreparedOp::Redact { rect, rgba: fill } => {
+                let stride = width as usize * 4;
+                let x_start = rect.x as usize * 4;
+                let row_bytes = rect.width as usize * 4;
+                for y in rect.y..(rect.y + rect.height) {
+                    let row = y as usize * stride + x_start;
+                    for pixel in rgba[row..row + row_bytes].chunks_exact_mut(4) {
+                        pixel.copy_from_slice(&fill);
+                    }
+                }
             }
         }
     }
@@ -716,6 +810,14 @@ impl<'a> Composer<'a> {
                     pixel[2] = rgb[2];
                 }
                 Ok(pixel)
+            }
+            PreparedOp::Redact { rect, rgba } => {
+                if x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
+                {
+                    // Never sample underlying pixels inside a solid redaction box.
+                    return Ok(rgba);
+                }
+                self.sample(depth - 1, x, y)
             }
             PreparedOp::Mosaic { rect, block } => {
                 let right = rect.x + rect.width;
@@ -895,6 +997,16 @@ mod tests {
             (crop(10, 20, 100, 80), "crop"),
             (adjust(-15, 25, true), "adjust"),
             (mosaic(1, 2, 30, 40, 8), "mosaic"),
+            (
+                EditOp::Redact {
+                    x: 4,
+                    y: 6,
+                    width: 20,
+                    height: 10,
+                    color: RedactColor::Black,
+                },
+                "redact",
+            ),
         ];
         for (op, tag) in ops {
             let json = serde_json::to_string(&op).unwrap();
@@ -914,6 +1026,57 @@ mod tests {
                 "grayscale": true
             })
         );
+    }
+
+    #[test]
+    fn redact_leaves_no_underlying_signal_and_matches_composer() {
+        let (dir, grid, full) = prepared_fixture("redact");
+        // Brightness applied first in all_edit_ops order must NOT lighten the black bar.
+        let ops = vec![
+            adjust(80, 30, false),
+            EditOp::Redact {
+                x: 495,
+                y: 100,
+                width: 40,
+                height: 30,
+                color: RedactColor::Black,
+            },
+            EditOp::Redact {
+                x: 10,
+                y: 20,
+                width: 25,
+                height: 15,
+                color: RedactColor::White,
+            },
+            crop(0, 0, 600, 200),
+        ];
+        let composed = compose_from_tiles(&dir, grid, &ops, 64 * 1024 * 1024).unwrap();
+        let expected = reference(&full, grid, &ops);
+        assert_eq!(composed, expected);
+        // Covered pixels are exact opaque black/white, including across the x=512 tile seam.
+        let px = |x: u32, y: u32| {
+            let i = ((y * composed.width + x) * 4) as usize;
+            &composed.rgba[i..i + 4]
+        };
+        for (x, y) in [(495, 100), (512, 115), (534, 129)] {
+            assert_eq!(px(x, y), &[0, 0, 0, 255], "black bar pixel ({x},{y})");
+        }
+        for (x, y) in [(10, 20), (34, 34)] {
+            assert_eq!(px(x, y), &[255, 255, 255, 255], "white bar pixel ({x},{y})");
+        }
+        // Outside the boxes the source shows through (brightened, non-black).
+        assert_ne!(px(535, 115), &[0, 0, 0, 255]);
+
+        // Degenerate and out-of-bounds redaction rects are rejected.
+        let bad = [EditOp::Redact {
+            x: 2000,
+            y: 0,
+            width: 10,
+            height: 10,
+            color: RedactColor::Black,
+        }];
+        assert!(compose_from_tiles(&dir, grid, &bad, 64 * 1024 * 1024).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

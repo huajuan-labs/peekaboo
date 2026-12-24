@@ -12,8 +12,8 @@ use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
 pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
     Adjust, AdjustLut, Budget, EditOp, EditRect, ExifData, Framebuffer, Histogram, ImageInfo,
-    IngestCache, IngestFirstFrame, PreparedImage, Profile, ThumbnailCacheStats, ThumbnailImage,
-    ThumbnailStrip, TileGrid, Viewport, ingest_first_frame, inspect, read_exif,
+    IngestCache, IngestFirstFrame, PreparedImage, Profile, RedactColor, ThumbnailCacheStats,
+    ThumbnailImage, ThumbnailStrip, TileGrid, Viewport, ingest_first_frame, inspect, read_exif,
 };
 
 /// Neutral edit parameters (no brightness/contrast change, colour kept).
@@ -48,6 +48,9 @@ pub enum Command {
     ToggleGrouping,
     EditCrop,
     EditMosaic,
+    EditRedact,
+    EditRedactWhite,
+    CycleMosaicLevel,
     ToggleGrayscale,
     BrightnessDown,
     BrightnessUp,
@@ -216,6 +219,9 @@ impl Command {
             "G" => Some(Command::ToggleGrouping),
             "c" => Some(Command::EditCrop),
             "m" => Some(Command::EditMosaic),
+            "b" => Some(Command::EditRedact),
+            "B" => Some(Command::EditRedactWhite),
+            "u" => Some(Command::CycleMosaicLevel),
             "t" => Some(Command::ToggleGrayscale),
             "j" => Some(Command::BrightnessDown),
             "k" => Some(Command::BrightnessUp),
@@ -358,6 +364,21 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::EditMosaic,
     },
     Shortcut {
+        key: "B",
+        label: "黑条实心遮挡（防 AI 猜测）",
+        command: Command::EditRedact,
+    },
+    Shortcut {
+        key: "⇧B",
+        label: "白条实心遮挡",
+        command: Command::EditRedactWhite,
+    },
+    Shortcut {
+        key: "U",
+        label: "切换马赛克粗细档（粗/中/细）",
+        command: Command::CycleMosaicLevel,
+    },
+    Shortcut {
         key: "T",
         label: "灰度开关",
         command: Command::ToggleGrayscale,
@@ -469,6 +490,44 @@ pub struct ShellState {
     edit_redo: Vec<(Adjust, Vec<EditOp>)>,
     /// Interactive crop selection currently outlined on the canvas (not yet committed).
     pub pending_crop_overlay: Option<EditRect>,
+    mosaic_level: MosaicLevel,
+}
+
+/// Mosaic block-size preset (EDIT-04): coarser presets destroy more residual structure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MosaicLevel {
+    Coarse,
+    #[default]
+    Standard,
+    Fine,
+}
+
+impl MosaicLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Coarse => "粗",
+            Self::Standard => "中",
+            Self::Fine => "细",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Coarse => Self::Standard,
+            Self::Standard => Self::Fine,
+            Self::Fine => Self::Coarse,
+        }
+    }
+
+    /// Block edge in source pixels for a drag selection with `min_side` as shorter edge.
+    pub fn block_for(self, min_side: u32) -> u32 {
+        let min_side = min_side.max(2);
+        match self {
+            Self::Coarse => (min_side / 4).clamp(24, 200),
+            Self::Standard => (min_side / 6).clamp(16, 128),
+            Self::Fine => (min_side / 14).clamp(6, 64),
+        }
+    }
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -507,6 +566,7 @@ impl ShellState {
             edit_undo: Vec::new(),
             edit_redo: Vec::new(),
             pending_crop_overlay: None,
+            mosaic_level: MosaicLevel::default(),
         }
     }
 
@@ -1071,6 +1131,10 @@ impl ShellState {
                 }
                 return self.toggle_grayscale();
             }
+            Command::CycleMosaicLevel => {
+                self.mosaic_level = self.mosaic_level.next();
+                return true;
+            }
             Command::BrightnessDown => {
                 if self.info.is_none() {
                     return false;
@@ -1098,7 +1162,11 @@ impl ShellState {
             Command::UndoEdit => return self.undo_edit(),
             Command::RedoEdit => return self.redo_edit(),
             Command::ClearEdits => return self.clear_edits(),
-            Command::EditCrop | Command::EditMosaic | Command::ExportEdited => return false,
+            Command::EditCrop
+            | Command::EditMosaic
+            | Command::EditRedact
+            | Command::EditRedactWhite
+            | Command::ExportEdited => return false,
             Command::PanLeft => return self.pan_by(ARROW_PAN_STEP, 0.0),
             Command::PanRight => return self.pan_by(-ARROW_PAN_STEP, 0.0),
             Command::PanUp => return self.pan_by(0.0, ARROW_PAN_STEP),
@@ -1141,6 +1209,9 @@ impl ShellState {
             | Command::ToggleGrouping
             | Command::EditCrop
             | Command::EditMosaic
+            | Command::EditRedact
+            | Command::EditRedactWhite
+            | Command::CycleMosaicLevel
             | Command::ToggleGrayscale
             | Command::BrightnessDown
             | Command::BrightnessUp
@@ -1371,6 +1442,31 @@ impl ShellState {
         Ok(())
     }
 
+    pub fn mosaic_level(&self) -> MosaicLevel {
+        self.mosaic_level
+    }
+
+    pub fn mosaic_block_for(&self, rect: EditRect) -> u32 {
+        self.mosaic_level.block_for(rect.width.min(rect.height))
+    }
+
+    /// Appends an opaque solid redaction (black or white bar) in source-image pixels.
+    pub fn add_redact(&mut self, rect: EditRect, color: RedactColor) -> Result<(), String> {
+        let info = self.info.as_ref().ok_or_else(|| "未打开图片".to_string())?;
+        let rect = clamp_edit_rect(rect, info.width, info.height)
+            .ok_or_else(|| "遮挡区域无效".to_string())?;
+        self.push_edit_history();
+        self.edit_ops.push(EditOp::Redact {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+            color,
+        });
+        self.mark_edits_changed();
+        Ok(())
+    }
+
     /// Last (winning) crop rect in source-image pixels, clamped to the image.
     pub fn last_crop(&self) -> Option<EditRect> {
         let info = self.info.as_ref()?;
@@ -1438,28 +1534,57 @@ impl ShellState {
             AdjustLut::from_adjust(&adjust).apply(rgba);
         }
         for op in &ops {
-            if let EditOp::Mosaic {
-                x,
-                y,
-                width,
-                height,
-                block,
-            } = *op
-            {
-                apply_mosaic_preview(
-                    rgba,
-                    (fb_w, fb_h),
-                    (image_w, image_h),
-                    &viewport,
-                    scale_factor,
-                    EditRect {
+            match *op {
+                EditOp::Mosaic {
+                    x,
+                    y,
+                    width,
+                    height,
+                    block,
+                } => {
+                    apply_mosaic_preview(
+                        rgba,
+                        (fb_w, fb_h),
+                        (image_w, image_h),
+                        &viewport,
+                        scale_factor,
+                        EditRect {
+                            x,
+                            y,
+                            width,
+                            height,
+                        },
+                        block,
+                    );
+                }
+                EditOp::Redact {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                } => {
+                    let fill = color.rgba();
+                    let rect = EditRect {
                         x,
                         y,
                         width,
                         height,
-                    },
-                    block,
-                );
+                    };
+                    if let Some((x0, y0, x1, y1)) =
+                        source_rect_to_fb(&viewport, fb_w, fb_h, scale_factor, rect)
+                    {
+                        let stride = fb_w as usize * 4;
+                        for fy in y0..y1 {
+                            let row = fy as usize * stride;
+                            for fx in x0..x1 {
+                                let i = row + fx as usize * 4;
+                                rgba[i..i + 4].copy_from_slice(&fill);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         if let Some(crop) = crop {
@@ -1723,6 +1848,9 @@ mod tests {
             Command::ToggleGrouping,
             Command::EditCrop,
             Command::EditMosaic,
+            Command::EditRedact,
+            Command::EditRedactWhite,
+            Command::CycleMosaicLevel,
             Command::ToggleGrayscale,
             Command::BrightnessDown,
             Command::BrightnessUp,
@@ -2502,6 +2630,60 @@ mod tests {
             .open_image_sync(&other_path, &cache)
             .expect("sync open other image");
         assert!(!state.edits_active());
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&cache_root).unwrap();
+    }
+
+    #[test]
+    fn mosaic_levels_and_redact_preview_and_undo_behave() {
+        assert_eq!(MosaicLevel::Coarse.block_for(100), 25);
+        assert_eq!(MosaicLevel::Standard.block_for(300), 50);
+        assert_eq!(MosaicLevel::Standard.block_for(1000), 128);
+        assert_eq!(MosaicLevel::Fine.block_for(1400), 64);
+        assert!(MosaicLevel::Coarse.block_for(2000) > MosaicLevel::Standard.block_for(2000));
+
+        let mut state = ShellState::new(Profile::Lean);
+        assert_eq!(state.mosaic_level(), MosaicLevel::Standard);
+        assert!(state.apply(Command::CycleMosaicLevel));
+        assert_eq!(state.mosaic_level(), MosaicLevel::Fine);
+        assert!(state.apply(Command::CycleMosaicLevel));
+        assert_eq!(state.mosaic_level(), MosaicLevel::Coarse);
+
+        // Redact preview paints exact opaque black onto the framebuffer and is undoable.
+        let dir = temp_dir("redact-preview-src");
+        let cache_root = temp_dir("redact-preview-cache");
+        let cache = IngestCache::new(&cache_root);
+        let png_path = dir.join("redact.png");
+        image::RgbImage::from_pixel(64, 64, image::Rgb([180, 190, 200]))
+            .save(&png_path)
+            .unwrap();
+        state
+            .open_image_sync(&png_path, &cache)
+            .expect("open redact fixture");
+        state.set_canvas(64, 64, 1.0);
+        let _ = state.render_frame();
+
+        let redact = EditRect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 64,
+        };
+        state.add_redact(redact, RedactColor::Black).unwrap();
+        // Brightness +80 afterwards in UI terms must NOT lighten an already-baked redact box.
+        assert!(state.nudge_brightness(80));
+        let _ = state.render_frame();
+        let (fb_w, fb_h) = (state.framebuffer.width(), state.framebuffer.height());
+        let (fx0, fy0) = state.viewport.image_to_fb(0.0, 0.0, fb_w, fb_h, 1.0);
+        let i = (fy0 as usize * fb_w as usize + fx0 as usize) * 4;
+        assert_eq!(&state.framebuffer.rgba()[i..i + 4], &[0, 0, 0, 255]);
+        // Export stack has Adjust before Redact so brightness never lifts the black fill.
+        let export_ops = state.all_edit_ops();
+        assert!(matches!(export_ops[0], EditOp::Adjust { .. }));
+        assert!(matches!(export_ops[1], EditOp::Redact { .. }));
+        assert!(state.undo_edit());
+        assert!(!state.edits_active() || state.edit_op_count() < 2);
+
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&cache_root).unwrap();
     }
