@@ -130,17 +130,47 @@ impl<D: TileDecoder> StreamRenderer<D> {
         self.startup_prefetch || self.warmed_up
     }
 
+    /// Axis-aligned pixel footprint of the whole image, expanded to be a superset of every
+    /// pixel that the blit routines can write under their pixel-centre sampling (`dx + 0.5`).
+    ///
+    /// [`Viewport::tile_dest_rect`] rounds both edges with `ceil`, which can exclude the
+    /// leftmost/topmost column that centre sampling actually paints when the transformed
+    /// edge lands on a fraction. If the dirty rect used that tighter bound, a 1 px line of
+    /// stale pixels would survive zoom/pan/rotate and show up as ghosting. Floor the min
+    /// edges and ceil the max edges here so the damaged region always covers the paint.
     fn image_dest_rect(
         &self,
         viewport: &Viewport,
         fb_size: (u32, u32),
         scale_factor: f32,
     ) -> Option<PixelRect> {
-        viewport.tile_dest_rect(
-            ImageRect::new(0, 0, self.grid.image_w, self.grid.image_h),
-            fb_size,
-            scale_factor,
-        )
+        let (fb_w, fb_h) = fb_size;
+        let corners = [
+            (0.0_f32, 0.0_f32),
+            (self.grid.image_w as f32, 0.0_f32),
+            (self.grid.image_w as f32, self.grid.image_h as f32),
+            (0.0_f32, self.grid.image_h as f32),
+        ];
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for (ix, iy) in corners {
+            let (fx, fy) = viewport.image_to_fb(ix, iy, fb_w, fb_h, scale_factor);
+            min_x = min_x.min(fx);
+            min_y = min_y.min(fy);
+            max_x = max_x.max(fx);
+            max_y = max_y.max(fy);
+        }
+        if max_x <= 0.0 || max_y <= 0.0 || min_x >= fb_w as f32 || min_y >= fb_h as f32 {
+            return None;
+        }
+        let x0 = (min_x.floor() as i64).clamp(0, fb_w as i64) as u32;
+        let y0 = (min_y.floor() as i64).clamp(0, fb_h as i64) as u32;
+        let x1 = (max_x.ceil() as i64).clamp(0, fb_w as i64) as u32;
+        let y1 = (max_y.ceil() as i64).clamp(0, fb_h as i64) as u32;
+        let rect = PixelRect { x0, y0, x1, y1 };
+        if rect.is_empty() { None } else { Some(rect) }
     }
 
     /// Renders only what changed since the previous [`StreamRenderer::render_dirty`] call.
@@ -884,5 +914,87 @@ mod tests {
         let stats = renderer.render(&mut fb, &vp, 1.0, None).unwrap();
         assert_eq!(stats, StreamStats::default());
         assert!(renderer.cache.is_empty());
+    }
+
+    #[test]
+    fn dirty_sequence_matches_full_render_across_zoom_pan_rotate_and_overview() {
+        let (fb_w, fb_h, scale) = (800_u32, 600_u32, 1.0_f32);
+        let ov_w = 256_u32;
+        let ov_h = 256_u32;
+        let mut overview = vec![0_u8; (ov_w * ov_h * 4) as usize];
+        for y in 0..ov_h {
+            for x in 0..ov_w {
+                let i = ((y * ov_w + x) * 4) as usize;
+                overview[i] = (x % 251) as u8;
+                overview[i + 1] = (y % 241) as u8;
+                overview[i + 2] = 210;
+                overview[i + 3] = 255;
+            }
+        }
+        let ov = Some((overview.as_slice(), (ov_w, ov_h)));
+
+        let mut viewports = Vec::new();
+        let mut vp = Viewport::new(1024, 1024);
+        for zoom in [0.35, 0.55, 0.65, 0.9, 1.0, 1.4, 2.2, 0.45, 0.8, 1.2] {
+            vp.zoom = zoom;
+            vp.center_x = 512.0 + zoom * 40.0;
+            vp.center_y = 512.0 - zoom * 30.0;
+            viewports.push(vp);
+            vp.rotation = vp.rotation.rotated_cw(1);
+        }
+
+        let (grid, decoder) = solid_2x2_image();
+        let mut dirty_renderer =
+            StreamRenderer::new(grid, decoder, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+
+        for (step, vp) in viewports.iter().enumerate() {
+            dirty_renderer.render_dirty(&mut fb, vp, scale, ov).unwrap();
+            let _ = fb.take_dirty_rect();
+
+            let (grid2, decoder2) = solid_2x2_image();
+            let mut fresh =
+                StreamRenderer::new(grid2, decoder2, crate::cache::DEFAULT_CACHE_QUOTA_BYTES);
+            let mut full_fb = Framebuffer::new(fb_w, fb_h);
+            fresh.render(&mut full_fb, vp, scale, ov).unwrap();
+
+            if fb.rgba() != full_fb.rgba() {
+                let mut diffs = 0;
+                let (mut min_x, mut min_y, mut max_x, mut max_y) = (u32::MAX, u32::MAX, 0, 0);
+                for y in 0..fb_h {
+                    for x in 0..fb_w {
+                        let i = ((y * fb_w + x) * 4) as usize;
+                        if fb.rgba()[i..i + 4] != full_fb.rgba()[i..i + 4] {
+                            diffs += 1;
+                            min_x = min_x.min(x);
+                            min_y = min_y.min(y);
+                            max_x = max_x.max(x);
+                            max_y = max_y.max(y);
+                        }
+                    }
+                }
+                let mut sample = Vec::new();
+                for y in 0..fb_h {
+                    for x in 0..fb_w {
+                        let i = ((y * fb_w + x) * 4) as usize;
+                        if fb.rgba()[i..i + 4] != full_fb.rgba()[i..i + 4] {
+                            sample.push((x, y, fb.rgba()[i], full_fb.rgba()[i]));
+                            if sample.len() >= 12 {
+                                break;
+                            }
+                        }
+                    }
+                    if sample.len() >= 12 {
+                        break;
+                    }
+                }
+                panic!(
+                    "dirty render diverged at step {step} (zoom={}, rotation={:?}, overview_used={}): {diffs} px differ in rect ({min_x},{min_y})..({max_x},{max_y}), sample={sample:?}",
+                    vp.zoom,
+                    vp.rotation,
+                    dirty_renderer.force_overview() || vp.zoom < OVERVIEW_ZOOM_THRESHOLD
+                );
+            }
+        }
     }
 }
