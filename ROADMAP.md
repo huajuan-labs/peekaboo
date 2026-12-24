@@ -78,7 +78,7 @@
 
 Full evidence, consequences and recommendations: [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md). All are recorded in `dev-loop/backlog.toml`.
 
-- [ ] Open arbitrary image files in the GUI through a bounded image-to-tile ingest pipeline (M1-18, P0)
+- [x] Open arbitrary image files in the GUI through a bounded image-to-tile ingest pipeline (M1-18, P0)
 - [ ] Streaming tile decode for agent commands and real `QuotaManager` enforcement (M1-19, P0)
 - [ ] Normalise EXIF orientation across viewer, thumbnails and write paths (M1-20, P0)
 - [ ] Bound histogram cost: lazy sampling instead of scanning every tile on open (M1-21, P1)

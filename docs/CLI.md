@@ -250,6 +250,12 @@ longer than 30 s; see [PACKS.md](PACKS.md) and `packs/ocr/build.sh`. The CLI is 
 immediately after the response; long-lived hosts use `peekaboo_packs::PackSupervisor`
 for reuse and idle reaping.
 
+### `peekaboo prepare <PATH> [--cache-dir DIR] [--allow-writes] [--profile lean|default|roomy]`
+
+Inspects any supported image through the viewer's ingest pipeline and reports its source fingerprint and cache key. Without `--allow-writes` it is a **read-only dry run** (`"prepared": false`): it reads the header, hashes the source and reports whether a cache entry already exists. With `--allow-writes` it streams the image into 512 px raw RGBA tiles + an overview PNG under the cache directory (default: `PEEKABOO_CACHE_DIR` or the user cache dir) and returns the prepared entry.
+
+Result keys: `path`, `cache_root`, `cache_key`, `cached` (entry existed before this call), `prepared`, `tiles_dir`, `fingerprint` (`size`, `mtime_ns`, `content_hash`), `info`; with `--allow-writes` also `tile_size`, `tiles_x`, `tiles_y`, `overview_w`, `overview_h`. The source file is never modified.
+
 ### `peekaboo view <PATH> [--profile lean|default|roomy]`
 
 Launches `peekaboo-gui` with `<PATH>` (an image file or folder) and waits for it to exit — **foreground only, no daemon or background process**. `<PATH>` must exist; the GUI binary is looked up next to `peekaboo` (`peekaboo-gui`, or `peekaboo-gui.exe` on Windows), or at the path in `PEEKABOO_GUI` (useful for custom installs and tests). `--profile` is validated by the CLI and forwarded to the GUI. The CLI captures the child's output so stdout stays JSON and stderr stays structured error JSON.
@@ -261,10 +267,12 @@ Exit codes: `0` the GUI exited cleanly; `1` runtime error — `io_error` if `<PA
 ## Viewer shell (`peekaboo-gui`)
 
 ```text
-peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--profile lean|default|roomy]
+peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
 ```
 
-- `PATH` is an optional image file or folder from the OS file association; a file opens its parent folder's thumbnail strip and selects that file, a folder opens directly as the strip folder.
+- `PATH` is an optional image file or folder from the OS file association; a file opens its parent folder's thumbnail strip, selects that file and **opens it in the canvas** (no `--cache-dir` needed), a folder opens directly as the strip folder.
+- **Opening images**: JPEG and PNG sources go through the ingest pipeline (`peekaboo-core::ingest`). The first frame is a reduced preview (≤ 1024 px longest edge, forced-overview render); 512 px raw RGBA tiles and an overview PNG are then streamed in bounded bands into a cache keyed by the source fingerprint (content hash + size + mtime + dimensions) and the canvas refines to full-resolution tiles when ready. Clicking a thumbnail or pressing `[` / `]` (PageUp/PageDown) loads the selected file asynchronously; a newer request discards stale in-flight results. EXIF and the histogram run off the critical path (the sidebar shows a "预览 · 正在准备高清瓦片…" badge until tiles are ready). Cache location: `PEEKABOO_CACHE_DIR` or the OS user cache directory (macOS `~/Library/Caches/Peekaboo`, Linux `$XDG_CACHE_HOME/peekaboo`, Windows `%LOCALAPPDATA%\Peekaboo\cache`), LRU-evicted at 1 GiB.
+- `--no-cache` (or `PEEKABOO_NO_CACHE=1`) uses a temporary ingest cache for this session and removes it on exit; delete the cache directory to clear it.
 - **EXIF**: for a prepared image whose manifest records `source_file`, the sidebar shows up to 12 EXIF entries read through `peekaboo_core::read_exif` (same metadata as `peekaboo exif`).
 - **Histogram**: the sidebar shows four 32-bucket RGB/luma rows plus the sampled-pixel count and peak tile-cache residency. It is computed on the background executor from the prepared raw tiles (`histogram_tiles`, mmap one tile at a time within the profile's `tile_cache_mb` quota), so the original image is never decoded and the first frame is not delayed.
 - `--cache-dir DIR` opens a prepared tile directory (`manifest.json` + raw tiles + overview).

@@ -94,7 +94,7 @@ Signing changes the archive bytes — regenerate `dist/SHA256SUMS-windows-x86_64
 
 ## File associations (M1-12)
 
-`peekaboo-gui [PATH]` accepts one positional image file or folder from the OS: a file opens its parent folder's thumbnail strip and selects that file (`ShellState::set_selected_path`), and a folder opens directly as the strip folder. `--cache-dir` remains the explicit path for a prepared tile directory.
+`peekaboo-gui [PATH]` accepts one positional image file or folder from the OS: a file opens its parent folder's thumbnail strip, selects that file **and opens it in the canvas** through the ingest pipeline; a folder opens directly as the strip folder. `--cache-dir` remains the explicit path for a prepared tile directory.
 
 | Platform | Declaration | How it reaches `peekaboo-gui` |
 | --- | --- | --- |
@@ -104,7 +104,9 @@ Signing changes the archive bytes — regenerate `dist/SHA256SUMS-windows-x86_64
 
 `python3 packaging/validate.py` (run in CI) checks that all three declarations still pass the opened path to `peekaboo-gui` / `peekaboo.exe` and cover `public.image`, `image/jpeg` / `image/png` and the Windows image extensions.
 
-**Current limitation, stated honestly:** the shell has no arbitrary-image-to-tiles decoder pipeline yet (see [ARCHITECTURE.md](ARCHITECTURE.md)); opening an image from the OS launches the shell, loads its sibling thumbnails and selects the file, but the main canvas stays in its empty state until a prepared tile directory is supplied via `--cache-dir`.
+**Opening arbitrary images (M1-18):** JPEG and PNG files open directly without `--cache-dir`. The first frame is a reduced preview (≤ 1024 px longest edge); tiles (512 px raw RGBA) and the overview PNG are then streamed in bounded bands into a cache keyed by the source fingerprint (content hash + size + mtime + dimensions). EXIF and the histogram run off the critical path, previous/next (or clicking a thumbnail) loads the selected file asynchronously and discards stale in-flight results, and the source file is never modified. See [ARCHITECTURE.md](ARCHITECTURE.md#ingest-pipeline).
+
+**Ingest cache:** macOS `~/Library/Caches/Peekaboo`, Linux `$XDG_CACHE_HOME/peekaboo` (fallback `~/.cache/peekaboo`), Windows `%LOCALAPPDATA%\Peekaboo\cache`. Set `PEEKABOO_CACHE_DIR` to move it; entries are evicted least-recently-used at 1 GiB. Disable persistence for one session with `peekaboo-gui --no-cache` (or `PEEKABOO_NO_CACHE=1`), which uses a temporary directory removed on exit; clear the cache by deleting that directory (or via `IngestCache::clear`).
 
 ## Package managers
 
