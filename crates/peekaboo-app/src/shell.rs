@@ -711,26 +711,23 @@ impl ShellView {
                     .flex_row()
                     .items_center()
                     .gap(px(theme::SPACE_2))
-                    .child(self.toolbar_button("fit", "适应", Command::Fit, cx))
-                    .child(self.toolbar_button("actual", "1:1", Command::ActualSize, cx))
-                    .child(self.toolbar_button("zoom-out", "−", Command::ZoomOut, cx))
-                    .child(
+                    .child(if self.state.sidebar_visible() {
                         div()
                             .flex()
+                            .flex_row()
                             .items_center()
-                            .justify_center()
-                            .w(px(theme::ZOOM_VALUE_WIDTH))
-                            .text_size(px(theme::TYPE_CAPTION))
-                            .font_family(theme::FONT_MONO)
-                            .text_color(rgb(theme::TEXT_PRIMARY))
-                            .child(format!("{}%", self.state.zoom_percent())),
-                    )
-                    .child(self.toolbar_button("zoom-in", "+", Command::ZoomIn, cx))
-                    .child(self.toolbar_button("rotate", "旋转", Command::RotateCw, cx))
+                            .gap(px(theme::SPACE_2))
+                            .child(self.toolbar_button("fit", "适应", Command::Fit, cx))
+                            .child(self.toolbar_button("actual", "1:1", Command::ActualSize, cx))
+                            .child(self.toolbar_button("rotate", "旋转", Command::RotateCw, cx))
+                            .into_any_element()
+                    } else {
+                        div().into_any_element()
+                    })
                     .child(self.toolbar_button(
                         "toggle-sidebar",
                         if self.state.sidebar_visible() {
-                            "收起信息"
+                            "收起"
                         } else {
                             "信息"
                         },
