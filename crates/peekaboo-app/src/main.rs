@@ -8,6 +8,8 @@
 mod codec_bridge;
 #[cfg(target_os = "macos")]
 mod macos_imageio;
+mod plugins;
+mod prefs;
 mod state;
 mod theme;
 

@@ -428,6 +428,10 @@ impl ShellState {
         self.sidebar_visible
     }
 
+    pub fn set_sidebar_visible(&mut self, visible: bool) {
+        self.sidebar_visible = visible;
+    }
+
     pub fn strip_visible(&self) -> bool {
         self.strip_visible
     }
@@ -516,6 +520,10 @@ impl ShellState {
 
     pub fn grouping(&self) -> Grouping {
         self.grouping
+    }
+
+    pub fn set_grouping(&mut self, grouping: Grouping) {
+        self.grouping = grouping;
     }
 
     pub fn toggle_grouping(&mut self) -> Grouping {

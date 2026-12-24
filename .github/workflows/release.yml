@@ -42,16 +42,10 @@ jobs:
           codesign --force --deep --sign - dist/Peekaboo.app
           codesign --verify --deep --strict dist/Peekaboo.app
           ditto -c -k --keepParent dist/Peekaboo.app dist/Peekaboo-macos-universal.zip
-          # Drag-to-Applications DMG: writable image, add the /Applications symlink,
-          # then convert to a compressed read-only image.
-          hdiutil create -volname Peekaboo -srcfolder dist/Peekaboo.app -ov -format UDRW \
-            dist/.Peekaboo-rw.dmg
-          hdiutil attach -nobrowse -noautoopen dist/.Peekaboo-rw.dmg
-          ln -s /Applications /Volumes/Peekaboo/Applications
-          hdiutil detach /Volumes/Peekaboo
-          hdiutil convert dist/.Peekaboo-rw.dmg -format UDZO -ov \
-            -o dist/Peekaboo-macos-universal.dmg
-          rm -f dist/.Peekaboo-rw.dmg
+          # Styled drag-to-Applications DMG (background, fixed window bounds and
+          # icon layout, Applications symlink, UDZO). Same script as local builds.
+          bash packaging/macos/make_dmg.sh \
+            dist/Peekaboo.app dist/Peekaboo-macos-universal.dmg
           cd dist && shasum -a 256 Peekaboo-macos-universal.zip Peekaboo-macos-universal.dmg \
             > SHA256SUMS-macos-universal.txt
       - uses: actions/upload-artifact@v4

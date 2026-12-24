@@ -8,13 +8,15 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Application, Bounds, ClickEvent, Context, FocusHandle, FontWeight,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
-    Point, Render, RenderImage, ScrollDelta, ScrollHandle, ScrollWheelEvent, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb, size,
+    AnyElement, App, Application, Bounds, ClickEvent, ClipboardItem, Context, FocusHandle,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    Pixels, Point, Render, RenderImage, ScrollDelta, ScrollHandle, ScrollWheelEvent,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb,
+    size,
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
@@ -23,8 +25,8 @@ use peekaboo_core::{
 };
 
 use crate::codec_bridge;
-
 use crate::parent_dir;
+use crate::plugins;
 use crate::state::{
     Command, Grouping, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition,
     scroll_navigation_step, zoom_factor_from_scroll,
@@ -33,6 +35,17 @@ use crate::theme;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
 const STRIP_OVERSCAN: usize = 2;
+
+/// Upper bound for one local OCR run (Vision's first model load can take a few seconds).
+const OCR_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// State of the local OCR sidecar for the currently opened image.
+enum OcrPanelState {
+    Idle,
+    Running,
+    Ready(plugins::OcrResult),
+    Error(String),
+}
 
 /// Launches the GPUI shell, optionally opening a prepared tile directory, a folder strip
 /// and/or a source image file.
@@ -50,6 +63,22 @@ pub fn run(
         state.set_show_debug(true);
     }
     state.apply_view_config(view);
+    // Persisted preferences fill in anything the CLI did not override (UX-01).
+    let loaded_prefs = crate::prefs::Preferences::load();
+    if let Some(warning) = &loaded_prefs.warning {
+        eprintln!("peekaboo-gui: {warning}");
+    }
+    let resolved = loaded_prefs
+        .prefs
+        .resolve(&crate::prefs::CliOverrides::from(view));
+    state.set_strip_visible(resolved.strip_visible);
+    state.set_strip_position(resolved.strip_position);
+    state.set_scroll_mode(resolved.scroll_mode);
+    state.set_scan_scope(resolved.scan_scope);
+    state.set_grouping(resolved.grouping);
+    state.set_sidebar_visible(resolved.sidebar_visible);
+    let initial_prefs = loaded_prefs.prefs;
+    let saved_bounds = resolved.window_bounds;
     if let Some(dir) = &cache_dir {
         state.open_prepared(dir)?;
     }
@@ -89,11 +118,16 @@ pub fn run(
         })
         .detach();
 
-        let bounds = Bounds::centered(
-            None,
-            size(px(theme::WINDOW_DEFAULT_W), px(theme::WINDOW_DEFAULT_H)),
-            cx,
-        );
+        let bounds = saved_bounds
+            .filter(crate::prefs::WindowBounds::is_valid)
+            .map(|b| Bounds::new(point(px(b.x), px(b.y)), size(px(b.width), px(b.height))))
+            .unwrap_or_else(|| {
+                Bounds::centered(
+                    None,
+                    size(px(theme::WINDOW_DEFAULT_W), px(theme::WINDOW_DEFAULT_H)),
+                    cx,
+                )
+            });
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -112,11 +146,13 @@ pub fn run(
                 cx.new(|cx| {
                     let mut view = ShellView::new(state, cache, cx);
                     view.os_open_paths = Some(os_open);
+                    view.prefs = initial_prefs;
                     view.immersive_toggle_at = if view.state.immersive() {
                         Some(Instant::now())
                     } else {
                         None
                     };
+                    view.observe_window_bounds(window, cx);
                     view.focus_handle.focus(window);
                     view
                 })
@@ -167,6 +203,22 @@ struct ShellView {
     scroll_accum: f32,
     /// Timestamp of the last image navigation step (debounces momentum scrolling).
     last_scroll_step: Option<Instant>,
+    /// Local OCR sidecar state for the current image; reset when the image changes.
+    ocr: OcrPanelState,
+    /// Bumped for every OCR run/reset so stale results are ignored.
+    ocr_epoch: u64,
+    /// Cooperative cancel flag shared with the in-flight OCR child process.
+    ocr_cancel: Arc<AtomicBool>,
+    ocr_scroll: ScrollHandle,
+    /// Locally declared packs shown in the sidebar; refreshed on sidebar open / 刷新.
+    packs: plugins::PackDiscovery,
+    packs_loaded: bool,
+    /// Persisted user preferences (UX-01), saved when a persisted setting changes.
+    prefs: crate::prefs::Preferences,
+    /// Throttles window-frame writes while the user is dragging a window edge.
+    last_prefs_save: Option<Instant>,
+    /// Last window frame seen by the bounds observer (initial frame is not saved).
+    last_observed_bounds: Option<crate::prefs::WindowBounds>,
     focus_handle: FocusHandle,
 }
 
@@ -194,7 +246,78 @@ impl ShellView {
             immersive_toggle_at: None,
             scroll_accum: 0.0,
             last_scroll_step: None,
+            ocr: OcrPanelState::Idle,
+            ocr_epoch: 0,
+            ocr_cancel: Arc::new(AtomicBool::new(false)),
+            ocr_scroll: ScrollHandle::new(),
+            packs: plugins::PackDiscovery::default(),
+            packs_loaded: false,
+            prefs: crate::prefs::Preferences::default(),
+            last_prefs_save: None,
+            last_observed_bounds: None,
             focus_handle: cx.focus_handle(),
+        }
+    }
+
+    /// Watches window resize/move events so the frame is restored on next launch (UX-01).
+    /// The initial frame is recorded silently so launching with CLI-only overrides does
+    /// not rewrite the preferences file.
+    fn observe_window_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_observed_bounds = Some(Self::window_frame(window));
+        cx.observe_window_bounds(window, |view, window, _cx| {
+            let frame = Self::window_frame(window);
+            if !frame.is_valid() || view.last_observed_bounds == Some(frame) {
+                return;
+            }
+            view.last_observed_bounds = Some(frame);
+            view.prefs.window_bounds = Some(frame);
+            if view
+                .last_prefs_save
+                .is_none_or(|saved| saved.elapsed() >= Duration::from_millis(400))
+            {
+                view.last_prefs_save = Some(Instant::now());
+                if let Err(err) = view.prefs.save() {
+                    eprintln!("peekaboo-gui: could not save preferences: {err}");
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Current window frame in logical pixels.
+    fn window_frame(window: &Window) -> crate::prefs::WindowBounds {
+        let bounds = window.bounds();
+        crate::prefs::WindowBounds {
+            x: bounds.origin.x.to_f64() as f32,
+            y: bounds.origin.y.to_f64() as f32,
+            width: bounds.size.width.to_f64() as f32,
+            height: bounds.size.height.to_f64() as f32,
+        }
+    }
+
+    /// Copies the current window frame into `prefs`; returns true when it changed.
+    fn capture_window_bounds(&mut self, window: &Window) -> bool {
+        let frame = Self::window_frame(window);
+        if frame.is_valid() && self.prefs.window_bounds != Some(frame) {
+            self.prefs.window_bounds = Some(frame);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Persists the view settings the user changed through commands or the sidebar.
+    fn sync_prefs(&mut self, window: &Window) {
+        self.prefs.strip_visible = Some(self.state.strip_visible());
+        self.prefs.set_strip_position(self.state.strip_position());
+        self.prefs.set_scroll_mode(self.state.scroll_mode());
+        self.prefs.set_scan_scope(self.state.scan_scope());
+        self.prefs.set_grouping(self.state.grouping());
+        self.prefs.sidebar_visible = Some(self.state.sidebar_visible());
+        self.capture_window_bounds(window);
+        self.last_prefs_save = Some(Instant::now());
+        if let Err(err) = self.prefs.save() {
+            eprintln!("peekaboo-gui: could not save preferences: {err}");
         }
     }
 
@@ -216,10 +339,22 @@ impl ShellView {
                 cx.notify();
                 return;
             }
+            self.sync_prefs(window);
             cx.quit();
             return;
         }
         if self.state.apply(command) {
+            if matches!(
+                command,
+                Command::ToggleSidebar
+                    | Command::ToggleStrip
+                    | Command::CycleStripPosition
+                    | Command::CycleScrollMode
+                    | Command::CycleScanScope
+                    | Command::ToggleGrouping
+            ) {
+                self.sync_prefs(window);
+            }
             if matches!(command, Command::PrevThumbnail | Command::NextThumbnail) {
                 self.reveal_selection = true;
                 if let Some(path) = self.state.selected_thumbnail_path() {
@@ -264,6 +399,7 @@ impl ShellView {
         }
         self.open_epoch = self.open_epoch.wrapping_add(1);
         let epoch = self.open_epoch;
+        self.reset_ocr();
         self.opening_path = Some(path.clone());
         self.state.set_selected_path(path.clone());
         self.state.set_open_error(None);
@@ -389,6 +525,83 @@ impl ShellView {
                     return;
                 }
                 view.state.set_exif(exif);
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Clears the OCR panel and cancels any in-flight run when the image changes.
+    fn reset_ocr(&mut self) {
+        self.ocr_cancel.store(true, Ordering::Relaxed);
+        self.ocr_cancel = Arc::new(AtomicBool::new(false));
+        self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+        self.ocr = OcrPanelState::Idle;
+        self.ocr_scroll = ScrollHandle::new();
+    }
+
+    /// Runs the local OCR pack on the current image on the background executor.
+    fn start_ocr(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.ocr, OcrPanelState::Running) {
+            return;
+        }
+        let Some(path) = self
+            .state
+            .info
+            .as_ref()
+            .map(|info| PathBuf::from(&info.path))
+        else {
+            return;
+        };
+        self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+        let epoch = self.ocr_epoch;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ocr_cancel = Arc::clone(&cancel);
+        self.ocr = OcrPanelState::Running;
+        self.ocr_scroll = ScrollHandle::new();
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { plugins::run_ocr(&path, OCR_TIMEOUT, cancel.as_ref()) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.ocr_epoch != epoch {
+                    return;
+                }
+                view.ocr = match result {
+                    Ok(result) => OcrPanelState::Ready(result),
+                    Err(err) => OcrPanelState::Error(err),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Cancels an in-flight OCR run from the sidebar.
+    fn cancel_ocr(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.ocr, OcrPanelState::Running) {
+            return;
+        }
+        self.ocr_cancel.store(true, Ordering::Relaxed);
+        self.ocr_cancel = Arc::new(AtomicBool::new(false));
+        self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
+        self.ocr = OcrPanelState::Idle;
+        cx.notify();
+    }
+
+    /// Re-reads the local pack manifest off the UI thread (no network, no spawn).
+    fn refresh_packs(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let discovery = cx
+                .background_executor()
+                .spawn(async move { plugins::discover_packs() })
+                .await;
+            this.update(cx, |view, cx| {
+                view.packs = discovery;
                 cx.notify();
             })
             .ok();
@@ -955,6 +1168,238 @@ impl ShellView {
             .into_any_element()
     }
 
+    fn sidebar_action(
+        &self,
+        id: &'static str,
+        label: impl Into<String>,
+        enabled: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let mut button = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_MD))
+            .px(px(theme::SPACE_3))
+            .rounded_md()
+            .bg(rgb(theme::BG_CONTROL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .text_size(px(theme::TYPE_CAPTION))
+            .text_color(rgb(theme::TEXT_PRIMARY))
+            .child(label.into());
+        if enabled {
+            button = button
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                    on_click(this, window, cx);
+                }));
+        } else {
+            button = button.opacity(0.5);
+        }
+        button.into_any_element()
+    }
+
+    fn ocr_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_image = self.state.info.is_some();
+        let running = matches!(self.ocr, OcrPanelState::Running);
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_2))
+            .child(self.sidebar_action(
+                "ocr-run",
+                if running {
+                    "识别中…"
+                } else {
+                    "提取文字"
+                },
+                has_image && !running,
+                cx,
+                |this, _window, cx| this.start_ocr(cx),
+            ));
+        if running {
+            controls = controls.child(self.sidebar_action(
+                "ocr-cancel",
+                "取消",
+                true,
+                cx,
+                |this, _window, cx| this.cancel_ocr(cx),
+            ));
+        }
+        if let OcrPanelState::Ready(result) = &self.ocr {
+            let text = result.text.clone();
+            controls = controls.child(self.sidebar_action(
+                "ocr-copy",
+                "复制文字",
+                !text.is_empty(),
+                cx,
+                move |_this, _window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                },
+            ));
+        }
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(controls);
+        if !has_image {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_BODY))
+                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .child("未打开图片"),
+            );
+        } else {
+            match &self.ocr {
+                OcrPanelState::Idle => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .child("本地 Apple Vision 识别 · 点击后运行"),
+                    );
+                }
+                OcrPanelState::Running => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("正在识别当前图片…"),
+                    );
+                }
+                OcrPanelState::Ready(result) => {
+                    let lines = if result.blocks.is_empty() {
+                        result.text.lines().count()
+                    } else {
+                        result.blocks.len()
+                    };
+                    body = body
+                        .child(
+                            div()
+                                .text_size(px(theme::TYPE_CAPTION))
+                                .font_family(theme::FONT_MONO)
+                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .child(format!(
+                                    "识别到 {} 行 · {} 字",
+                                    lines,
+                                    result.text.chars().count()
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("ocr-result-scroll")
+                                .w_full()
+                                .max_h(px(180.0))
+                                .overflow_y_scroll()
+                                .track_scroll(&self.ocr_scroll)
+                                .p(px(theme::SPACE_2))
+                                .rounded_md()
+                                .bg(rgb(theme::BG_CONTROL))
+                                .border_1()
+                                .border_color(rgb(theme::BORDER_SUBTLE))
+                                .child(ocr_text_block(result)),
+                        );
+                }
+                OcrPanelState::Error(message) => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(message.clone()),
+                    );
+                }
+            }
+        }
+        body.into_any_element()
+    }
+
+    fn packs_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut body = div().flex().flex_col().gap(px(theme::SPACE_2)).child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .child(self.sidebar_action(
+                    "packs-refresh",
+                    "刷新",
+                    true,
+                    cx,
+                    |this, _window, cx| this.refresh_packs(cx),
+                )),
+        );
+        if let Some(warning) = &self.packs.warning {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(warning.clone()),
+            );
+        }
+        if self.packs.packs.is_empty() {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .child(format!(
+                        "未安装本地插件 · 运行 {} 构建本地 OCR 插件",
+                        plugins::OCR_INSTALL_HINT
+                    )),
+            );
+        } else {
+            let rows = self.packs.packs.iter().map(|pack| {
+                let (status, status_color) = if pack.installed {
+                    ("已安装", theme::STATUS_OK)
+                } else {
+                    ("未安装", theme::TEXT_TERTIARY)
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_0_5))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(theme::TYPE_BODY))
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(format!("{} {}", pack.name, pack.version)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(theme::TYPE_CAPTION))
+                                    .text_color(rgb(status_color))
+                                    .child(status),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child(pack.description.clone()),
+                    )
+            });
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_2))
+                    .children(rows),
+            );
+        }
+        body.into_any_element()
+    }
+
     fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement =
             match &self.image {
@@ -1270,6 +1715,8 @@ impl ShellView {
         if self.state.show_debug() {
             sections.push(section("内存预算", budget_body).into_any_element());
         }
+        sections.push(section("文字识别", self.ocr_section_body(cx)).into_any_element());
+        sections.push(section("本地插件", self.packs_section_body(cx)).into_any_element());
         sections.push(
             section(
                 "快捷键",
@@ -1528,6 +1975,7 @@ impl ShellView {
 
 impl Drop for ShellView {
     fn drop(&mut self) {
+        self.ocr_cancel.store(true, Ordering::Relaxed);
         let _ = self.cache.remove_ephemeral();
     }
 }
@@ -1692,6 +2140,10 @@ impl Render for ShellView {
         }
         self.update_thumbnails(window, cx, win_w, win_h);
         self.update_histogram(cx);
+        if self.state.sidebar_visible() && !immersive && !self.packs_loaded {
+            self.packs_loaded = true;
+            self.refresh_packs(cx);
+        }
 
         let mut row_children: Vec<AnyElement> = Vec::new();
         if strip_visible && strip_position == StripPosition::Left {
@@ -1732,6 +2184,28 @@ impl Render for ShellView {
         }
         root
     }
+}
+
+/// Renders recognised OCR text as wrapped lines; empty results show a hint.
+fn ocr_text_block(result: &plugins::OcrResult) -> AnyElement {
+    if result.text.is_empty() {
+        return div()
+            .text_size(px(theme::TYPE_BODY))
+            .text_color(rgb(theme::TEXT_TERTIARY))
+            .child("未识别到文字")
+            .into_any_element();
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(theme::SPACE_0_5))
+        .children(result.text.lines().map(|line| {
+            div()
+                .text_size(px(theme::TYPE_BODY))
+                .text_color(rgb(theme::TEXT_PRIMARY))
+                .child(line.to_string())
+        }))
+        .into_any_element()
 }
 
 fn section(title: &'static str, body: impl IntoElement) -> impl IntoElement {

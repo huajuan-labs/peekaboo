@@ -13,9 +13,7 @@ path = "src/main.rs"
 [dependencies]
 peekaboo-core.workspace = true
 image.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders", "windows-manifest"] }
-
-[dev-dependencies]
-serde_json.workspace = true

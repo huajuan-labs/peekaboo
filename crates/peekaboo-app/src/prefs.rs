@@ -1,0 +1,1145 @@
+//! Persisted viewer preferences (UX-01).
+//!
+//! Owned by the preferences workstream; wiring into the shell is pending, so the
+//! module keeps `#![allow(dead_code)]` until the integrator calls it.
+
+#![allow(dead_code)]
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::state::{Grouping, ScanScope, ScrollMode, StripPosition, ViewConfig};
+
+/// Name of the preferences file inside the platform config directory.
+pub const PREFERENCES_FILE: &str = "preferences.json";
+
+/// Stable on-disk tokens for [`StripPosition`]. `none` is accepted on load and
+/// hides the strip; [`StripPosition`] itself only models the docked edges.
+pub const STRIP_POSITION_TOKENS: &[&str] = &["bottom", "left", "right", "none"];
+/// Stable on-disk tokens for [`ScrollMode`].
+pub const SCROLL_MODE_TOKENS: &[&str] = &["smart", "zoom", "navigate"];
+/// Stable on-disk tokens for [`ScanScope`].
+pub const SCAN_SCOPE_TOKENS: &[&str] = &["folder", "recursive", "library"];
+/// Stable on-disk tokens for [`Grouping`].
+pub const GROUPING_TOKENS: &[&str] = &["flat", "folder"];
+
+/// Persisted window frame in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct WindowBounds {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl WindowBounds {
+    /// A usable frame has finite coordinates and a strictly positive size.
+    pub fn is_valid(&self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width > 0.0
+            && self.height > 0.0
+    }
+}
+
+/// Map a [`StripPosition`] to its stable on-disk token.
+pub fn strip_position_token(position: StripPosition) -> &'static str {
+    match position {
+        StripPosition::Bottom => "bottom",
+        StripPosition::Left => "left",
+        StripPosition::Right => "right",
+    }
+}
+
+/// Map a [`ScrollMode`] to its stable on-disk token.
+pub fn scroll_mode_token(mode: ScrollMode) -> &'static str {
+    match mode {
+        ScrollMode::Smart => "smart",
+        ScrollMode::Zoom => "zoom",
+        ScrollMode::Navigate => "navigate",
+    }
+}
+
+/// Map a [`ScanScope`] to its stable on-disk token.
+pub fn scan_scope_token(scope: ScanScope) -> &'static str {
+    match scope {
+        ScanScope::Folder => "folder",
+        ScanScope::Recursive => "recursive",
+        ScanScope::Library => "library",
+    }
+}
+
+/// Map a [`Grouping`] to its stable on-disk token.
+pub fn grouping_token(grouping: Grouping) -> &'static str {
+    match grouping {
+        Grouping::Flat => "flat",
+        Grouping::ByFolder => "folder",
+    }
+}
+
+/// Persisted viewer preferences. Every field is optional so "not set" stays
+/// distinguishable from `false` or the built-in default.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Preferences {
+    pub strip_visible: Option<bool>,
+    /// One of [`STRIP_POSITION_TOKENS`].
+    pub strip_position: Option<String>,
+    /// One of [`SCROLL_MODE_TOKENS`].
+    pub scroll_mode: Option<String>,
+    /// One of [`SCAN_SCOPE_TOKENS`].
+    pub scan_scope: Option<String>,
+    /// One of [`GROUPING_TOKENS`].
+    pub grouping: Option<String>,
+    pub sidebar_visible: Option<bool>,
+    pub window_bounds: Option<WindowBounds>,
+}
+
+impl Preferences {
+    /// Typed strip position. The `none` token has no docked edge and yields `None`.
+    pub fn strip_position(&self) -> Option<StripPosition> {
+        match self.strip_position.as_deref()? {
+            "bottom" => Some(StripPosition::Bottom),
+            "left" => Some(StripPosition::Left),
+            "right" => Some(StripPosition::Right),
+            _ => None,
+        }
+    }
+
+    pub fn scroll_mode(&self) -> Option<ScrollMode> {
+        match self.scroll_mode.as_deref()? {
+            "smart" => Some(ScrollMode::Smart),
+            "zoom" => Some(ScrollMode::Zoom),
+            "navigate" => Some(ScrollMode::Navigate),
+            _ => None,
+        }
+    }
+
+    pub fn scan_scope(&self) -> Option<ScanScope> {
+        match self.scan_scope.as_deref()? {
+            "folder" => Some(ScanScope::Folder),
+            "recursive" => Some(ScanScope::Recursive),
+            "library" => Some(ScanScope::Library),
+            _ => None,
+        }
+    }
+
+    pub fn grouping(&self) -> Option<Grouping> {
+        match self.grouping.as_deref()? {
+            "flat" => Some(Grouping::Flat),
+            "folder" => Some(Grouping::ByFolder),
+            _ => None,
+        }
+    }
+
+    pub fn set_strip_position(&mut self, position: StripPosition) {
+        self.strip_position = Some(strip_position_token(position).to_string());
+    }
+
+    pub fn set_scroll_mode(&mut self, mode: ScrollMode) {
+        self.scroll_mode = Some(scroll_mode_token(mode).to_string());
+    }
+
+    pub fn set_scan_scope(&mut self, scope: ScanScope) {
+        self.scan_scope = Some(scan_scope_token(scope).to_string());
+    }
+
+    pub fn set_grouping(&mut self, grouping: Grouping) {
+        self.grouping = Some(grouping_token(grouping).to_string());
+    }
+
+    /// Resolves persisted values with explicit CLI overrides and built-in defaults.
+    ///
+    /// Precedence: explicit CLI flag > persisted value > built-in default.
+    /// Built-in defaults: strip visible, bottom; wheel smart; scope folder;
+    /// grouping flat; sidebar hidden; no forced window bounds.
+    /// A persisted `strip_position: "none"` hides the strip unless overridden.
+    /// This is pure: CLI overrides never rewrite the persisted file.
+    pub fn resolve(&self, cli: &CliOverrides) -> ResolvedPreferences {
+        let defaults = ResolvedPreferences::default();
+        let persisted_hides_strip = self.strip_position.as_deref() == Some("none");
+        let strip_visible = cli.strip_visible.or(self.strip_visible).unwrap_or(
+            if persisted_hides_strip && cli.strip_position.is_none() {
+                false
+            } else {
+                defaults.strip_visible
+            },
+        );
+        ResolvedPreferences {
+            strip_visible,
+            strip_position: cli
+                .strip_position
+                .or_else(|| self.strip_position())
+                .unwrap_or(defaults.strip_position),
+            scroll_mode: cli
+                .scroll_mode
+                .or_else(|| self.scroll_mode())
+                .unwrap_or(defaults.scroll_mode),
+            scan_scope: cli
+                .scan_scope
+                .or_else(|| self.scan_scope())
+                .unwrap_or(defaults.scan_scope),
+            grouping: cli
+                .grouping
+                .or_else(|| self.grouping())
+                .unwrap_or(defaults.grouping),
+            sidebar_visible: cli
+                .sidebar_visible
+                .or(self.sidebar_visible)
+                .unwrap_or(defaults.sidebar_visible),
+            window_bounds: cli
+                .window_bounds
+                .or(self.window_bounds)
+                .filter(WindowBounds::is_valid),
+        }
+    }
+
+    /// Serialises the set fields as a small stable JSON object.
+    pub fn to_json(&self) -> String {
+        let mut fields: Vec<String> = Vec::new();
+        if let Some(value) = self.strip_visible {
+            fields.push(format!("\"strip_visible\": {value}"));
+        }
+        if let Some(value) = &self.strip_position {
+            fields.push(format!("\"strip_position\": {}", json_string(value)));
+        }
+        if let Some(value) = &self.scroll_mode {
+            fields.push(format!("\"scroll_mode\": {}", json_string(value)));
+        }
+        if let Some(value) = &self.scan_scope {
+            fields.push(format!("\"scan_scope\": {}", json_string(value)));
+        }
+        if let Some(value) = &self.grouping {
+            fields.push(format!("\"grouping\": {}", json_string(value)));
+        }
+        if let Some(value) = self.sidebar_visible {
+            fields.push(format!("\"sidebar_visible\": {value}"));
+        }
+        if let Some(bounds) = self.window_bounds.filter(WindowBounds::is_valid) {
+            fields.push(format!(
+                "\"window_bounds\": {{\"x\": {}, \"y\": {}, \"width\": {}, \"height\": {}}}",
+                bounds.x, bounds.y, bounds.width, bounds.height
+            ));
+        }
+        if fields.is_empty() {
+            "{}\n".to_string()
+        } else {
+            format!("{{\n  {}\n}}\n", fields.join(",\n  "))
+        }
+    }
+
+    /// Loads preferences from `dir/preferences.json`. Never fails: missing files
+    /// yield defaults without a warning; corrupt files or bad fields yield a
+    /// warning and fall back to defaults (or drop just the bad field).
+    pub fn load_from_dir(dir: &Path) -> LoadedPreferences {
+        let path = dir.join(PREFERENCES_FILE);
+        match std::fs::read(&path) {
+            Ok(bytes) => parse_bytes(&bytes, &path),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => LoadedPreferences::default(),
+            Err(err) => LoadedPreferences {
+                prefs: Preferences::default(),
+                warning: Some(format!(
+                    "could not read preferences at {}: {err}",
+                    path.display()
+                )),
+            },
+        }
+    }
+
+    /// Atomically saves preferences to `dir/preferences.json`, creating `dir`
+    /// (and parents) if needed. Writes a sibling temp file and renames it over
+    /// the target, so readers never see a partial file.
+    pub fn save_to_dir(&self, dir: &Path) -> Result<(), String> {
+        std::fs::create_dir_all(dir)
+            .map_err(|err| format!("could not create config dir {}: {err}", dir.display()))?;
+        let target = dir.join(PREFERENCES_FILE);
+        let tmp = dir.join(format!("{PREFERENCES_FILE}.tmp-{}", std::process::id()));
+        let json = self.to_json();
+        if let Err(err) = write_temp_file(&tmp, json.as_bytes()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("could not write {}: {err}", tmp.display()));
+        }
+        if let Err(err) = std::fs::rename(&tmp, &target) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("could not replace {}: {err}", target.display()));
+        }
+        Ok(())
+    }
+
+    /// Loads preferences from the platform config directory.
+    pub fn load() -> LoadedPreferences {
+        match config_dir() {
+            Ok(dir) => Self::load_from_dir(&dir),
+            Err(err) => LoadedPreferences {
+                prefs: Preferences::default(),
+                warning: Some(format!("could not locate config directory: {err}")),
+            },
+        }
+    }
+
+    /// Saves preferences to the platform config directory.
+    pub fn save(&self) -> Result<(), String> {
+        let dir = config_dir()?;
+        self.save_to_dir(&dir)
+    }
+}
+
+/// Explicit per-session overrides from the command line.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CliOverrides {
+    pub strip_visible: Option<bool>,
+    pub strip_position: Option<StripPosition>,
+    pub scroll_mode: Option<ScrollMode>,
+    pub scan_scope: Option<ScanScope>,
+    pub grouping: Option<Grouping>,
+    pub sidebar_visible: Option<bool>,
+    pub window_bounds: Option<WindowBounds>,
+}
+
+impl From<ViewConfig> for CliOverrides {
+    fn from(view: ViewConfig) -> Self {
+        Self {
+            strip_visible: view.strip_visible,
+            strip_position: view.strip_position,
+            scroll_mode: view.scroll_mode,
+            scan_scope: view.scan_scope,
+            grouping: view.grouping,
+            sidebar_visible: None,
+            window_bounds: None,
+        }
+    }
+}
+
+/// Concrete values after applying CLI overrides over persisted preferences.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedPreferences {
+    pub strip_visible: bool,
+    pub strip_position: StripPosition,
+    pub scroll_mode: ScrollMode,
+    pub scan_scope: ScanScope,
+    pub grouping: Grouping,
+    pub sidebar_visible: bool,
+    pub window_bounds: Option<WindowBounds>,
+}
+
+impl Default for ResolvedPreferences {
+    fn default() -> Self {
+        Self {
+            strip_visible: true,
+            strip_position: StripPosition::Bottom,
+            scroll_mode: ScrollMode::Smart,
+            scan_scope: ScanScope::Folder,
+            grouping: Grouping::Flat,
+            sidebar_visible: false,
+            window_bounds: None,
+        }
+    }
+}
+
+/// Result of [`Preferences::load`] / [`Preferences::load_from_dir`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoadedPreferences {
+    pub prefs: Preferences,
+    pub warning: Option<String>,
+}
+
+/// Platform config directory:
+/// - `PEEKABOO_CONFIG_DIR` when set and non-empty;
+/// - macOS: `~/Library/Application Support/Peekaboo`;
+/// - Windows: `%LOCALAPPDATA%\Peekaboo\config`;
+/// - Linux/other: `$XDG_CONFIG_HOME/peekaboo` or `~/.config/peekaboo`.
+pub fn config_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("PEEKABOO_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_string())?;
+        Ok(PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("Peekaboo"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .ok_or_else(|| "LOCALAPPDATA is not set".to_string())?;
+        Ok(PathBuf::from(base).join("Peekaboo").join("config"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()) {
+            return Ok(PathBuf::from(xdg).join("peekaboo"));
+        }
+        let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_string())?;
+        Ok(PathBuf::from(home).join(".config").join("peekaboo"))
+    }
+}
+
+/// Full path of the preferences file under the platform config directory.
+pub fn preferences_path() -> Result<PathBuf, String> {
+    Ok(config_dir()?.join(PREFERENCES_FILE))
+}
+
+fn write_temp_file(tmp: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::File::create(tmp)?;
+    file.write_all(contents)?;
+    file.sync_all()
+}
+
+fn parse_bytes(bytes: &[u8], path: &Path) -> LoadedPreferences {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            return LoadedPreferences {
+                prefs: Preferences::default(),
+                warning: Some(format!(
+                    "ignoring corrupt preferences at {}: invalid UTF-8 ({err})",
+                    path.display()
+                )),
+            };
+        }
+    };
+    match parse_preferences_json(text) {
+        Ok(mut loaded) => {
+            if let Some(warning) = loaded.warning.take() {
+                loaded.warning = Some(format!("preferences at {}: {warning}", path.display()));
+            }
+            loaded
+        }
+        Err(err) => LoadedPreferences {
+            prefs: Preferences::default(),
+            warning: Some(format!(
+                "ignoring corrupt preferences at {}: {err}",
+                path.display()
+            )),
+        },
+    }
+}
+
+fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
+    let mut reader = JsonReader::new(text);
+    reader.skip_ws();
+    reader.expect(b'{')?;
+    let mut prefs = Preferences::default();
+    let mut warnings: Vec<String> = Vec::new();
+    reader.skip_ws();
+    if reader.peek() == Some(b'}') {
+        reader.pos += 1;
+    } else {
+        loop {
+            reader.skip_ws();
+            let key = reader.parse_string()?;
+            reader.skip_ws();
+            reader.expect(b':')?;
+            reader.skip_ws();
+            let value_start = reader.pos;
+            let result: Result<(), String> = match key.as_str() {
+                "strip_visible" => reader
+                    .parse_bool()
+                    .map(|value| prefs.strip_visible = Some(value)),
+                "strip_position" => reader
+                    .parse_token(STRIP_POSITION_TOKENS, "strip position")
+                    .map(|value| prefs.strip_position = Some(value)),
+                "scroll_mode" => reader
+                    .parse_token(SCROLL_MODE_TOKENS, "wheel mode")
+                    .map(|value| prefs.scroll_mode = Some(value)),
+                "scan_scope" => reader
+                    .parse_token(SCAN_SCOPE_TOKENS, "scan scope")
+                    .map(|value| prefs.scan_scope = Some(value)),
+                "grouping" => reader
+                    .parse_token(GROUPING_TOKENS, "grouping")
+                    .map(|value| prefs.grouping = Some(value)),
+                "sidebar_visible" => reader
+                    .parse_bool()
+                    .map(|value| prefs.sidebar_visible = Some(value)),
+                "window_bounds" => reader
+                    .parse_window_bounds()
+                    .map(|value| prefs.window_bounds = Some(value)),
+                _ => reader.skip_value(),
+            };
+            if let Err(message) = result {
+                reader.pos = value_start;
+                reader
+                    .skip_value()
+                    .map_err(|err| format!("invalid JSON near byte {value_start}: {err}"))?;
+                if is_known_key(&key) {
+                    warnings.push(format!("ignored `{key}`: {message}"));
+                }
+            }
+            reader.skip_ws();
+            match reader.peek() {
+                Some(b',') => reader.pos += 1,
+                Some(b'}') => {
+                    reader.pos += 1;
+                    break;
+                }
+                _ => return Err("expected ',' or '}'".to_string()),
+            }
+        }
+    }
+    reader.skip_ws();
+    if reader.pos != reader.src.len() {
+        return Err("trailing characters after preferences object".to_string());
+    }
+    let warning = if warnings.is_empty() {
+        None
+    } else {
+        Some(format!("ignored invalid fields: {}", warnings.join("; ")))
+    };
+    Ok(LoadedPreferences { prefs, warning })
+}
+
+fn is_known_key(key: &str) -> bool {
+    matches!(
+        key,
+        "strip_visible"
+            | "strip_position"
+            | "scroll_mode"
+            | "scan_scope"
+            | "grouping"
+            | "sidebar_visible"
+            | "window_bounds"
+    )
+}
+
+fn json_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Minimal JSON reader for the flat preferences object. Unknown fields are
+/// skipped as generic JSON values; malformed syntax is reported as an error.
+struct JsonReader<'a> {
+    src: &'a str,
+    pos: usize,
+}
+
+impl<'a> JsonReader<'a> {
+    fn new(src: &'a str) -> Self {
+        Self { src, pos: 0 }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.src.as_bytes().get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
+        }
+    }
+
+    fn expect(&mut self, byte: u8) -> Result<(), String> {
+        if self.peek() == Some(byte) {
+            self.pos += 1;
+            Ok(())
+        } else {
+            Err(format!(
+                "expected `{}` near byte {}",
+                byte as char, self.pos
+            ))
+        }
+    }
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        self.expect(b'"')?;
+        let mut out = String::new();
+        loop {
+            let Some(byte) = self.peek() else {
+                return Err("unterminated string".to_string());
+            };
+            match byte {
+                b'"' => {
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    let Some(esc) = self.peek() else {
+                        return Err("unterminated escape sequence".to_string());
+                    };
+                    self.pos += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{0008}'),
+                        b'f' => out.push('\u{000c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let code = self.parse_hex4()?;
+                            if (0xd800..=0xdbff).contains(&code) {
+                                self.expect(b'\\')?;
+                                self.expect(b'u')?;
+                                let low = self.parse_hex4()?;
+                                if !(0xdc00..=0xdfff).contains(&low) {
+                                    return Err("invalid unicode surrogate pair".to_string());
+                                }
+                                let combined = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+                                let ch = char::from_u32(combined)
+                                    .ok_or_else(|| "invalid unicode scalar".to_string())?;
+                                out.push(ch);
+                            } else if (0xdc00..=0xdfff).contains(&code) {
+                                return Err("unpaired unicode surrogate".to_string());
+                            } else {
+                                let ch = char::from_u32(code)
+                                    .ok_or_else(|| "invalid unicode scalar".to_string())?;
+                                out.push(ch);
+                            }
+                        }
+                        _ => return Err("invalid escape sequence".to_string()),
+                    }
+                }
+                0x00..=0x1f => return Err("control character in string".to_string()),
+                _ => {
+                    let ch = self.src[self.pos..]
+                        .chars()
+                        .next()
+                        .ok_or_else(|| "unterminated string".to_string())?;
+                    out.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+            }
+        }
+    }
+
+    fn parse_hex4(&mut self) -> Result<u32, String> {
+        let mut value = 0u32;
+        for _ in 0..4 {
+            let Some(byte) = self.peek() else {
+                return Err("truncated unicode escape".to_string());
+            };
+            let digit = match byte {
+                b'0'..=b'9' => u32::from(byte - b'0'),
+                b'a'..=b'f' => u32::from(byte - b'a') + 10,
+                b'A'..=b'F' => u32::from(byte - b'A') + 10,
+                _ => return Err("invalid unicode escape".to_string()),
+            };
+            value = value * 16 + digit;
+            self.pos += 1;
+        }
+        Ok(value)
+    }
+
+    fn parse_bool(&mut self) -> Result<bool, String> {
+        if self.src[self.pos..].starts_with("true") {
+            self.pos += 4;
+            Ok(true)
+        } else if self.src[self.pos..].starts_with("false") {
+            self.pos += 5;
+            Ok(false)
+        } else {
+            Err("expected boolean".to_string())
+        }
+    }
+
+    fn parse_number(&mut self) -> Result<f64, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => self.pos += 1,
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err("invalid number".to_string()),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err("invalid number".to_string());
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return Err("invalid number".to_string());
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        self.src[start..self.pos]
+            .parse::<f64>()
+            .map_err(|_| "invalid number".to_string())
+    }
+
+    fn parse_token(&mut self, allowed: &[&str], label: &str) -> Result<String, String> {
+        let token = self.parse_string()?;
+        if allowed.contains(&token.as_str()) {
+            Ok(token)
+        } else {
+            Err(format!(
+                "unknown {label} `{token}` (expected {})",
+                allowed.join(", ")
+            ))
+        }
+    }
+
+    fn parse_window_bounds(&mut self) -> Result<WindowBounds, String> {
+        self.expect(b'{')?;
+        let mut x = None;
+        let mut y = None;
+        let mut width = None;
+        let mut height = None;
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+        } else {
+            loop {
+                self.skip_ws();
+                let key = self.parse_string()?;
+                self.skip_ws();
+                self.expect(b':')?;
+                self.skip_ws();
+                match key.as_str() {
+                    "x" => x = Some(self.parse_number()?),
+                    "y" => y = Some(self.parse_number()?),
+                    "width" => width = Some(self.parse_number()?),
+                    "height" => height = Some(self.parse_number()?),
+                    _ => self.skip_value()?,
+                }
+                self.skip_ws();
+                match self.peek() {
+                    Some(b',') => self.pos += 1,
+                    Some(b'}') => {
+                        self.pos += 1;
+                        break;
+                    }
+                    _ => return Err("expected ',' or '}' in window_bounds".to_string()),
+                }
+            }
+        }
+        let x = x.ok_or_else(|| "window_bounds is missing `x`".to_string())? as f32;
+        let y = y.ok_or_else(|| "window_bounds is missing `y`".to_string())? as f32;
+        let width = width.ok_or_else(|| "window_bounds is missing `width`".to_string())? as f32;
+        let height = height.ok_or_else(|| "window_bounds is missing `height`".to_string())? as f32;
+        let bounds = WindowBounds {
+            x,
+            y,
+            width,
+            height,
+        };
+        if !bounds.is_valid() {
+            return Err(
+                "window_bounds must have finite coordinates and positive width and height"
+                    .to_string(),
+            );
+        }
+        Ok(bounds)
+    }
+
+    fn expect_literal(&mut self, literal: &str) -> Result<(), String> {
+        if self.src[self.pos..].starts_with(literal) {
+            self.pos += literal.len();
+            Ok(())
+        } else {
+            Err(format!("invalid literal (expected {literal})"))
+        }
+    }
+
+    fn skip_value(&mut self) -> Result<(), String> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b'}') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_ws();
+                    self.parse_string()?;
+                    self.skip_ws();
+                    self.expect(b':')?;
+                    self.skip_value()?;
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b'}') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        _ => return Err("expected ',' or '}'".to_string()),
+                    }
+                }
+            }
+            Some(b'[') => {
+                self.pos += 1;
+                self.skip_ws();
+                if self.peek() == Some(b']') {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                loop {
+                    self.skip_value()?;
+                    self.skip_ws();
+                    match self.peek() {
+                        Some(b',') => self.pos += 1,
+                        Some(b']') => {
+                            self.pos += 1;
+                            return Ok(());
+                        }
+                        _ => return Err("expected ',' or ']'".to_string()),
+                    }
+                }
+            }
+            Some(b'"') => {
+                self.parse_string()?;
+                Ok(())
+            }
+            Some(b't') => self.expect_literal("true"),
+            Some(b'f') => self.expect_literal("false"),
+            Some(b'n') => self.expect_literal("null"),
+            Some(b'-' | b'0'..=b'9') => {
+                self.parse_number()?;
+                Ok(())
+            }
+            _ => Err("unexpected value".to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "peekaboo-prefs-{tag}-{}-{stamp}-{seq}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn full_preferences() -> Preferences {
+        Preferences {
+            strip_visible: Some(true),
+            strip_position: Some("left".to_string()),
+            scroll_mode: Some("navigate".to_string()),
+            scan_scope: Some("recursive".to_string()),
+            grouping: Some("folder".to_string()),
+            sidebar_visible: Some(true),
+            window_bounds: Some(WindowBounds {
+                x: -120.5,
+                y: 48.0,
+                width: 1280.0,
+                height: 800.0,
+            }),
+        }
+    }
+
+    #[test]
+    fn round_trip_save_load_preserves_all_fields() {
+        let dir = TempDir::new("roundtrip");
+        let prefs = full_preferences();
+        prefs.save_to_dir(dir.path()).unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.prefs, prefs);
+        assert_eq!(loaded.prefs.strip_position(), Some(StripPosition::Left));
+        assert_eq!(loaded.prefs.scroll_mode(), Some(ScrollMode::Navigate));
+        assert_eq!(loaded.prefs.scan_scope(), Some(ScanScope::Recursive));
+        assert_eq!(loaded.prefs.grouping(), Some(Grouping::ByFolder));
+        assert_eq!(loaded.prefs.window_bounds, prefs.window_bounds);
+    }
+
+    #[test]
+    fn typed_setters_and_accessors_cover_every_variant() {
+        let mut prefs = Preferences::default();
+        for position in [
+            StripPosition::Bottom,
+            StripPosition::Left,
+            StripPosition::Right,
+        ] {
+            prefs.set_strip_position(position);
+            assert_eq!(prefs.strip_position(), Some(position));
+        }
+        for mode in [ScrollMode::Smart, ScrollMode::Zoom, ScrollMode::Navigate] {
+            prefs.set_scroll_mode(mode);
+            assert_eq!(prefs.scroll_mode(), Some(mode));
+        }
+        for scope in [ScanScope::Folder, ScanScope::Recursive, ScanScope::Library] {
+            prefs.set_scan_scope(scope);
+            assert_eq!(prefs.scan_scope(), Some(scope));
+        }
+        for grouping in [Grouping::Flat, Grouping::ByFolder] {
+            prefs.set_grouping(grouping);
+            assert_eq!(prefs.grouping(), Some(grouping));
+        }
+    }
+
+    #[test]
+    fn corrupt_json_falls_back_to_defaults_with_warning() {
+        let dir = TempDir::new("corrupt");
+        std::fs::write(dir.path().join(PREFERENCES_FILE), "{ not json").unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.prefs, Preferences::default());
+        assert!(loaded.warning.is_some());
+
+        std::fs::write(dir.path().join(PREFERENCES_FILE), "[]").unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.prefs, Preferences::default());
+        assert!(loaded.warning.is_some());
+
+        std::fs::write(dir.path().join(PREFERENCES_FILE), [0xff, 0xfe, 0xfd]).unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.prefs, Preferences::default());
+        assert!(loaded.warning.is_some());
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_without_warning() {
+        let dir = TempDir::new("unknown");
+        let json = r#"{
+            "strip_visible": false,
+            "unknown_flag": true,
+            "extra_number": 42.5,
+            "nested": {"a": [1, 2, {"b": "c"}]},
+            "future": "value",
+            "nothing": null
+        }"#;
+        std::fs::write(dir.path().join(PREFERENCES_FILE), json).unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.prefs.strip_visible, Some(false));
+        assert_eq!(loaded.prefs.strip_position, None);
+        assert_eq!(loaded.prefs.scroll_mode, None);
+        assert_eq!(loaded.prefs.scan_scope, None);
+        assert_eq!(loaded.prefs.grouping, None);
+        assert_eq!(loaded.prefs.sidebar_visible, None);
+        assert_eq!(loaded.prefs.window_bounds, None);
+    }
+
+    #[test]
+    fn invalid_token_loads_as_none_with_warning() {
+        let dir = TempDir::new("bad-token");
+        let json = r#"{"strip_position": "top", "scroll_mode": "smart"}"#;
+        std::fs::write(dir.path().join(PREFERENCES_FILE), json).unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert!(loaded.warning.is_some());
+        assert_eq!(loaded.prefs.strip_position, None);
+        assert_eq!(loaded.prefs.strip_position(), None);
+        assert_eq!(loaded.prefs.scroll_mode.as_deref(), Some("smart"));
+        assert_eq!(loaded.prefs.scroll_mode(), Some(ScrollMode::Smart));
+    }
+
+    #[test]
+    fn none_strip_position_token_is_accepted_and_hides_strip() {
+        let dir = TempDir::new("none-token");
+        std::fs::write(
+            dir.path().join(PREFERENCES_FILE),
+            r#"{"strip_position": "none"}"#,
+        )
+        .unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.prefs.strip_position.as_deref(), Some("none"));
+        assert_eq!(loaded.prefs.strip_position(), None);
+        let resolved = loaded.prefs.resolve(&CliOverrides::default());
+        assert!(!resolved.strip_visible);
+        assert_eq!(resolved.strip_position, StripPosition::Bottom);
+
+        // An explicit CLI override still wins over the persisted hidden strip.
+        let cli = CliOverrides {
+            strip_position: Some(StripPosition::Right),
+            ..CliOverrides::default()
+        };
+        let resolved = loaded.prefs.resolve(&cli);
+        assert!(resolved.strip_visible);
+        assert_eq!(resolved.strip_position, StripPosition::Right);
+    }
+
+    #[test]
+    fn missing_file_returns_defaults_without_warning() {
+        let dir = TempDir::new("missing");
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.prefs, Preferences::default());
+        assert_eq!(loaded.warning, None);
+    }
+
+    #[test]
+    fn cli_overrides_win_over_persisted_values_and_defaults() {
+        let persisted = full_preferences();
+        let cli_bounds = WindowBounds {
+            x: 10.0,
+            y: 20.0,
+            width: 640.0,
+            height: 480.0,
+        };
+        let cli = CliOverrides {
+            strip_visible: Some(false),
+            strip_position: None,
+            scroll_mode: Some(ScrollMode::Zoom),
+            scan_scope: Some(ScanScope::Library),
+            grouping: None,
+            sidebar_visible: None,
+            window_bounds: Some(cli_bounds),
+        };
+        let resolved = persisted.resolve(&cli);
+        assert!(!resolved.strip_visible, "CLI overrides persisted strip");
+        assert_eq!(
+            resolved.strip_position,
+            StripPosition::Left,
+            "persisted value used when CLI is unset"
+        );
+        assert_eq!(resolved.scroll_mode, ScrollMode::Zoom);
+        assert_eq!(resolved.scan_scope, ScanScope::Library);
+        assert_eq!(resolved.grouping, Grouping::ByFolder);
+        assert!(resolved.sidebar_visible);
+        assert_eq!(resolved.window_bounds, Some(cli_bounds));
+
+        let defaults = Preferences::default().resolve(&CliOverrides::default());
+        assert_eq!(defaults, ResolvedPreferences::default());
+        assert!(defaults.strip_visible);
+        assert_eq!(defaults.strip_position, StripPosition::Bottom);
+        assert_eq!(defaults.scroll_mode, ScrollMode::Smart);
+        assert_eq!(defaults.scan_scope, ScanScope::Folder);
+        assert_eq!(defaults.grouping, Grouping::Flat);
+        assert!(!defaults.sidebar_visible);
+        assert_eq!(defaults.window_bounds, None);
+    }
+
+    #[test]
+    fn cli_overrides_do_not_rewrite_the_persisted_file() {
+        let dir = TempDir::new("cli-pure");
+        let persisted = full_preferences();
+        persisted.save_to_dir(dir.path()).unwrap();
+        let path = dir.path().join(PREFERENCES_FILE);
+        let before = std::fs::read(&path).unwrap();
+
+        let loaded = Preferences::load_from_dir(dir.path());
+        let cli = CliOverrides {
+            strip_visible: Some(false),
+            strip_position: Some(StripPosition::Right),
+            scroll_mode: Some(ScrollMode::Smart),
+            scan_scope: Some(ScanScope::Folder),
+            grouping: Some(Grouping::Flat),
+            sidebar_visible: Some(false),
+            window_bounds: None,
+        };
+        let _resolved = loaded.prefs.resolve(&cli);
+
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(Preferences::load_from_dir(dir.path()).prefs, persisted);
+    }
+
+    #[test]
+    fn atomic_save_leaves_no_temp_file_and_creates_parent_dirs() {
+        let root = TempDir::new("atomic");
+        let dir = root.path().join("nested").join("config");
+        let prefs = full_preferences();
+        prefs.save_to_dir(&dir).unwrap();
+        prefs.save_to_dir(&dir).unwrap();
+
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![PREFERENCES_FILE.to_string()]);
+        assert!(
+            names.iter().all(|name| !name.contains(".tmp-")),
+            "temp file left behind: {names:?}"
+        );
+        assert_eq!(Preferences::load_from_dir(&dir).prefs, prefs);
+    }
+
+    #[test]
+    fn non_positive_window_bounds_are_rejected_with_warning() {
+        let dir = TempDir::new("bad-bounds");
+        for json in [
+            r#"{"window_bounds": {"x": 0, "y": 0, "width": 0, "height": 600}}"#,
+            r#"{"window_bounds": {"x": 0, "y": 0, "width": 800, "height": -10}}"#,
+            r#"{"window_bounds": {"x": 0, "y": 0, "width": 800}}"#,
+            r#"{"window_bounds": "fullscreen"}"#,
+        ] {
+            std::fs::write(dir.path().join(PREFERENCES_FILE), json).unwrap();
+            let loaded = Preferences::load_from_dir(dir.path());
+            assert_eq!(loaded.prefs.window_bounds, None, "input: {json}");
+            assert!(loaded.warning.is_some(), "expected warning for: {json}");
+        }
+    }
+
+    #[test]
+    fn config_dir_honours_peekaboo_config_dir() {
+        let dir = TempDir::new("env");
+        let previous = std::env::var_os("PEEKABOO_CONFIG_DIR");
+        // SAFETY: this is the only test in this module that mutates the process
+        // environment, and it restores the previous value before returning.
+        unsafe {
+            std::env::set_var("PEEKABOO_CONFIG_DIR", dir.path());
+        }
+        assert_eq!(config_dir().unwrap(), dir.path());
+        assert_eq!(
+            preferences_path().unwrap(),
+            dir.path().join(PREFERENCES_FILE)
+        );
+
+        // Round-trip through the public load/save entry points uses the override.
+        let prefs = full_preferences();
+        prefs.save().unwrap();
+        let loaded = Preferences::load();
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.prefs, prefs);
+
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("PEEKABOO_CONFIG_DIR", value),
+                None => std::env::remove_var("PEEKABOO_CONFIG_DIR"),
+            }
+        }
+    }
+}

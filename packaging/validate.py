@@ -8,6 +8,7 @@ SHA256SUMS-*.txt files). Runs offline with the Python standard library only.
 import json
 import plistlib
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -121,6 +122,53 @@ def validate_associations():
     print("ok  Windows associate.ps1: image/* -> peekaboo.exe \"%1\"")
 
 
+def validate_dmg_recipe():
+    """Ensure the styled macOS DMG is reproducible and wired into CI."""
+    macos = PACKAGING / "macos"
+    background = macos / "dmg-background.png"
+    generator = macos / "make_dmg_background.swift"
+    script = macos / "make_dmg.sh"
+
+    if not background.is_file():
+        fail("DMG: missing background asset packaging/macos/dmg-background.png")
+    data = background.read_bytes()
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        fail("DMG: packaging/macos/dmg-background.png is not a valid PNG")
+    width, height = struct.unpack(">II", data[16:24])
+    if (width, height) != (660, 400):
+        fail(f"DMG: background must be 660x400 to match the Finder window, got {width}x{height}")
+    print(f"ok  DMG background: {width}x{height} PNG ({len(data)} bytes)")
+
+    if not generator.is_file():
+        fail("DMG: missing background generator packaging/macos/make_dmg_background.swift")
+    print("ok  DMG background generator source present")
+
+    if not script.is_file():
+        fail("DMG: missing packaging/macos/make_dmg.sh")
+    text = script.read_text(encoding="utf-8")
+    required = {
+        "volume name Peekaboo": r'VOL_NAME=.*Peekaboo',
+        "Applications symlink": r"ln -s /Applications",
+        "background asset in image": r"\.background/background\.png",
+        "Finder background picture": r"set background picture of viewOptions",
+        "Finder window bounds": r"set bounds of container window",
+        "Finder icon layout": r"set position of item .*Applications",
+        "compressed UDZO output": r"-format UDZO",
+        "writable UDRW image": r"-format UDRW",
+    }
+    for label, pattern in required.items():
+        if not re.search(pattern, text):
+            fail(f"DMG: make_dmg.sh missing {label} ({pattern})")
+    print("ok  DMG script: Peekaboo volume, background, icon layout, Applications symlink, UDZO")
+
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    if "packaging/macos/make_dmg.sh" not in workflow:
+        fail("release.yml: macOS job must invoke packaging/macos/make_dmg.sh")
+    if "hdiutil create" in workflow:
+        fail("release.yml: raw hdiutil create recipe must live in packaging/macos/make_dmg.sh")
+    print("ok  release.yml macOS job builds the DMG through make_dmg.sh")
+
+
 def validate_license_consistency():
     root = PACKAGING.parent
     license_text = (root / "LICENSE").read_text(encoding="utf-8")
@@ -161,6 +209,7 @@ def main():
     validate_winget(releases)
     validate_aur(releases)
     validate_associations()
+    validate_dmg_recipe()
     validate_license_consistency()
     print("all manifests match the published release checksums")
 
