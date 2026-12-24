@@ -20,8 +20,9 @@ use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
     DecodeLimits, Histogram, IngestCache, IngestFirstFrame, PixelRect, Profile, StripScan,
     ThumbnailStrip, histogram_tiles, ingest_first_frame, is_supported_image_name, read_exif,
-    thumbnail_rgba,
 };
+
+use crate::codec_bridge;
 
 use crate::parent_dir;
 use crate::state::{
@@ -274,12 +275,18 @@ impl ShellView {
             let first = cx
                 .background_executor()
                 .spawn(async move {
-                    ingest_first_frame(&first_path, &first_cache, profile)
-                        .map_err(|err| err.to_string())
+                    let limits = DecodeLimits::for_profile(profile);
+                    let source =
+                        codec_bridge::prepare_ingest_source(&first_path, &first_cache, &limits)?;
+                    let ingest_path = source.ingest_path.clone();
+                    let mut frame = ingest_first_frame(&ingest_path, &first_cache, profile)
+                        .map_err(|err| err.to_string())?;
+                    apply_os_codec_display(&mut frame, &source);
+                    Ok::<_, String>((ingest_path, frame))
                 })
                 .await;
             match first {
-                Ok(IngestFirstFrame::Cached { info, prepared }) => {
+                Ok((_, IngestFirstFrame::Cached { info, prepared })) => {
                     this.update(cx, |view, cx| {
                         if view.open_epoch != epoch {
                             return;
@@ -292,11 +299,14 @@ impl ShellView {
                     })
                     .ok();
                 }
-                Ok(IngestFirstFrame::Preview {
-                    info,
-                    fingerprint,
-                    preview,
-                }) => {
+                Ok((
+                    prep_path,
+                    IngestFirstFrame::Preview {
+                        info,
+                        fingerprint,
+                        preview,
+                    },
+                )) => {
                     let installed = this
                         .update(cx, |view, cx| {
                             if view.open_epoch != epoch {
@@ -314,7 +324,6 @@ impl ShellView {
                         return;
                     }
                     let cache = cache.clone();
-                    let prep_path = path.clone();
                     let prep_info = info.clone();
                     let prepared = cx
                         .background_executor()
@@ -611,8 +620,7 @@ impl ShellView {
                 let decoded = cx
                     .background_executor()
                     .spawn(async move {
-                        thumbnail_rgba(&path, thumb_px, DecodeLimits::default())
-                            .map_err(|err| err.to_string())
+                        codec_bridge::thumbnail_rgba(&path, thumb_px, DecodeLimits::default())
                     })
                     .await;
                 this.update(cx, |view, cx| {
@@ -1492,6 +1500,20 @@ impl Drop for ShellView {
     fn drop(&mut self) {
         let _ = self.cache.remove_ephemeral();
     }
+}
+
+/// Keeps the original path and format label when an OS-codec proxy was ingested, so the
+/// title, sidebar, EXIF and strip selection all refer to the user's file, not the proxy.
+fn apply_os_codec_display(frame: &mut IngestFirstFrame, source: &codec_bridge::IngestSource) {
+    if source.format.is_empty() {
+        return;
+    }
+    let info = match frame {
+        IngestFirstFrame::Cached { info, .. } => info,
+        IngestFirstFrame::Preview { info, .. } => info,
+    };
+    info.path = source.original_path.display().to_string();
+    info.format = source.format.clone();
 }
 
 /// Compares two paths by canonical form when possible, falling back to equality.

@@ -13,8 +13,13 @@ use std::path::{Path, PathBuf};
 
 use crate::thumb::ThumbnailImage;
 
-/// Extensions listed in the thumbnail strip (the formats enabled in this build).
-const SUPPORTED_EXTENSIONS: [&str; 3] = ["jpg", "jpeg", "png"];
+/// Extensions listed in the thumbnail strip. JPEG/PNG decode in-process; the remaining
+/// families are decoded by the platform OS codec (macOS ImageIO) when the shell asks for
+/// their thumbnails, and fail with a clear unsupported-format error elsewhere.
+const SUPPORTED_EXTENSIONS: [&str; 16] = [
+    "jpg", "jpeg", "png", "heic", "heif", "avif", "webp", "jxl", "cr2", "cr3", "nef", "arw", "dng",
+    "raf", "rw2", "orf",
+];
 
 /// True when `name` has a supported image extension (case-insensitive).
 pub fn is_supported_image_name(name: &str) -> bool {
@@ -465,6 +470,17 @@ mod tests {
             height: 1,
             rgba: vec![7; bytes],
         }
+    }
+
+    #[test]
+    fn strip_lists_os_codec_extensions_and_rejects_unknown_names() {
+        assert!(is_supported_image_name("IMG_0001.HEIC"));
+        assert!(is_supported_image_name("photo.avif"));
+        assert!(is_supported_image_name("anim.webp"));
+        assert!(is_supported_image_name("shot.dng"));
+        assert!(is_supported_image_name("raw.ORF"));
+        assert!(!is_supported_image_name("notes.txt"));
+        assert!(!is_supported_image_name("no-extension"));
     }
 
     #[test]

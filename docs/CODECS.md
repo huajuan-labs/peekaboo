@@ -1,10 +1,11 @@
 # Optional image codecs (M3-05 / M3-06)
 
 Status: **M3-06 implemented** (magic-number sniffing, structured `unsupported_format`
-error, `peekaboo formats` capability report, no new dependencies) and **M3-07 implemented**
+error, `peekaboo formats` capability report, no new dependencies), **M3-07 implemented**
 (the opt-in local codec pack in `packs/codec/`: HEIC/AVIF via `heifer`, JPEG XL via
-`jxl-oxide`, line-JSON sidecar). The platform decoder shim and RAW remain open in
-**M3-05**.
+`jxl-oxide`, line-JSON sidecar), and **macOS GUI ImageIO route implemented** (bounded
+proxy transcode in `peekaboo-app`, see below). The Windows WIC shim and CLI/MCP host route
+remain open in **M3-05**.
 
 Peekaboo decodes **JPEG and PNG** with its built-in decoders (`image` features `jpeg`,
 `png`; `zune-jpeg` for the reduced-IDCT thumbnail path). HEIC, AVIF, JPEG XL and camera
@@ -98,6 +99,36 @@ platform probe must run first (`MFTEnumEx` for the HEVC/AV1 MFT, or try
 `CreateDecoderFromFilename`); a missing extension must degrade to the same
 `unsupported_format` error, never a crash or a generic decode error.
 
+## macOS ImageIO route in the viewer (implemented)
+
+The macOS GUI (`peekaboo-app`) decodes HEIC/HEIF, AVIF, WebP, JPEG XL and camera RAW
+through the system **ImageIO** framework (`crates/peekaboo-app/src/macos_imageio.rs`,
+linked with `#[link(name = "ImageIO", kind = "framework")]`; no new crate dependency,
+no network, core stays framework-free per INF-01):
+
+- **Bounded proxy, never a full-frame allocation.** ImageIO returns an EXIF-oriented
+  thumbnail whose longest edge is chosen so the RGBA frame fits the profile's
+  `DecodeLimits::max_alloc_bytes` (24 MB at `default` → a 12 MP HEIC is shown as a
+  ~2896×2172 proxy; `roomy` keeps more pixels). The proxy is encoded as a fast RGBA PNG
+  into `<cache>/.codec/<fingerprint>.png` and then runs through the normal
+  `ingest_first_frame` / `IngestCache::prepare` tile pipeline, so streaming tiles, the
+  histogram and quota accounting work unchanged. `.codec` is a hidden directory, so
+  `IngestCache::evict` skips it and `IngestCache::clear` removes it with the cache.
+- **Original identity preserved.** The title, sidebar, EXIF lookup and strip selection
+  keep the user's original path and format label (`HEIC`, `AVIF`, `WebP`, `JPEG XL`,
+  `RAW`); only the decoded pixel source is the proxy.
+- **Thumbnail strip.** `peekaboo-core::strip` now lists these extensions, and the shell
+  decodes their strip thumbnails through ImageIO's downscaling thumbnail API
+  (`codec_bridge::thumbnail_rgba`); JPEG/PNG still use the core decoders.
+- **Fallback.** On non-macOS targets `codec_bridge` passes the path straight through and
+  core reports its structured `unsupported_format` error, unchanged.
+- **Tests.** `macos_imageio` round-trips a `sips`-encoded HEIC (proxy + thumbnail) and
+  checks the proxy budget; `codec_bridge` verifies the `.codec` proxy cache and that core
+  ingests the proxy end to end.
+
+Not yet covered: CLI/MCP commands (`peekaboo info`, `compare`, `convert`, …) still report
+`unsupported_format` for these families; only the GUI has the ImageIO route.
+
 ## Proposed architecture (for M3-05)
 
 1. **Platform decoder layer (preferred).** A small crate outside `peekaboo-core` (e.g.
@@ -127,8 +158,10 @@ reporting the capability.
   a feature or in a sidecar so default artefacts do not change.
 - **Windows Store extensions** are a hard dependency for the platform route; the sidecar
   fallback covers machines without them.
-- **Thumbnail strip.** `peekaboo-core::strip` still lists only `jpg`/`jpeg`/`png`; when
-  decoders land, the strip should switch to sniffing instead of the extension list.
+- **Thumbnail strip.** `peekaboo-core::strip` now lists the optional families too; the
+  macOS shell decodes their thumbnails via ImageIO, other targets fail them gracefully.
+  When a cross-platform decoder lands, the strip should switch to sniffing instead of the
+  extension list.
 
 ### Codec pack sidecar (M3-07 → the M3-05b step above)
 
@@ -155,7 +188,8 @@ reporting the capability.
 - `M3-05a` → **done as M3-06** (sniffing, `unsupported_format`, `peekaboo formats`).
 - `M3-05b` → **done as M3-07** (`packs/codec` sidecar: `heifer` + `jxl-oxide` to PNG).
 - `M3-05c`: macOS ImageIO / Windows WIC platform shim with a runtime probe, plus wiring a
-  host-side route so `peekaboo info`/decode can use the installed codec pack.
+  host-side route so `peekaboo info`/decode can use the installed codec pack. (macOS GUI
+  ImageIO shim is done; Windows WIC and the CLI/MCP host route are still open.)
 - `M3-05d`: RAW through the platform route and a Linux sidecar evaluation.
 
 ## References

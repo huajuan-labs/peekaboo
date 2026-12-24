@@ -5,6 +5,9 @@
 
 #![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 
+mod codec_bridge;
+#[cfg(target_os = "macos")]
+mod macos_imageio;
 mod state;
 mod theme;
 
