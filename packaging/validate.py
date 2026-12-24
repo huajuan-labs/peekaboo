@@ -127,6 +127,8 @@ def validate_dmg_recipe():
     macos = PACKAGING / "macos"
     background = macos / "dmg-background.png"
     generator = macos / "make_dmg_background.swift"
+    ds_store = macos / "DS_Store"
+    ds_generator = macos / "make_ds_store.py"
     script = macos / "make_dmg.sh"
 
     if not background.is_file():
@@ -143,6 +145,25 @@ def validate_dmg_recipe():
         fail("DMG: missing background generator packaging/macos/make_dmg_background.swift")
     print("ok  DMG background generator source present")
 
+    if not ds_generator.is_file():
+        fail("DMG: missing DS_Store generator packaging/macos/make_ds_store.py")
+    if not ds_store.is_file():
+        fail("DMG: missing committed Finder layout packaging/macos/DS_Store")
+    blob = ds_store.read_bytes()
+    if not blob.startswith(b"\x00\x00\x00\x01Bud1"):
+        fail("DMG: packaging/macos/DS_Store does not have the DS_Store magic header")
+    needles = (
+        b"WindowBounds",
+        b"background.png",
+        b"/Volumes/Peekaboo",
+        "Peekaboo.app".encode("utf-16-be"),
+        "Applications".encode("utf-16-be"),
+    )
+    for needle in needles:
+        if needle not in blob:
+            fail(f"DMG: DS_Store is missing expected layout marker {needle!r}")
+    print(f"ok  DMG Finder layout: committed DS_Store ({len(blob)} bytes) with window bounds, background alias and icon positions")
+
     if not script.is_file():
         fail("DMG: missing packaging/macos/make_dmg.sh")
     text = script.read_text(encoding="utf-8")
@@ -150,16 +171,14 @@ def validate_dmg_recipe():
         "volume name Peekaboo": r'VOL_NAME=.*Peekaboo',
         "Applications symlink": r"ln -s /Applications",
         "background asset in image": r"\.background/background\.png",
-        "Finder background picture": r"set background picture of viewOptions",
-        "Finder window bounds": r"set bounds of container window",
-        "Finder icon layout": r"set position of item .*Applications",
+        "committed DS_Store in image": r"cp \"?\$DS_STORE\"? .*\.DS_Store|cp \"\$DS_STORE\"",
         "compressed UDZO output": r"-format UDZO",
-        "writable UDRW image": r"-format UDRW",
+        "srcfolder staging": r"-srcfolder",
     }
     for label, pattern in required.items():
         if not re.search(pattern, text):
             fail(f"DMG: make_dmg.sh missing {label} ({pattern})")
-    print("ok  DMG script: Peekaboo volume, background, icon layout, Applications symlink, UDZO")
+    print("ok  DMG script: Peekaboo volume, background, committed DS_Store layout, Applications symlink, UDZO")
 
     workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     if "packaging/macos/make_dmg.sh" not in workflow:
