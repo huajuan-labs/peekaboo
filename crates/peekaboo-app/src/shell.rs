@@ -1485,6 +1485,35 @@ impl ShellView {
                         div().into_any_element()
                     })
                     .child(self.open_button("titlebar-open", "打开", false, cx))
+                    .child(
+                        div()
+                            .id("open-edit-sidebar")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(theme::CONTROL_LG))
+                            .min_w(px(theme::CONTROL_LG))
+                            .px(px(theme::SPACE_2))
+                            .rounded_md()
+                            .bg(rgb(if self.state.sidebar_visible() {
+                                theme::BG_CONTROL_ACTIVE
+                            } else {
+                                theme::BG_CONTROL
+                            }))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .cursor_pointer()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                            .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
+                                this.state.set_sidebar_visible(true);
+                                this.sync_prefs(window);
+                                cx.notify();
+                            }))
+                            .child("编辑"),
+                    )
                     .child(self.toolbar_button(
                         "toggle-sidebar",
                         if self.state.sidebar_visible() {
@@ -2384,130 +2413,6 @@ impl ShellView {
         )
     }
 
-    fn edit_toolbar_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.state.info.is_none() || (self.state.immersive() && !self.immersive_reveal) {
-            return None;
-        }
-        let active = |tool: EditTool| self.edit_tool == Some(tool);
-        let tool_button =
-            |id: &'static str, label: &'static str, command: Command, is_active: bool| {
-                div()
-                    .id(id)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(theme::CONTROL_MD))
-                    .px(px(theme::SPACE_3))
-                    .rounded_md()
-                    .bg(rgb(if is_active {
-                        theme::ACCENT
-                    } else {
-                        theme::BG_CONTROL
-                    }))
-                    .border_1()
-                    .border_color(rgb(if is_active {
-                        theme::ACCENT
-                    } else {
-                        theme::BORDER_SUBTLE
-                    }))
-                    .cursor_pointer()
-                    .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
-                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                    .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
-                        this.dispatch(command, window, cx);
-                    }))
-                    .child(label)
-            };
-        let mut pill = div()
-            .id("canvas-edit-pill")
-            .absolute()
-            .top(px(theme::CANVAS_OVERLAY_INSET
-                + theme::CONTROL_MD
-                + theme::SPACE_2))
-            .left(px(theme::CANVAS_OVERLAY_INSET))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(theme::SPACE_1))
-            .p(px(theme::SPACE_1))
-            .rounded_md()
-            .bg(rgb(theme::BG_CONTROL_ACTIVE))
-            .border_1()
-            .border_color(rgb(theme::BORDER_STRONG))
-            .child(tool_button(
-                "pill-crop",
-                if active(EditTool::Crop) {
-                    "退出裁剪"
-                } else {
-                    "裁剪"
-                },
-                Command::EditCrop,
-                active(EditTool::Crop),
-            ))
-            .child(tool_button(
-                "pill-mosaic",
-                if active(EditTool::Mosaic) {
-                    "退出打码"
-                } else {
-                    "马赛克"
-                },
-                Command::EditMosaic,
-                active(EditTool::Mosaic),
-            ))
-            .child(tool_button(
-                "pill-redact",
-                if self
-                    .edit_tool
-                    .is_some_and(|t| matches!(t, EditTool::Redact(_)))
-                {
-                    "退出遮挡"
-                } else {
-                    "黑条"
-                },
-                Command::EditRedact,
-                self.edit_tool
-                    .is_some_and(|t| matches!(t, EditTool::Redact(_))),
-            ))
-            .child(tool_button("pill-undo", "撤销", Command::UndoEdit, false))
-            .child(tool_button(
-                "pill-export",
-                "导出",
-                Command::ExportEdited,
-                false,
-            ));
-        if self.state.edits_active() {
-            pill = pill.child(
-                div()
-                    .px(px(theme::SPACE_2))
-                    .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
-                    .child(format!("已编辑 {}", self.state.edit_op_count())),
-            );
-        }
-        if self.edit_selection.is_some() && active(EditTool::Crop) {
-            pill = pill.child(
-                div()
-                    .id("pill-apply-crop")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(theme::CONTROL_MD))
-                    .px(px(theme::SPACE_3))
-                    .rounded_md()
-                    .bg(rgb(theme::ACCENT))
-                    .cursor_pointer()
-                    .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
-                    .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
-                        this.apply_pending_crop(window, cx);
-                    }))
-                    .child("应用裁剪"),
-            );
-        }
-        Some(pill.into_any_element())
-    }
-
     fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = match &self.image {
             Some(image) => div()
@@ -2700,9 +2605,6 @@ impl ShellView {
             );
         }
 
-        if let Some(pill) = self.edit_toolbar_pill(cx) {
-            canvas = canvas.child(pill);
-        }
         if matches!(self.edit_tool, Some(EditTool::Mosaic | EditTool::Redact(_)))
             && let Some((x, y, w, h)) = self.selection_logical_bounds()
         {
@@ -2736,7 +2638,7 @@ impl ShellView {
                     .to_string()
             }
             None => {
-                "左上角编辑：B 黑条防 AI 猜测 · M 马赛克 · C 裁剪 · 右下角缩放 · 空格适应 · R 旋转"
+                "右上「编辑」打开工具 · C 裁剪 · M 马赛克 · B 黑条（防 AI 猜测） · 空格适应 · R 旋转"
                     .to_string()
             }
         };
@@ -2907,8 +2809,8 @@ impl ShellView {
             ));
 
         let mut sections: Vec<AnyElement> = vec![
-            section("最近打开", self.recent_section_body(cx)).into_any_element(),
             section("编辑", self.edit_section_body(cx)).into_any_element(),
+            section("最近打开", self.recent_section_body(cx)).into_any_element(),
             section("视图与交互", view_settings).into_any_element(),
             section("图像信息", info_body).into_any_element(),
         ];
