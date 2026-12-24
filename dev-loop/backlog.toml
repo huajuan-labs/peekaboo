@@ -2045,3 +2045,202 @@ acceptance = [
   "Contract tests cover the handshake, a region request, an unsupported format, a crashed pack and a missing pack",
 ]
 verify = ["cargo test -p peekaboo-core -p peekaboo-packs -p peekaboo-cli"]
+
+# ---------------------------------------------------------------------------
+# Product surface follow-ups (2026-12-24): light editing, local plugins in the
+# viewer, installer polish, preferences, more OS-codec formats, printing.
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "EDIT-01"
+title = "Non-destructive edit stack in core: crop, adjust, mosaic ops composed without touching the source"
+milestone = "M1"
+area = "core"
+priority = "P0"
+status = "open"
+depends_on = ["M1-18"]
+source = "docs/VIEWING.md §2; 2026-12-24 user request: 轻度图片编辑 / 马赛克 / 滤镜"
+acceptance = [
+  "peekaboo-core::edit defines an ordered EditOp list (crop rect, brightness/contrast/grayscale, mosaic rect with block size) with serde JSON round-trip",
+  "Composition from prepared tiles is bounded: tile rows are read lazily, memory stays within the profile budget, and output pixels match an in-memory reference implementation",
+  "Crop and mosaic coordinates are clamped to image bounds; invalid or degenerate rects are rejected with a structured error",
+  "The stack supports undo/redo and clear; the source file is opened read-only and a test asserts it stays byte-identical after any edit sequence",
+  "Edit ops are pure data so the CLI and MCP can reuse the same model later",
+]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "EDIT-02"
+title = "GUI light editing: live preview, crop overlay, mosaic drag selection, adjust controls and shortcuts"
+milestone = "M1"
+area = "app"
+priority = "P0"
+status = "open"
+depends_on = ["EDIT-01"]
+source = "docs/VIEWING.md §2; 2026-12-24 user request: 轻度图片编辑 / 马赛克 / 滤镜"
+acceptance = [
+  "The sidebar has an 编辑 section with 裁剪, 马赛克, 灰度, 亮度 −/+, 对比度 −/+, 撤销, 重做, 清除 and 导出副本 controls; every action also has a documented shortcut",
+  "Drag on the canvas selects a rect in crop mode (dimmed outside, Enter applies, Esc cancels) or mosaic mode (blocks appear immediately after release)",
+  "Brightness/contrast/grayscale previews live on the framebuffer through a LUT without re-decoding tiles, and switching images clears the stack",
+  "Undo/redo restores the previous preview state; the UI clearly marks 已编辑 and never writes to the source file",
+  "No new dependency is added to peekaboo-app; the edit model lives in peekaboo-core",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app", "python3 dev-loop/audit.py"]
+
+[[requirement]]
+id = "EDIT-03"
+title = "Export edited copy as PNG/JPEG next to the source without overwriting anything"
+milestone = "M1"
+area = "app"
+priority = "P0"
+status = "open"
+depends_on = ["EDIT-01", "EDIT-02"]
+source = "2026-12-24 user request: 导出另存不改原图"
+acceptance = [
+  "导出副本 composes crop + adjust + mosaic from the prepared tiles and writes <stem>-edited.png or .jpg (JPEG quality ~92) beside the source",
+  "An existing target is never overwritten: a numbered suffix is chosen, and a target that resolves to the source file is refused",
+  "The write is atomic (temp file then rename) and reports the output path plus dimensions to the user",
+  "HEIC/AVIF/WebP sources export through their decoded proxy without re-encoding the original format",
+  "Tests cover PNG and JPEG export, no-overwrite naming, source immutability and cancel/error paths",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
+
+[[requirement]]
+id = "PLUG-01"
+title = "Plugin panel and local runner in the viewer while GUI stays packs-free"
+milestone = "M4"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M4-04"]
+source = "2026-12-24 user request: 插件本地版; docs/PACKS.md"
+acceptance = [
+  "The viewer lists locally installed packs (name, version, description, installed flag) without linking peekaboo-packs, so the M4-04 audit stays green",
+  "Running a pack goes through a subprocess (peekaboo pack run <name> or a small bundled runner) with an explicit user click, timeout, cancel and progress state",
+  "A missing or broken pack shows a clear message naming the pack and the local install command; nothing is downloaded or auto-installed",
+  "Plugin output is always written to a new file or shown read-only; source files are never modified",
+  "Idle sidecars are reaped and no plugin starts at app launch",
+]
+verify = ["python3 dev-loop/audit.py", "cargo test -p peekaboo-app -p peekaboo-cli"]
+
+[[requirement]]
+id = "PLUG-02"
+title = "Wire the local Apple Vision OCR pack into the viewer sidebar"
+milestone = "M4"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M4-01", "PLUG-01"]
+source = "2026-12-24 user request: 免费提取文字; packs/ocr; docs/PACKS.md"
+acceptance = [
+  "The viewer sidebar has a 提取文字 action that runs the locally installed OCR pack on the current image and shows recognised text plus line count",
+  "One click copies all recognised text to the clipboard; results stay aligned with the original image and update when the image changes",
+  "OCR runs fully offline through the existing Swift Vision sidecar; when the pack is absent the UI names it and the local build/install command, with no network fallback",
+  "Recognised blocks (text, confidence, bbox) are available in the result model for a later overlay; a test covers the missing-pack and success paths",
+  "No new Rust dependency and no pack linkage in peekaboo-app",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py"]
+
+[[requirement]]
+id = "PLUG-03"
+title = "Local AI retouch plugins: inpainting / object erase / text edit on the pack protocol"
+milestone = "M4"
+area = "app"
+priority = "P2"
+status = "open"
+depends_on = ["PLUG-01", "EDIT-01"]
+source = "2026-12-24 user request: 本地版 AI 插件; 美图看看 AI 消除 / 无痕改字"
+acceptance = [
+  "A local plugin contract takes an image path, a mask/rect selection and a prompt or text instruction, and returns a new PNG path; nothing is sent to the network by default",
+  "Backends are user-supplied local executables or a local model server (for example Ollama or a local diffusion/LaMa process); the viewer only speaks the line-JSON protocol",
+  "Requests run with an explicit user action, visible progress, timeout and cancel; failures leave the canvas and source untouched",
+  "Results open as a new non-destructive edit or exported copy, never overwriting the original file",
+  "Docs describe how to install and point to a local backend, and the audit confirms no model weights or network crates enter the default binary",
+]
+verify = ["python3 dev-loop/audit.py", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "PLUG-04"
+title = "Local AI chat-edit agent plugin (optional local LLM) on the same pack lifecycle"
+milestone = "M4"
+area = "app"
+priority = "P2"
+status = "open"
+depends_on = ["PLUG-01", "PLUG-03", "EDIT-01"]
+source = "2026-12-24 user request: 美图看看 AI 对话改图; 本地版插件"
+acceptance = [
+  "A local agent plugin accepts a natural-language instruction and returns a structured edit plan (crop/adjust/mosaic or an edit-plugin call) plus a short explanation",
+  "The plan is validated against the edit stack before preview; invalid plans are rejected with a readable message",
+  "Backend is an optional local LLM endpoint or executable chosen by the user; no network call happens without explicit configuration and the default binary links no HTTP crate",
+  "Every applied plan is undoable and export still writes a new file only",
+  "Docs and tests cover plan validation, missing backend and offline default behaviour",
+]
+verify = ["python3 dev-loop/audit.py", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "PKG-01"
+title = "Styled macOS DMG installer: background, arranged icons and Applications drag target"
+milestone = "M0"
+area = "dist"
+priority = "P1"
+status = "open"
+source = "2026-12-24 user request: 安装包做成别人家那样; packaging/; .github/workflows/release.yml"
+acceptance = [
+  "The DMG has a custom background image, a fixed window size, Peekaboo.app on the left and the Applications symlink on the right, with .DS_Store layout applied in a reproducible script",
+  "The same script builds local arm64 and CI universal DMGs so local and release artifacts match",
+  "packaging/validate.py asserts the background, volume name, Applications symlink and icon layout recipe; the README documents drag-to-install",
+  "The DMG opens read-only with a clean layout on a fresh mount and SHA-256 sums are published next to the zip",
+  "Signing/notarization remains optional and documented (Developer ID required for distribution outside the author's machine)",
+]
+verify = ["python3 packaging/validate.py", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UX-01"
+title = "Persisted viewer preferences: strip state, wheel mode, scan scope, grouping and window bounds"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+source = "2026-12-24 user request: 缩略图那一栏收起还是展开能设置吗; 滚轮操作能选择吗"
+acceptance = [
+  "Preferences persist across launches in a small JSON file under the platform config directory (override with PEEKABOO_CONFIG_DIR); no telemetry or network",
+  "Strip visibility and position, wheel mode, scan scope, grouping, sidebar visibility and window bounds are restored on next launch",
+  "Explicit CLI flags override persisted values for that session without rewriting the file unless the user changes a setting",
+  "Corrupt or unknown preference files fall back to defaults with a warning on stderr and never block startup",
+  "Tests cover round-trip persistence, CLI override precedence and corrupt-file fallback",
+]
+verify = ["cargo test -p peekaboo-app"]
+
+[[requirement]]
+id = "FMT-03"
+title = "Extend the macOS ImageIO route to GIF, TIFF, BMP, ICO, PSD and SVG"
+milestone = "M3"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M3-05"]
+source = "2026-12-24 user request: 美图看看 45 种格式; docs/CODECS.md"
+acceptance = [
+  "The macOS OS-codec route decodes first frames of GIF, TIFF, BMP, ICO, PSD and SVG through ImageIO with the same bounded proxy and thumbnail behaviour as HEIC/AVIF",
+  "Animated GIF/WebP/APNG play or at least report frame count and expose frame stepping; if animation is deferred it is recorded as a follow-up",
+  "The thumbnail strip lists these extensions and renders their thumbnails on macOS; other platforms still fail gracefully",
+  "Docs/CODECS.md and docs/VIEWING.md record the new formats and any remaining gaps against the 45-format reference",
+  "Tests cover at least GIF, TIFF and BMP proxies plus extension recognition",
+]
+verify = ["cargo test -p peekaboo-app -p peekaboo-core"]
+
+[[requirement]]
+id = "PRINT-01"
+title = "Basic printing from the viewer through the macOS print panel"
+milestone = "M4"
+area = "app"
+priority = "P2"
+status = "open"
+source = "2026-12-24 user request: 美图看看 打印"
+acceptance = [
+  "⌘P opens the system print panel with paper size, orientation and copies; the image is fitted or printed at actual size",
+  "Printing never modifies the source file and works for both native and OS-codec decoded images",
+  "No AI print enhancement is bundled; such features stay optional plugins",
+  "Docs describe the shortcut and behaviour; a smoke test or documented manual verification covers the panel opening",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
