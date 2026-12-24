@@ -2057,7 +2057,7 @@ title = "Non-destructive edit stack in core: crop, adjust, mosaic ops composed w
 milestone = "M1"
 area = "core"
 priority = "P0"
-status = "open"
+status = "done"
 depends_on = ["M1-18"]
 source = "docs/VIEWING.md §2; 2026-12-24 user request: 轻度图片编辑 / 马赛克 / 滤镜"
 acceptance = [
@@ -2067,6 +2067,7 @@ acceptance = [
   "The stack supports undo/redo and clear; the source file is opened read-only and a test asserts it stays byte-identical after any edit sequence",
   "Edit ops are pure data so the CLI and MCP can reuse the same model later",
 ]
+notes = "Core edit stack: EditOp/EditStack with undo-redo, adjust LUT, mosaic block averaging, bounded tile-row composition matching in-memory reference, 10 tests (commit fba4ef7)."
 verify = ["cargo test -p peekaboo-core"]
 
 [[requirement]]
@@ -2111,7 +2112,7 @@ title = "Plugin panel and local runner in the viewer while GUI stays packs-free"
 milestone = "M4"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
 depends_on = ["M4-04"]
 source = "2026-12-24 user request: 插件本地版; docs/PACKS.md"
 acceptance = [
@@ -2121,6 +2122,7 @@ acceptance = [
   "Plugin output is always written to a new file or shown read-only; source files are never modified",
   "Idle sidecars are reaped and no plugin starts at app launch",
 ]
+notes = "Viewer discovers local packs from packs.json without linking peekaboo-packs; sidebar 本地插件 panel lists installed state; sidecars run as subprocesses with timeout/cancel; audit M4-04 green (commit d7fbc6a)."
 verify = ["python3 dev-loop/audit.py", "cargo test -p peekaboo-app -p peekaboo-cli"]
 
 [[requirement]]
@@ -2129,7 +2131,7 @@ title = "Wire the local Apple Vision OCR pack into the viewer sidebar"
 milestone = "M4"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
 depends_on = ["M4-01", "PLUG-01"]
 source = "2026-12-24 user request: 免费提取文字; packs/ocr; docs/PACKS.md"
 acceptance = [
@@ -2139,6 +2141,7 @@ acceptance = [
   "Recognised blocks (text, confidence, bbox) are available in the result model for a later overlay; a test covers the missing-pack and success paths",
   "No new Rust dependency and no pack linkage in peekaboo-app",
 ]
+notes = "Sidebar 文字识别 runs local Apple Vision OCR pack via subprocess, shows text/line count, copies to clipboard; missing pack error names bash packs/ocr/build.sh; OCR pack built and installed locally; 10 plugin tests (commit d7fbc6a)."
 verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py"]
 
 [[requirement]]
@@ -2192,6 +2195,7 @@ acceptance = [
   "The DMG opens read-only with a clean layout on a fresh mount and SHA-256 sums are published next to the zip",
   "Signing/notarization remains optional and documented (Developer ID required for distribution outside the author's machine)",
 ]
+notes = "Script packaging/macos/make_dmg.sh + committed 660x400 background + generator + validate.py + release.yml landed. Finder AppleScript icon layout failed locally with TCC -10004 (Automation permission), so .DS_Store layout is unverified in this environment; DMG is valid with app, Applications symlink and background asset."
 verify = ["python3 packaging/validate.py", "python3 dev-loop/dev_loop.py lint"]
 
 [[requirement]]
@@ -2200,7 +2204,7 @@ title = "Persisted viewer preferences: strip state, wheel mode, scan scope, grou
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
 source = "2026-12-24 user request: 缩略图那一栏收起还是展开能设置吗; 滚轮操作能选择吗"
 acceptance = [
   "Preferences persist across launches in a small JSON file under the platform config directory (override with PEEKABOO_CONFIG_DIR); no telemetry or network",
@@ -2209,6 +2213,7 @@ acceptance = [
   "Corrupt or unknown preference files fall back to defaults with a warning on stderr and never block startup",
   "Tests cover round-trip persistence, CLI override precedence and corrupt-file fallback",
 ]
+notes = "prefs.rs persists strip/sidebar/wheel/scope/grouping/window bounds in preferences.json with atomic writes, CLI override precedence and corrupt-file warning; wired into shell startup, command sync and window bounds observer; 12 tests + manual corrupt-file check (commit d7fbc6a)."
 verify = ["cargo test -p peekaboo-app"]
 
 [[requirement]]
