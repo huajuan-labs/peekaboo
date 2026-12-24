@@ -1397,7 +1397,14 @@ title = "Streaming tile decode for agent commands and real QuotaManager enforcem
 milestone = "M1"
 area = "core"
 priority = "P0"
-status = "open"
+status = "done"
+session = "wb-mac-m1-19"
+claimed_at = "2026-12-24"
+verified_at = "2026-12-24"
+verified_head = "95039de"
+done_at = "2026-12-24"
+commit = "95039de"
+notes = "RowStream bands for non-interlaced PNG and baseline JPEG; RAII reservations for framebuffer/staging/tile/thumbnail/decode scratch; --profile and PEEKABOO_PROFILE on pixel commands; 50 MP PNG+JPEG tests and quota tests pass locally (no GitHub Actions)."
 source = "docs/DESIGN-REVIEW-2026-12-24.md §2; docs/ARCHITECTURE.md hard rule 1"
 acceptance = [
   "pick-color, histogram, compare and convert/batch handle a 50 MP PNG/JPEG under the default profile without a full-frame allocation",
