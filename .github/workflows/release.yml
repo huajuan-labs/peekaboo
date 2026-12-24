@@ -42,12 +42,16 @@ jobs:
           codesign --force --deep --sign - dist/Peekaboo.app
           codesign --verify --deep --strict dist/Peekaboo.app
           ditto -c -k --keepParent dist/Peekaboo.app dist/Peekaboo-macos-universal.zip
-          cd dist && shasum -a 256 Peekaboo-macos-universal.zip > SHA256SUMS-macos-universal.txt
+          hdiutil create -volname Peekaboo -srcfolder dist/Peekaboo.app -ov -format UDZO \
+            dist/Peekaboo-macos-universal.dmg
+          cd dist && shasum -a 256 Peekaboo-macos-universal.zip Peekaboo-macos-universal.dmg \
+            > SHA256SUMS-macos-universal.txt
       - uses: actions/upload-artifact@v4
         with:
           name: Peekaboo-macos-universal
           path: |
             dist/Peekaboo-macos-universal.zip
+            dist/Peekaboo-macos-universal.dmg
             dist/SHA256SUMS-macos-universal.txt
           if-no-files-found: error
 

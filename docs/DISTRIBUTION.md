@@ -6,7 +6,7 @@ Status: pre-1.0, no public tag yet. The early `v0.1.0` tag and GitHub Release (2
 
 | Platform | Artifact | Notes |
 | --- | --- | --- |
-| macOS | `Peekaboo-macos-universal.zip` (`Peekaboo.app`) | universal arm64 + x86_64; ad-hoc signed; contains `peekaboo-gui` (bundle executable), `peekaboo`, `peekaboo-mcp`; notarization optional |
+| macOS | `Peekaboo-macos-universal.zip` and `Peekaboo-macos-universal.dmg` (both contain `Peekaboo.app`) | universal arm64 + x86_64; ad-hoc signed; app bundle contains `peekaboo-gui` (bundle executable), `peekaboo`, `peekaboo-mcp`; the `.dmg` is a drag-to-Applications disk image; notarization optional |
 | Windows | `Peekaboo-windows-x86_64.zip` | contains `peekaboo.exe`, `peekaboo-mcp.exe`, `peekaboo-gui.exe` (stub on non-macOS) and `associate.ps1`; unsigned at first, SmartScreen will warn |
 | Linux | `Peekaboo-linux-x86_64.tar.gz` and `Peekaboo-linux-x86_64.AppImage` | built in a Debian 10 (glibc 2.28) container; CI verifies the highest `GLIBC_*` symbol version is ≤ 2.28; AppImage bundles `AppRun`, `.desktop` and icon |
 
@@ -16,7 +16,7 @@ Each artifact upload includes a `SHA256SUMS-<platform>.txt` file.
 
 `.github/workflows/release.yml` has three jobs:
 
-- **macos** (`macos-14`): builds the workspace for `aarch64-apple-darwin` and `x86_64-apple-darwin`, `lipo`s `peekaboo`, `peekaboo-mcp` and `peekaboo-gui` into `Peekaboo.app/Contents/MacOS`, generates `Peekaboo.icns` from `packaging/linux/peekaboo.png`, fills `__VERSION__` in `packaging/macos/Info.plist` from `Cargo.toml`, ad-hoc signs (`codesign --force --deep --sign -`), verifies the signature and zips with `ditto`.
+- **macos** (`macos-latest`): builds the workspace for `aarch64-apple-darwin` and `x86_64-apple-darwin`, `lipo`s `peekaboo`, `peekaboo-mcp` and `peekaboo-gui` into `Peekaboo.app/Contents/MacOS`, copies `packaging/macos/Peekaboo.icns` into `Resources`, fills `__VERSION__` in `packaging/macos/Info.plist` from `Cargo.toml`, ad-hoc signs (`codesign --force --deep --sign -`), verifies the signature, then packages both a `.zip` with `ditto` and a `.dmg` with `hdiutil` (`UDZO`).
 - **linux** (`ubuntu-22.04` runner, `debian:10` container): installs the toolchain from the Debian archive, builds `--workspace`, fails if any binary needs a `GLIBC_*` symbol newer than 2.28, packages the `.tar.gz` and builds the AppImage with `appimagetool` (extracted, no FUSE needed) using `packaging/linux/{AppRun,peekaboo.desktop,peekaboo.png}`.
 - **windows** (`windows-latest`): builds `--workspace` and packages `peekaboo.exe` / `peekaboo-mcp.exe` / `peekaboo-gui.exe` into a `.zip`.
 
