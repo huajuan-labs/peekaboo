@@ -7,6 +7,7 @@
 use std::process::Command;
 
 /// Windows Settings deep link to the per-user default apps page.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const WINDOWS_DEFAULT_APPS_URI: &str = "ms-settings:defaultapps";
 
 /// Open the OS surface where the user can explicitly pick Peekaboo as a default viewer.

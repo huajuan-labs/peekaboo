@@ -8,7 +8,7 @@
 
 **极省资源、零广告零弹窗、为 AI agent 时代而生的 Rust 看图工具。**
 
-> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在已可用，GPUI 查看器外壳可在 macOS 和 Windows 上构建（Linux 仍是占位 stub，M1-17）。当前已知的 alpha 限制记录在 [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md)：GUI 目前渲染的是**预先切好的瓦片目录**（`--cache-dir`），还不能直接渲染任意原图文件（有界图片导入管线在 M1-18 推进）；EXIF 显示方向尚未统一（M1-20）。像素命令（`pick-color`、`histogram`、`compare`、`convert` / `batch`）已对流式非隔行 PNG 和 baseline JPEG 按条带解码、不再分配全帧缓冲，并支持 `--profile` / `PEEKABOO_PROFILE`（M1-19）。下列数字全部为实测基线，未达到目标的项目均如实记录，不作调低处理。
+> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在已可用，GPUI 查看器外壳可在 macOS 和 Windows 上构建（Linux 仍是占位 stub，M1-17）。当前已知的 alpha 限制记录在 [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md)：GUI 目前渲染的是**预先切好的瓦片目录**（`--cache-dir`），还不能直接渲染任意原图文件（有界图片导入管线在 M1-18 推进）；EXIF 显示方向（1–8）已在查看器瓦片、缩略图、取色、直方图与 convert/batch 中统一（M1-20）。像素命令（`pick-color`、`histogram`、`compare`、`convert` / `batch`）已对流式非隔行 PNG 和 baseline JPEG 按条带解码、不再分配全帧缓冲，并支持 `--profile` / `PEEKABOO_PROFILE`（M1-19）。下列数字全部为实测基线，未达到目标的项目均如实记录，不作调低处理。
 >
 > 2026-12-23（M0.5b GPUI 门槛重测）：帧时间 p95 **4.14 ms**（通过，≤ 16 ms），图像工作集比同构建基线增加 **12 MB**（通过，≤ 60 MB），50 MP 1:1 总内存 **峰值 251 MB / 稳态 240 MB**，窗口可见时间 **183 ms**（**未通过**，目标 ≤ 150 ms；纯 GPUI 窗口为 140.7 ms）。[ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) 已修订为相对基线的标准（图像工作集 ≤ 60 MB；本机总内存 ≤ 299 MB 峰值 / ≤ 275 MB 稳态）。自研软件渲染器的帧时间门槛已通过：3.83 ms p95（CPUI）与 4.14 ms p95（GPUI）。详见 [M0.5 报告](docs/spikes/m0.5-report.md) 与 [M0.5b 报告](docs/spikes/m0.5b-report.md)。
 >
@@ -58,7 +58,7 @@ cargo run --bin peekaboo --release -- budget
 }
 ```
 
-内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL 和常见相机 RAW 特征，并报告各格式的支持能力状态；HEIC/AVIF/JXL 的像素解码由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07，解码输出为 PNG）。EXIF 方向归一化（M1-20）与完整的色彩管理仍在推进中。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
+内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL 和常见相机 RAW 特征，并报告各格式的支持能力状态；HEIC/AVIF/JXL 的像素解码由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07，解码输出为 PNG）。EXIF 方向（1–8）已归一化（M1-20）；完整的色彩管理（ICC）仍在推进中。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
 
 macOS 实测（release 构建，v0.1.0 基线，提交 `dcdbadb`）：二进制大小 `peekaboo` **2.87 MiB**、`peekaboo-mcp` **2.84 MiB**、`peekaboo-gui` **3.47 MiB**；`info` **2.91 MB / 4.56 ms**，50 MP JPEG 的 `thumb` **31.95 MB / 283.3 ms**，GUI 窗口可见时间 **140.2 ms**（50 MP 占用 **144.0 MB**，比空闲多 3.0 MB）。冻结基线见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json)；门槛、冲刺目标与优化记录见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 
@@ -101,7 +101,7 @@ macOS 实测（release 构建，v0.1.0 基线，提交 `dcdbadb`）：二进制�
 | M0 | 仓库、CLI 骨架、基准、CI | **已完成**（早期 v0.1.0 里程碑达成；其 MIT 时期的 tag 和 Release 在转公开前已退役）；仓库内已备好包管理清单模板，等待首个 Apache-2.0 正式版本刷新 |
 | M0.5 | CPUI 外壳 spike：50 MP 图像、平移缩放、内存与帧时间门槛 | **已完成 —— Retina 上未过门槛，外壳切换到 GPUI** |
 | M0.5b | GPUI 基线 + 画布移植，重跑门槛 | **已完成 —— 确认 GPUI**（帧时间 p95 4.14 ms 通过，图像工作集 12 MB 通过） |
-| M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联、主题生成以及流式像素命令与配额预留（M1-19）已落地；任意原图导入（M1-18）与 EXIF 方向（M1-20）待完成；Linux GUI 仍为占位 stub（M1-17） |
+| M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联、主题生成以及流式像素命令与配额预留（M1-19）已落地；任意原图导入（M1-18）待完成，EXIF 方向归一化已完成（M1-20）；Linux GUI 仍为占位 stub（M1-17） |
 | M2 | CLI + MCP 服务与 agent 原生工具 | **进行中** —— JSON CLI（11+ 个子命令，含 `view`、`exif`、`formats`）、MCP stdio 服务（默认只读、写入需显式开启）与流式 JPEG 解码已落地 |
 | M3 | 批量转换/重命名、EXIF、直方图、格式支持 | **进行中** —— 批量 dry-run、EXIF 查看器、直方图、可选格式嗅探（`formats`）与编解码扩展包已落地；色彩管理与剩余扩展包待完成 |
 | M4 | 可选 AI 扩展包（OCR、超分、抠图）以独立 sidecar 运行 | **进行中** —— 扩展包生命周期（M4-04）、本地 macOS Vision OCR sidecar（M4-01）与编解码扩展包（M3-07）已落地；超分/抠图扩展包待完成 |

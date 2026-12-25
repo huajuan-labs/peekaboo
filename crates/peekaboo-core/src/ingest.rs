@@ -32,8 +32,9 @@ pub const INGEST_TILE_SIZE: u32 = 512;
 pub const PREVIEW_MAX_EDGE: u32 = 1024;
 /// Default cap for the on-disk ingest cache (1 GiB, least-recently-used eviction).
 pub const DEFAULT_CACHE_MAX_BYTES: u64 = 1024 * 1024 * 1024;
-/// Manifest schema version written by this pipeline.
-const CACHE_SCHEMA: u32 = 1;
+/// Manifest schema version written by this pipeline. Bumped to 2 for EXIF
+/// orientation normalisation (M1-20) so pre-normalisation cached tiles are never reused.
+const CACHE_SCHEMA: u32 = 2;
 
 /// Fingerprint of a source image: metadata plus a content hash of the whole file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +66,7 @@ impl SourceFingerprint {
     /// Cache directory name for this fingerprint and image dimensions.
     pub fn cache_key(&self, info: &ImageInfo) -> String {
         format!(
-            "{}-{:x}-{:x}-{}x{}",
+            "v{CACHE_SCHEMA}-{}-{:x}-{:x}-{}x{}",
             self.content_hash, self.size, self.mtime_ns, info.width, info.height
         )
     }
@@ -958,5 +959,49 @@ mod tests {
         }
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&source_dir).unwrap();
+    }
+
+    #[test]
+    fn versioned_cache_key_never_reuses_legacy_sideways_entries() {
+        let source = temp_dir("key-version-src").join("photo.jpg");
+        write_test_jpeg(&source, 64, 48);
+        let fp = SourceFingerprint::of(&source).unwrap();
+        let info = crate::inspect(&source).unwrap();
+        let key = fp.cache_key(&info);
+        assert!(key.starts_with(&format!("v{CACHE_SCHEMA}-")), "{key}");
+
+        // Simulate a legacy (schema 1) cached directory whose fingerprint matches
+        // (same orientation width/height, e.g. EXIF 2/3/4): open_cached must ignore it
+        // because lookups now go through the versioned cache_key directory.
+        let cache = IngestCache::new(temp_dir("key-version-cache"));
+        let legacy_dir = cache.entry_dir(&format!(
+            "{}-{:x}-{:x}-{}x{}",
+            fp.content_hash, fp.size, fp.mtime_ns, info.width, info.height
+        ));
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(
+            legacy_dir.join("manifest.json"),
+            serde_json::to_string(&serde_json::json!({
+                "image_w": info.width,
+                "image_h": info.height,
+                "tile_size": 512,
+                "overview_w": 0,
+                "overview_h": 0,
+                "overview_file": "",
+                "source_file": source.display().to_string(),
+                "source_size": fp.size,
+                "source_mtime_ns": fp.mtime_ns,
+                "content_hash": fp.content_hash,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            cache.open_cached(&key, &fp, 16 * 1024 * 1024,).map(|_| ()),
+            None,
+            "versioned lookup key does not point at legacy unversioned directory"
+        );
+        std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(cache.root()).unwrap();
     }
 }

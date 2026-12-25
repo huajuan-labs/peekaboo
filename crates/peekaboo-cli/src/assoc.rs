@@ -5,6 +5,8 @@
 //! default handler, never touches install-time state, and every write is previewable and
 //! removable. `associate.ps1` is a thin wrapper around `peekaboo assoc install`.
 
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::Path;

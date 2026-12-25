@@ -274,4 +274,73 @@ mod tests {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn export_from_exif_rotated_source_tiles_is_upright_without_orientation_tag() {
+        use peekaboo_core::{IngestCache, Profile, exif::read_orientation, ingest_image};
+
+        let dir = temp_dir("exif-orient");
+        let raw_w = 300_u32;
+        let raw_h = 160_u32;
+        // Raw image: left half red, right half blue.
+        let raw = image::RgbImage::from_fn(raw_w, raw_h, |x, _y| {
+            if x < raw_w / 2 {
+                image::Rgb([220, 30, 30])
+            } else {
+                image::Rgb([30, 30, 220])
+            }
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&raw)
+            .unwrap();
+
+        // EXIF Orientation = 6 (display applies 90 deg CW -> 160x300 upright, red on top).
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42_u16.to_le_bytes());
+        tiff.extend_from_slice(&8_u32.to_le_bytes());
+        tiff.extend_from_slice(&1_u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112_u16.to_le_bytes());
+        tiff.extend_from_slice(&3_u16.to_le_bytes());
+        tiff.extend_from_slice(&1_u32.to_le_bytes());
+        tiff.extend_from_slice(&6_u16.to_le_bytes());
+        tiff.extend_from_slice(&[0_u8; 2]);
+        tiff.extend_from_slice(&0_u32.to_le_bytes());
+        let seg_len = u16::try_from(2 + 6 + tiff.len()).unwrap();
+        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        bytes.extend_from_slice(&seg_len.to_be_bytes());
+        bytes.extend_from_slice(b"Exif\0\0");
+        bytes.extend_from_slice(&tiff);
+        bytes.extend_from_slice(&jpeg[2..]);
+        let source = dir.join("rotated.jpg");
+        std::fs::write(&source, &bytes).unwrap();
+        assert_eq!(read_orientation(&source).to_exif(), 6);
+
+        let cache = IngestCache::new(dir.join("cache"));
+        let prepared = ingest_image(&source, &cache, Profile::Default).unwrap();
+        let tiles_dir = prepared.tiles_dir().to_path_buf();
+        let grid = prepared.grid();
+        assert_eq!((grid.image_w, grid.image_h), (160, 300));
+
+        let exported =
+            export_edited_copy(&tiles_dir, grid, &[], &source, MAX_EXPORT_BYTES).unwrap();
+        assert_eq!((exported.width, exported.height), (160, 300));
+        assert_eq!(read_orientation(&exported.path).to_exif(), 1);
+        assert!(peekaboo_core::read_exif(&exported.path).unwrap().is_none());
+        let decoded = image::open(&exported.path).unwrap().to_rgb8();
+        // Under 90 deg CW rotation, raw left column (red) becomes the top row.
+        let top = decoded.get_pixel(80, 40).0;
+        let bottom = decoded.get_pixel(80, 260).0;
+        assert!(
+            top[0] > 170 && top[2] < 90,
+            "expected red at top, got {top:?}"
+        );
+        assert!(
+            bottom[2] > 170 && bottom[0] < 90,
+            "expected blue at bottom, got {bottom:?}"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
