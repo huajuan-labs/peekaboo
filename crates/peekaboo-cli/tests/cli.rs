@@ -1134,3 +1134,352 @@ fn pixel_commands_accept_profile_flag_and_env_and_name_profile_in_errors() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[cfg(windows)]
+mod windows_assoc {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+
+    struct RegRoot {
+        key: String,
+        dir: PathBuf,
+    }
+
+    impl Drop for RegRoot {
+        fn drop(&mut self) {
+            let _ = Command::new("reg.exe")
+                .args(["delete", &self.key, "/f"])
+                .output();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn fresh(name: &str) -> RegRoot {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let key = format!(
+            r"HKCU\Software\PeekabooAssocTest-{}-{seq}",
+            std::process::id()
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "peekaboo-assoc-test-{name}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = Command::new("reg.exe")
+            .args(["delete", &key, "/f"])
+            .output();
+        RegRoot { key, dir }
+    }
+
+    fn reg_ok(args: &[&str]) -> bool {
+        Command::new("reg.exe")
+            .args(args)
+            .output()
+            .map(|out| out.status.success())
+            .unwrap_or(false)
+    }
+
+    fn reg_text(args: &[&str]) -> String {
+        let out = Command::new("reg.exe").args(args).output().unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    }
+
+    fn run_assoc(
+        bin: &str,
+        root: &RegRoot,
+        packs_dir: Option<&Path>,
+        args: &[&str],
+    ) -> std::process::Output {
+        let mut cmd = Command::new(bin);
+        cmd.args(args).env("PEEKABOO_ASSOC_REG_ROOT", &root.key);
+        if let Some(dir) = packs_dir {
+            cmd.env("PEEKABOO_PACKS_DIR", dir);
+            cmd.env_remove("PEEKABOO_PACKS_MANIFEST");
+        }
+        cmd.output().unwrap()
+    }
+
+    fn json_ok(out: &std::process::Output) -> Value {
+        assert!(
+            out.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    #[test]
+    fn cli_assoc_status_dry_run_apply_remove_and_launch_view() {
+        let bin = env!("CARGO_BIN_EXE_peekaboo");
+        let root = fresh("basic");
+        let packs = root.dir.join("packs-empty");
+        std::fs::create_dir_all(&packs).unwrap();
+
+        let status = json_ok(&run_assoc(bin, &root, Some(&packs), &["assoc", "status"]));
+        assert_eq!(status["supported"], true);
+        assert_eq!(status["registered"], false);
+        assert_eq!(status["launch_command_ok"], false);
+        let formats = status["formats"].as_array().unwrap();
+        assert!(
+            formats
+                .iter()
+                .any(|f| f["format"] == "JPEG" && f["available"] == true)
+        );
+        let heic = formats.iter().find(|f| f["format"] == "HEIC").unwrap();
+        assert_eq!(heic["available"], false);
+        assert_eq!(heic["associated"], false);
+
+        let preview = json_ok(&run_assoc(bin, &root, Some(&packs), &["assoc", "install"]));
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(preview["applied"], false);
+        let extensions: Vec<&str> = preview["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(extensions, [".jpeg", ".jpg", ".png"]);
+        assert!(
+            preview["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["format"] == "HEIC"),
+            "uninstalled codec pack must be reported as skipped"
+        );
+        assert!(
+            !reg_ok(&["query", &root.key]),
+            "dry-run preview must not create registry keys"
+        );
+
+        let applied = json_ok(&run_assoc(
+            bin,
+            &root,
+            Some(&packs),
+            &["assoc", "install", "--allow-writes"],
+        ));
+        assert_eq!(applied["dry_run"], false);
+        assert_eq!(applied["applied"], true);
+        let command = applied["command"].as_str().unwrap().to_string();
+        assert!(
+            command.ends_with(r#" view "%1""#),
+            "command must invoke the view subcommand: {command}"
+        );
+        assert!(
+            reg_ok(&["query", &format!(r"{}\Peekaboo.Image", root.key)]),
+            "ProgID key must exist after install"
+        );
+        let actual = reg_text(&[
+            "query",
+            &format!(r"{}\Peekaboo.Image\shell\open\command", root.key),
+            "/ve",
+        ]);
+        assert!(
+            actual.contains("view \"%1\""),
+            "registered command: {actual}"
+        );
+        assert!(!reg_ok(&["query", &format!(r"{}\.heic", root.key)]));
+        assert!(reg_ok(&[
+            "query",
+            &format!(r"{}\.png\OpenWithProgids", root.key),
+            "/v",
+            "Peekaboo.Image"
+        ]));
+
+        let status = json_ok(&run_assoc(bin, &root, Some(&packs), &["assoc", "status"]));
+        assert_eq!(status["registered"], true);
+        assert_eq!(status["launch_command_ok"], true);
+        assert_eq!(status["command"], applied["command"]);
+
+        // Simulate double-click: run the registered command line with %1 replaced by an image.
+        // PEEKABOO_GUI points at a tiny batch file that records the argument it receives and
+        // exits 0, proving `peekaboo.exe view "%1"` reaches the GUI launcher with the clicked file.
+        let png = root.dir.join("clicked.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+            .save(&png)
+            .unwrap();
+        let gui = root.dir.join("fake-gui.cmd");
+        let captured = root.dir.join("captured.txt");
+        std::fs::write(
+            &gui,
+            format!(
+                "@echo off\r\necho %~1>\"{}\"\r\nexit /b 0\r\n",
+                captured.display()
+            ),
+        )
+        .unwrap();
+        let filled = command.replace("\"%1\"", &format!("\"{}\"", png.to_string_lossy()));
+        let launched = Command::new("cmd.exe")
+            .arg("/C")
+            .raw_arg(format!("\"{filled}\""))
+            .env("PEEKABOO_GUI", &gui)
+            .env("PEEKABOO_PACKS_DIR", &packs)
+            .output()
+            .unwrap();
+        let viewed = json_ok(&launched);
+        assert_eq!(viewed["exit_code"], 0);
+        assert_eq!(viewed["path"], png.to_string_lossy().as_ref());
+        assert_eq!(
+            std::fs::read_to_string(&captured).unwrap().trim(),
+            png.to_string_lossy()
+        );
+        assert!(
+            viewed["gui"]
+                .as_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .ends_with("fake-gui.cmd")
+        );
+
+        // Another viewer value must survive removal.
+        assert!(reg_ok(&[
+            "add",
+            &format!(r"{}\.png\OpenWithProgids", root.key),
+            "/v",
+            "Other.Viewer",
+            "/t",
+            "REG_SZ",
+            "/d",
+            "",
+            "/f"
+        ]));
+
+        let rm_preview = json_ok(&run_assoc(bin, &root, Some(&packs), &["assoc", "remove"]));
+        assert_eq!(rm_preview["dry_run"], true);
+        assert_eq!(rm_preview["applied"], false);
+        let status = json_ok(&run_assoc(bin, &root, Some(&packs), &["assoc", "status"]));
+        assert_eq!(status["registered"], true, "remove preview must not delete");
+
+        json_ok(&run_assoc(
+            bin,
+            &root,
+            Some(&packs),
+            &["assoc", "remove", "--allow-writes"],
+        ));
+        let status = json_ok(&run_assoc(bin, &root, Some(&packs), &["assoc", "status"]));
+        assert_eq!(status["registered"], false);
+        assert_eq!(status["launch_command_ok"], false);
+        assert!(!reg_ok(&[
+            "query",
+            &format!(r"{}\Peekaboo.Image", root.key)
+        ]));
+        assert!(!reg_ok(&["query", &format!(r"{}\.jpg", root.key)]));
+        assert!(!reg_ok(&["query", &format!(r"{}\.jpeg", root.key)]));
+        assert!(reg_ok(&[
+            "query",
+            &format!(r"{}\.png\OpenWithProgids", root.key),
+            "/v",
+            "Other.Viewer"
+        ]));
+        assert!(!reg_ok(&[
+            "query",
+            &format!(r"{}\.png\OpenWithProgids", root.key),
+            "/v",
+            "Peekaboo.Image"
+        ]));
+
+        assert_error_json(
+            &run_assoc(
+                bin,
+                &root,
+                Some(&packs),
+                &["assoc", "install", "--allow-writes", "--dry-run"],
+            ),
+            "invalid_argument",
+        );
+    }
+
+    #[test]
+    fn cli_assoc_install_associates_optional_formats_only_with_codec_pack() {
+        let bin = env!("CARGO_BIN_EXE_peekaboo");
+        let root = fresh("pack");
+        let packs = root.dir.join("packs-home");
+        let codec_dir = packs.join("codec").join("0.2.0");
+        std::fs::create_dir_all(&codec_dir).unwrap();
+        std::fs::write(codec_dir.join("peekaboo-codec"), b"test").unwrap();
+        std::fs::write(
+            packs.join("packs.json"),
+            json!({
+                "schema_version": 1,
+                "packs": [{
+                    "name": "codec",
+                    "version": "0.2.0",
+                    "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+                    "binary": "peekaboo-codec",
+                    "description": "test codec pack"
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let status = json_ok(&run_assoc(bin, &root, Some(&packs), &["assoc", "status"]));
+        let heic = status["formats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["format"] == "HEIC")
+            .unwrap();
+        assert_eq!(
+            heic["available"], true,
+            "codec pack should unlock HEIC family"
+        );
+
+        let preview = json_ok(&run_assoc(bin, &root, Some(&packs), &["assoc", "install"]));
+        let extensions: Vec<&str> = preview["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        for ext in [".jpg", ".jpeg", ".png", ".heic", ".heif", ".avif", ".jxl"] {
+            assert!(extensions.contains(&ext), "missing {ext}: {extensions:?}");
+        }
+        assert!(
+            preview["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["format"] != "HEIC"),
+            "installed codec pack must not be skipped"
+        );
+        assert!(
+            preview["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["format"] == "RAW"),
+            "RAW stays gated on an installed raw pack"
+        );
+
+        json_ok(&run_assoc(
+            bin,
+            &root,
+            Some(&packs),
+            &["assoc", "install", "--allow-writes"],
+        ));
+        assert!(reg_ok(&[
+            "query",
+            &format!(r"{}\.heic\OpenWithProgids", root.key),
+            "/v",
+            "Peekaboo.Image"
+        ]));
+        json_ok(&run_assoc(
+            bin,
+            &root,
+            Some(&packs),
+            &["assoc", "remove", "--allow-writes"],
+        ));
+        assert!(!reg_ok(&["query", &format!(r"{}\.heic", root.key)]));
+    }
+}

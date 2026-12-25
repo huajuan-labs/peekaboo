@@ -1985,7 +1985,12 @@ title = "File associations: explicit default action, inspectable and reversible,
 milestone = "M1"
 area = "dist"
 priority = "P1"
-status = "open"
+status = "done"
+session = "jpj-assoc-01"
+claimed_at = "2026-12-25"
+verified_at = "2026-12-25"
+verified_head = "1f78409"
+done_at = "2026-12-25"
 source = "docs/VIEWING.md §9.6; packaging/windows/associate.ps1; packaging/validate.py; docs/DISTRIBUTION.md §File associations"
 acceptance = [
   "The Windows registration launches the viewer: the command invokes peekaboo.exe view \"%1\" or peekaboo-gui.exe \"%1\", and a test or validation step proves a double-clicked image reaches the window",

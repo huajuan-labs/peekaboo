@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod assoc;
 mod batch;
 mod pack;
 mod view;
@@ -276,6 +277,11 @@ enum Command {
         #[arg(long, default_value = "default")]
         profile: String,
     },
+    /// Inspect, preview or apply opt-in per-user file associations (Windows).
+    Assoc {
+        #[command(subcommand)]
+        action: assoc::AssocCommand,
+    },
     /// Launch the GUI shell with the given image or folder (foreground, no daemon).
     View {
         /// Image file or folder to open in peekaboo-gui
@@ -492,6 +498,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     !compact,
                 );
             }
+        }
+        Command::Assoc { action } => {
+            assoc::run_assoc(action, compact)?;
         }
         Command::View { path, profile } => {
             if let Some(name) = &profile {

@@ -250,6 +250,35 @@ longer than 30 s; see [PACKS.md](PACKS.md) and `packs/ocr/build.sh`. The CLI is 
 immediately after the response; long-lived hosts use `peekaboo_packs::PackSupervisor`
 for reuse and idle reaping.
 
+### `peekaboo assoc <status|install|remove>` (ASSOC-01)
+
+Inspect, preview and apply opt-in per-user file associations. Windows writes only `HKCU\Software\Classes\Peekaboo.Image` and `OpenWithProgids` values for formats this build can decode; it never writes a default handler and has no admin requirement. `status` is read-only; `install` and `remove` are dry-run previews unless `--allow-writes` is given (defaults can also be forced with `--dry-run`; combining the two flags is an `invalid_argument` error).
+
+- Formats come from `format_capabilities()`: built-in JPEG/PNG are always eligible. Optional HEIC/AVIF/JPEG XL are associated only when the `codec` pack is installed and verified; RAW requires an installed `raw` pack. Uninstalled families are listed under `skipped` with a reason.
+- The registered launch command is `"<path to peekaboo.exe>" view "%1"`, so a double-clicked image reaches the GUI shell with that file.
+- `remove` deletes only the ProgID tree, our `OpenWithProgids` values, and parent keys that become empty; other viewers' values are preserved.
+- On non-Windows platforms `status` reports `supported: false`; `install` and `remove` return `unsupported_platform`.
+
+```json
+{
+  "platform": "windows",
+  "supported": true,
+  "prog_id": "Peekaboo.Image",
+  "registered": true,
+  "command": "\"C:\\Apps\\Peekaboo\\peekaboo.exe\" view \"%1\"",
+  "expected_command": "\"C:\\Apps\\Peekaboo\\peekaboo.exe\" view \"%1\"",
+  "launch_command_ok": true,
+  "formats": [
+    {"format": "JPEG", "extensions": [".jpg", ".jpeg"], "decoder": "builtin", "available": true, "associated": true},
+    {"format": "HEIC", "extensions": [".heic", ".heif"], "decoder": "optional", "available": false, "pack": "codec", "associated": false, "reason": "codec pack 'codec' is not installed"}
+  ],
+  "associations": [{"extension": ".jpg", "registered": true}],
+  "schema_version": 1
+}
+```
+
+`install`/`remove` output adds `action`, `dry_run`, `applied`, `command`, `extensions`, `skipped` and a `changes` array of concrete `write` / `delete_value` / `delete_key` operations. `packaging/windows/associate.ps1` is a thin wrapper over `peekaboo assoc install|remove` (`-DryRun` previews). Tests can point at an isolated registry root with `PEEKABOO_ASSOC_REG_ROOT`; for example `HKCU\Software\PeekabooAssocTest`.
+
 ### `peekaboo prepare <PATH> [--cache-dir DIR] [--allow-writes] [--profile lean|default|roomy]`
 
 Inspects any supported image through the viewer's ingest pipeline and reports its source fingerprint and cache key. Without `--allow-writes` it is a **read-only dry run** (`"prepared": false`): it reads the header, hashes the source and reports whether a cache entry already exists. With `--allow-writes` it streams the image into 512 px raw RGBA tiles + an overview PNG under the cache directory (default: `PEEKABOO_CACHE_DIR` or the user cache dir) and returns the prepared entry.

@@ -2919,6 +2919,29 @@ impl ShellView {
             section("编辑", self.edit_section_body(cx)).into_any_element(),
             section("最近打开", self.recent_section_body(cx)).into_any_element(),
             section("视图与交互", view_settings).into_any_element(),
+            section(
+                "文件关联",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_2))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .child("不会在安装或启动时修改系统默认应用；需要时由系统设置处理。"),
+                    )
+                    .child(self.sidebar_action(
+                        "setting-default-viewer",
+                        "设为默认查看器…",
+                        true,
+                        cx,
+                        |_this, _window, _cx| {
+                            let _ = crate::assoc_handoff::open_default_apps_settings();
+                        },
+                    )),
+            )
+            .into_any_element(),
             section("图像信息", info_body).into_any_element(),
         ];
         if let Some(exif) = self.state.exif() {

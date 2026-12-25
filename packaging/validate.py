@@ -117,9 +117,28 @@ def validate_associations():
     print("ok  Linux peekaboo.desktop: image/* -> peekaboo-gui %f")
 
     win = (PACKAGING / "windows/associate.ps1").read_text(encoding="utf-8")
-    if '"%1"' not in win or ".jpg" not in win or ".png" not in win or "peekaboo.exe" not in win:
-        fail("windows/associate.ps1: must pass %1 to peekaboo.exe for image extensions")
-    print("ok  Windows associate.ps1: image/* -> peekaboo.exe \"%1\"")
+    for needle in ("peekaboo.exe", "peekaboo-gui.exe", "assoc", "install", "remove",
+                   "--allow-writes", "--dry-run"):
+        if needle not in win:
+            fail(f"windows/associate.ps1: must delegate opt-in association changes to peekaboo.exe ({needle})")
+    if any(marker in win for marker in ("Set-ItemProperty", "New-ItemProperty", "New-Item ")):
+        fail("windows/associate.ps1: must delegate to `peekaboo assoc` instead of writing the registry directly")
+
+    assoc_rs = (ROOT / "crates/peekaboo-cli/src/assoc.rs").read_text(encoding="utf-8")
+    if "format_capabilities" not in assoc_rs or "OpenWithProgids" not in assoc_rs:
+        fail("crates/peekaboo-cli/src/assoc.rs: must derive formats from format_capabilities and write OpenWithProgids only")
+    if r'view \"%1\"' not in assoc_rs:
+        fail('crates/peekaboo-cli/src/assoc.rs: Windows launch command must invoke peekaboo.exe view "%1"')
+    if "pack_for_format" not in assoc_rs or "installed_packs" not in assoc_rs:
+        fail("crates/peekaboo-cli/src/assoc.rs: optional formats must be gated on installed codec packs")
+    forbidden = ("UserChoice", "ContextMenuHandlers", "CurrentVersion\\\\Run", "schtasks",
+                 "Register-Shell", "New-Service")
+    combined = win + "\n" + assoc_rs
+    for marker in forbidden:
+        if marker.lower() in combined.lower():
+            fail(f"Windows associations must not write {marker} (no default handler, shell extension, autostart, service or scheduled task)")
+    print('ok  Windows associate.ps1 -> peekaboo.exe assoc install/remove (dry-run preview; no default handler written)')
+    print('ok  Windows launch command: peekaboo.exe view "%1"; optional formats gated by installed codec packs')
 
 
 def validate_dmg_recipe():

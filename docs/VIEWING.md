@@ -180,15 +180,15 @@ Principles: offline, read-only, never moves or renames user files, no background
 
 ### 9.6 File associations: convenient, never pushy
 
-Today: macOS declares a `Viewer` role for `public.image` plus common UTIs; Linux ships a `.desktop` with `MimeType=image/*` and becomes the default only after the user chooses it; Windows ships an **opt-in**, per-user, no-admin `associate.ps1` that registers `Peekaboo.Image` under `OpenWithProgids` and never writes a default. That posture is right — keep it.
+Today: macOS declares a `Viewer` role for `public.image` plus common UTIs; Linux ships a `.desktop` with `MimeType=image/*` and becomes the default only after the user chooses it; Windows ships an **opt-in**, per-user, no-admin `associate.ps1` that delegates to `peekaboo assoc install` and writes `Peekaboo.Image` under `OpenWithProgids` without touching a default handler. That posture is right — keep it.
 
-Convenience without bullying:
+Convenience without bullying, implemented by `ASSOC-01`:
 
-- An explicit "set as default viewer" action in settings that hands off to the OS (Windows default-apps page, macOS system prompt, `xdg-mime default` on Linux). Nothing happens at install time and the app never nags.
+- An explicit "set as default viewer" action in the Settings sidebar ("设为默认查看器…") hands off to the OS: Windows opens `ms-settings:defaultapps`, macOS opens System Settings, Linux runs `xdg-mime default peekaboo.desktop image/jpeg image/png`. Nothing happens at install time and the app never nags.
 - Never write `UserChoice`; never install a shell extension or a permanent context-menu handler; never register autostart, a service or a scheduled task.
-- Registering an extension is a promise: do not associate a format whose codec pack is not installed.
-- Everything is inspectable and reversible: `peekaboo assoc status` as JSON, a dry-run preview, and a `--remove` path that deletes exactly what was written.
-- **Known defect, fixed in `ASSOC-01`:** the Windows script registers `"peekaboo.exe" "%1"`, but the CLI requires a subcommand, so a double-clicked image fails with a usage error instead of opening the viewer. `packaging/validate.py` misses it because it only checks that `"%1"` and the extensions appear in the script.
+- Registering an extension is a promise: formats come from `format_capabilities()`. Built-in JPEG/PNG are eligible; optional HEIC/AVIF/JPEG XL are associated only when the `codec` pack is installed and verified (RAW requires an installed `raw` pack). Uninstalled families are reported as skipped.
+- Everything is inspectable and reversible: `peekaboo assoc status` emits JSON (registered command, expected command, per-format availability/association), `assoc install`/`assoc remove` preview by default and require `--allow-writes` to act, and `remove` deletes only the ProgID tree, our `OpenWithProgids` values and parent keys that become empty (other viewers are preserved). `associate.ps1 [-DryRun] [-Remove]` is a thin wrapper around the same CLI.
+- **Fixed in `ASSOC-01`:** the Windows script used to register `"peekaboo.exe" "%1"`, but the CLI requires a subcommand, so a double-clicked image failed with a usage error. The registered command is now `"<path to peekaboo.exe>" view "%1"`; `packaging/validate.py` asserts the actual `view "%1"` launch contract and the opt-in CLI delegation, in addition to the macOS/Linux declarations. A Windows integration test runs the registered command line with `%1` replaced by an image and verifies the clicked path reaches the GUI launcher.
 
 ### 9.7 Formats on demand: core, feature, or pack
 
