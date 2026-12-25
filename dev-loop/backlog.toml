@@ -2383,9 +2383,14 @@ title = "Settings dialog: centralised preferences surface for interface, interac
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "root@wudingdeMacdeMacBook-Pro.local"
 claimed_at = "2026-12-25"
+verified_at = "2026-12-25"
+verified_head = "cc5a6e5"
+done_at = "2026-12-25"
+commit = "cc5a6e5"
+notes = "Settings dialog (settings.rs + shell.rs): titlebar 设置 button, Peekaboo menu 设置… (⌘,), , shortcut and --settings flag open a modal 760x520 dialog with 界面 / 交互 / 浏览 / 最近打开 / 文件关联 / 关于 sections built from the SETTINGS_SIZE_W/H, SETTINGS_NAV_WIDTH and switch tokens; changes apply live through ShellState and persist via sync_prefs (Preferences::reset_view_settings restores defaults but keeps recent); sidebar quick-setting rows and 文件关联 section collapsed into 打开设置…; 78 app tests (settings tables, reset helper, display_path_short, shortcut/menu) + full workspace suite, clippy -D warnings, audit, theme, packaging and ceilings self-test green; debug GUI launched with --settings rendered every section without panic (screencapture unavailable in sandbox)."
 source = "2026-12-25 user request: 不能增加个设置页面吗？很多设置都需要放里面吧"
 acceptance = [
   "A settings dialog opens from the titlebar 设置 button, the Peekaboo menu (⌘,) and the , shortcut, and closes with Esc, the close button or a click outside",
