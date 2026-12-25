@@ -21,7 +21,7 @@ use gpui::{
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
     DecodeLimits, EditRect, GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, IngestCache,
-    IngestFirstFrame, PixelRect, Profile, RedactColor, StripScan, ThumbnailStrip,
+    IngestFirstFrame, PixelRect, Profile, RedactColor, StripScan, StripScanStats, ThumbnailStrip,
     histogram_tiles_sampled, ingest_first_frame, is_supported_image_name, read_exif,
 };
 
@@ -495,7 +495,11 @@ impl ShellView {
             self.record_recent_path(&dir);
             self.state.set_folder(&dir);
             self.strip_requested = None;
-            if let Some(first) = first_image_in_dir(&dir) {
+            let scan = match self.state.scan_scope() {
+                ScanScope::Folder => StripScan::Folder,
+                _ => StripScan::Recursive,
+            };
+            if let Some(first) = first_image_in_dir(&dir, scan) {
                 self.request_open(first, cx);
             } else {
                 self.state
@@ -1664,6 +1668,57 @@ impl ShellView {
         }
     }
 
+    /// Visible scan-scope switch in the titlebar (OPEN-04): no settings dialog needed
+    /// to narrow or widen the folder traversal.
+    fn scope_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.state.scan_scope();
+        let scopes = [
+            (ScanScope::Folder, 0usize),
+            (ScanScope::Recursive, 1),
+            (ScanScope::Library, 2),
+        ];
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_0_5))
+            .p(px(theme::SPACE_0_5))
+            .rounded_md()
+            .bg(rgb(theme::BG_CONTROL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .children(scopes.into_iter().map(|(scope, idx)| {
+                let active = scope == current;
+                div()
+                    .id(("titlebar-scan-scope", idx))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(theme::CONTROL_LG))
+                    .px(px(theme::SPACE_2))
+                    .rounded_sm()
+                    .bg(rgb(if active {
+                        theme::BG_CONTROL_ACTIVE
+                    } else {
+                        theme::BG_CONTROL
+                    }))
+                    .cursor_pointer()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(if active {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_SECONDARY
+                    }))
+                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                    .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                        this.apply_scan_scope(scope, window, cx);
+                    }))
+                    .child(scope.label())
+            }))
+            .into_any_element()
+    }
+
     fn titlebar(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.state.immersive() && !self.immersive_reveal {
             return div().h(px(0.0)).into_any_element();
@@ -1674,6 +1729,29 @@ impl ShellView {
                 format!("{} × {} · {}", info.width, info.height, info.format),
             ),
             None => ("秒看".to_string(), "未打开图片".to_string()),
+        };
+        let subtitle = match self.state.strip() {
+            Some(strip) => {
+                let stats = strip.stats();
+                let summary = if stats.images == 0 {
+                    "没有支持的图片".to_string()
+                } else {
+                    let mut text =
+                        format!("{} 张 · {} 个文件夹", stats.images, stats.folders.max(1));
+                    if stats.skipped_unsupported > 0 {
+                        text.push_str(&format!(" · {} 个未显示", stats.skipped_unsupported));
+                    }
+                    if stats.unreadable_dirs > 0 {
+                        text.push_str(&format!(" · {} 个目录不可读", stats.unreadable_dirs));
+                    }
+                    if self.state.scan_scope() == ScanScope::Folder && stats.subfolders > 0 {
+                        text.push_str(&format!(" · 另有 {} 个子文件夹未扫描", stats.subfolders));
+                    }
+                    text
+                };
+                format!("{subtitle} · {summary}")
+            }
+            None => subtitle,
         };
         div()
             .flex()
@@ -1727,6 +1805,7 @@ impl ShellView {
                     } else {
                         div().into_any_element()
                     })
+                    .child(self.scope_switch(cx))
                     .child(self.open_button("titlebar-open", "打开", false, cx))
                     .child(
                         div()
@@ -3646,6 +3725,7 @@ impl ShellView {
 
     fn thumbnail_strip(&self, cx: &mut Context<Self>, win_w: f32, win_h: f32) -> impl IntoElement {
         let strip = self.state.strip();
+        let stats = strip.map(|strip| strip.stats()).unwrap_or_default();
         let (count, empty_hint): (String, Option<String>) = match strip {
             Some(strip) if !strip.is_empty() => (
                 match strip.selected() {
@@ -3666,7 +3746,7 @@ impl ShellView {
             }
             None => (
                 "0 / 0".to_string(),
-                Some("使用 --folder DIR 打开图片文件夹".to_string()),
+                Some("打开文件夹后，这里会显示其中的图片".to_string()),
             ),
         };
 
@@ -3823,15 +3903,44 @@ impl ShellView {
                 };
                 scroll.child(inner).into_any_element()
             }
-            _ => div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .min_w(px(0.0))
-                .text_size(px(theme::TYPE_CAPTION))
-                .text_color(rgb(theme::TEXT_TERTIARY))
-                .child(empty_hint.unwrap_or_else(|| "没有图片".to_string()))
-                .into_any_element(),
+            _ => {
+                let (hint, action) = scan_explanation(
+                    self.state.scan_scope(),
+                    stats,
+                    self.state.folder().is_some(),
+                );
+                let mut empty = div()
+                    .flex()
+                    .flex_1()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(theme::SPACE_2))
+                    .min_w(px(0.0))
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .child(empty_hint.unwrap_or(hint));
+                if let Some((label, target)) = action {
+                    empty = empty.child(
+                        div()
+                            .id("strip-include-subfolders")
+                            .cursor_pointer()
+                            .px(px(theme::SPACE_3))
+                            .py(px(theme::SPACE_1))
+                            .rounded_md()
+                            .bg(rgb(theme::BG_CONTROL_ACTIVE))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                            .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                                this.apply_scan_scope(target, window, cx);
+                            }))
+                            .child(label),
+                    );
+                }
+                empty.into_any_element()
+            }
         };
 
         let mut strip_div = div()
@@ -3869,16 +3978,12 @@ impl Drop for ShellView {
 }
 
 /// First supported image directly inside `dir` (sorted by name), if any.
-fn first_image_in_dir(dir: &Path) -> Option<PathBuf> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().is_file())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| is_supported_image_name(name))
-        .collect();
-    names.sort();
-    names.first().map(|name| dir.join(name))
+fn first_image_in_dir(dir: &Path, scan: StripScan) -> Option<PathBuf> {
+    // Reuse the same directory enumeration as the thumbnail strip so the first opened
+    // image always matches the strip's first entry (OPEN-04). No image is decoded here.
+    ThumbnailStrip::open_with(dir, scan, 1, 1)
+        .ok()
+        .and_then(|strip| strip.path(0))
 }
 
 /// Keeps the original path and format label when an OS-codec proxy was ingested, so the
@@ -4356,6 +4461,33 @@ fn rgba_image_buffer(
     })
 }
 
+/// Human-readable explanation of an empty folder scan plus an optional one-click fix (OPEN-04).
+fn scan_explanation(
+    scope: ScanScope,
+    stats: StripScanStats,
+    has_folder: bool,
+) -> (String, Option<(String, ScanScope)>) {
+    if !has_folder {
+        return ("打开文件夹后，这里会显示其中的图片".to_string(), None);
+    }
+    let mut parts = vec!["此文件夹没有支持的图片".to_string()];
+    let mut action = None;
+    if scope == ScanScope::Folder && stats.subfolders > 0 {
+        parts.push(format!("另有 {} 个子文件夹未扫描", stats.subfolders));
+        action = Some(("包含子文件夹".to_string(), ScanScope::Recursive));
+    }
+    if stats.skipped_unsupported > 0 {
+        parts.push(format!(
+            "{} 个文件因格式不支持未显示",
+            stats.skipped_unsupported
+        ));
+    }
+    if stats.unreadable_dirs > 0 {
+        parts.push(format!("{} 个目录无法读取", stats.unreadable_dirs));
+    }
+    (parts.join(" · "), action)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4431,8 +4563,59 @@ mod tests {
         std::fs::write(dir.join("b.png"), b"x").unwrap();
         std::fs::write(dir.join("A.heic"), b"x").unwrap();
         std::fs::create_dir(dir.join("sub")).unwrap();
-        assert_eq!(first_image_in_dir(&dir), Some(dir.join("A.heic")));
+        std::fs::write(dir.join("sub").join("0.png"), b"x").unwrap();
+        assert_eq!(
+            first_image_in_dir(&dir, StripScan::Folder),
+            Some(dir.join("A.heic"))
+        );
+        assert_eq!(
+            first_image_in_dir(&dir, StripScan::Recursive),
+            Some(dir.join("A.heic"))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(first_image_in_dir(&dir), None);
+        assert_eq!(first_image_in_dir(&dir, StripScan::Folder), None);
+        assert_eq!(first_image_in_dir(&dir, StripScan::Recursive), None);
+    }
+
+    #[test]
+    fn folder_with_only_subfolder_images_opens_recursively() {
+        let dir =
+            std::env::temp_dir().join(format!("peekaboo-nested-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("photo.jpg"), b"x").unwrap();
+        assert_eq!(first_image_in_dir(&dir, StripScan::Folder), None);
+        assert_eq!(
+            first_image_in_dir(&dir, StripScan::Recursive),
+            Some(dir.join("sub").join("photo.jpg"))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scan_explanation_offers_one_click_fix_and_counts_skipped_files() {
+        let stats = StripScanStats {
+            images: 0,
+            folders: 0,
+            subfolders: 3,
+            skipped_unsupported: 2,
+            unreadable_dirs: 1,
+        };
+        let (text, action) = scan_explanation(ScanScope::Folder, stats, true);
+        assert!(text.contains("另有 3 个子文件夹未扫描"), "{text}");
+        assert!(text.contains("2 个文件因格式不支持未显示"), "{text}");
+        assert!(text.contains("1 个目录无法读取"), "{text}");
+        assert_eq!(
+            action,
+            Some(("包含子文件夹".to_string(), ScanScope::Recursive))
+        );
+
+        let (text, action) = scan_explanation(ScanScope::Recursive, stats, true);
+        assert!(!text.contains("子文件夹未扫描"), "{text}");
+        assert_eq!(action, None);
+
+        let (text, action) = scan_explanation(ScanScope::Folder, stats, false);
+        assert!(text.contains("打开文件夹后"), "{text}");
+        assert_eq!(action, None);
     }
 }

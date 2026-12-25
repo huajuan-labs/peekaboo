@@ -213,8 +213,8 @@ impl Preferences {
     /// Resolves persisted values with explicit CLI overrides and built-in defaults.
     ///
     /// Precedence: explicit CLI flag > persisted value > built-in default.
-    /// Built-in defaults: strip visible, bottom; wheel smart; scope folder;
-    /// grouping flat; sidebar hidden; no forced window bounds.
+    /// Built-in defaults: strip visible, bottom; wheel smart; scope recursive
+    /// (OPEN-04); grouping flat; sidebar hidden; no forced window bounds.
     /// A persisted `strip_position: "none"` hides the strip unless overridden.
     /// This is pure: CLI overrides never rewrite the persisted file.
     pub fn resolve(&self, cli: &CliOverrides) -> ResolvedPreferences {
@@ -399,7 +399,7 @@ impl Default for ResolvedPreferences {
             strip_visible: true,
             strip_position: StripPosition::Bottom,
             scroll_mode: ScrollMode::Smart,
-            scan_scope: ScanScope::Folder,
+            scan_scope: ScanScope::Recursive,
             grouping: Grouping::Flat,
             sidebar_visible: false,
             window_bounds: None,
@@ -1253,7 +1253,7 @@ mod tests {
         assert!(defaults.strip_visible);
         assert_eq!(defaults.strip_position, StripPosition::Bottom);
         assert_eq!(defaults.scroll_mode, ScrollMode::Smart);
-        assert_eq!(defaults.scan_scope, ScanScope::Folder);
+        assert_eq!(defaults.scan_scope, ScanScope::Recursive);
         assert_eq!(defaults.grouping, Grouping::Flat);
         assert!(!defaults.sidebar_visible);
         assert_eq!(defaults.window_bounds, None);

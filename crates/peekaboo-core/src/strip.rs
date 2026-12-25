@@ -6,7 +6,7 @@
 //! profile's `thumbnail_cache_mb` cap. The visible window is computed from the scroll
 //! offset, so the caller only ever asks for the few thumbnails on screen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -207,6 +207,21 @@ pub enum StripScan {
     Recursive,
 }
 
+/// Summary of one directory enumeration, collected without decoding any image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StripScanStats {
+    /// Number of supported images listed.
+    pub images: usize,
+    /// Distinct directories that contributed at least one image.
+    pub folders: usize,
+    /// Direct child directories not traversed (non-recursive scan only).
+    pub subfolders: usize,
+    /// Regular files skipped because their extension is unsupported.
+    pub skipped_unsupported: usize,
+    /// Subdirectories or directory entries that could not be read.
+    pub unreadable_dirs: usize,
+}
+
 /// A contiguous run of images sharing the same parent directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderGroup {
@@ -223,6 +238,7 @@ pub struct ThumbnailStrip {
     thumb_px: u32,
     selected: Option<usize>,
     cache: ThumbnailCache,
+    stats: StripScanStats,
 }
 
 impl ThumbnailStrip {
@@ -243,35 +259,61 @@ impl ThumbnailStrip {
         quota_bytes: usize,
     ) -> Result<Self, Box<dyn Error>> {
         let mut names = Vec::new();
-        let mut dirs = vec![dir.to_path_buf()];
-        while let Some(current) = dirs.pop() {
-            for entry in std::fs::read_dir(&current)? {
-                let entry = entry?;
+        let mut stats = StripScanStats::default();
+        let mut image_folders: HashSet<String> = HashSet::new();
+        let mut dirs = vec![(dir.to_path_buf(), true)];
+        while let Some((current, is_root)) = dirs.pop() {
+            let entries = match std::fs::read_dir(&current) {
+                Ok(entries) => entries,
+                Err(_) if !is_root => {
+                    stats.unreadable_dirs += 1;
+                    continue;
+                }
+                Err(err) => return Err(Box::new(err)),
+            };
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(_) => {
+                        stats.unreadable_dirs += 1;
+                        continue;
+                    }
+                };
                 let path = entry.path();
                 let file_name = entry.file_name();
                 let Some(name) = file_name.to_str() else {
+                    stats.skipped_unsupported += 1;
                     continue;
                 };
-                if name.starts_with('.') {
-                    continue;
-                }
-                if path.is_symlink() {
+                if name.starts_with('.') || path.is_symlink() {
                     continue;
                 }
                 if path.is_dir() {
                     if scan == StripScan::Recursive {
-                        dirs.push(path);
+                        dirs.push((path, false));
+                    } else {
+                        stats.subfolders += 1;
                     }
                     continue;
                 }
-                if path.is_file() && is_supported_image_name(name) {
-                    let relative = path.strip_prefix(dir).unwrap_or(&path);
-                    names.push(relative.to_string_lossy().replace('\\', "/"));
+                if path.is_file() {
+                    if is_supported_image_name(name) {
+                        let relative = path.strip_prefix(dir).unwrap_or(&path);
+                        let relative = relative.to_string_lossy().replace('\\', "/");
+                        image_folders.insert(parent_of(&relative).to_string());
+                        names.push(relative);
+                    } else {
+                        stats.skipped_unsupported += 1;
+                    }
                 }
             }
         }
+        stats.images = names.len();
+        stats.folders = image_folders.len();
         names.sort_by(|a, b| parent_of(a).cmp(parent_of(b)).then_with(|| a.cmp(b)));
-        Ok(Self::from_names(dir, names, thumb_px, quota_bytes))
+        let mut strip = Self::from_names(dir, names, thumb_px, quota_bytes);
+        strip.stats = stats;
+        Ok(strip)
     }
 
     /// Builds a strip from an explicit list of absolute paths (e.g. from Spotlight).
@@ -283,7 +325,18 @@ impl ThumbnailStrip {
             .map(|path| path.to_string_lossy().replace('\\', "/"))
             .collect();
         names.sort_by(|a, b| parent_of(a).cmp(parent_of(b)).then_with(|| a.cmp(b)));
-        Self::from_names(root, names, thumb_px, quota_bytes)
+        let mut strip = Self::from_names(root, names, thumb_px, quota_bytes);
+        strip.stats = StripScanStats {
+            images: strip.names.len(),
+            folders: strip
+                .names
+                .iter()
+                .map(|name| parent_of(name).to_string())
+                .collect::<HashSet<_>>()
+                .len(),
+            ..StripScanStats::default()
+        };
+        strip
     }
 
     /// Contiguous groups of images by their parent directory, in display order.
@@ -310,7 +363,13 @@ impl ThumbnailStrip {
             thumb_px: thumb_px.max(1),
             selected: None,
             cache: ThumbnailCache::new(quota_bytes),
+            stats: StripScanStats::default(),
         }
+    }
+
+    /// Enumeration summary from the scan that produced this strip.
+    pub fn stats(&self) -> StripScanStats {
+        self.stats
     }
 
     pub fn dir(&self) -> &Path {
@@ -505,6 +564,16 @@ mod tests {
         assert_eq!(strip.quota_bytes(), 1024);
         assert_eq!(strip.path(1), Some(dir.join("b.jpg")));
         assert!(strip.cache().is_empty());
+        assert_eq!(
+            strip.stats(),
+            StripScanStats {
+                images: 3,
+                folders: 1,
+                subfolders: 1,
+                skipped_unsupported: 1,
+                unreadable_dirs: 0,
+            }
+        );
 
         assert!(ThumbnailStrip::open(&dir.join("missing"), 144, 1024).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -527,6 +596,16 @@ mod tests {
             strip.path(2),
             Some(dir.join("a").join("deep").join("2.jpg"))
         );
+        assert_eq!(
+            strip.stats(),
+            StripScanStats {
+                images: 3,
+                folders: 3,
+                subfolders: 0,
+                skipped_unsupported: 0,
+                unreadable_dirs: 0,
+            }
+        );
         let groups = strip.folder_groups();
         assert_eq!(groups.len(), 3);
         assert_eq!(groups[0].folder, "");
@@ -538,6 +617,33 @@ mod tests {
 
         let flat = ThumbnailStrip::open_with(&dir, StripScan::Folder, 144, 1024).unwrap();
         assert_eq!(flat.names(), &["root.jpg"]);
+        assert_eq!(flat.stats().subfolders, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scan_stats_explain_unscanned_subfolders_and_skipped_files() {
+        let dir = temp_dir("stats");
+        std::fs::write(dir.join("root.png"), b"x").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.join(".DS_Store"), b"x").unwrap();
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub").join("photo.jpg"), b"x").unwrap();
+        std::fs::write(dir.join("sub").join("readme.md"), b"x").unwrap();
+
+        let flat = ThumbnailStrip::open_with(&dir, StripScan::Folder, 144, 1024).unwrap();
+        assert_eq!(flat.stats().images, 1);
+        assert_eq!(flat.stats().folders, 1);
+        assert_eq!(flat.stats().subfolders, 1);
+        assert_eq!(flat.stats().skipped_unsupported, 1);
+        assert_eq!(flat.stats().unreadable_dirs, 0);
+
+        let full = ThumbnailStrip::open_with(&dir, StripScan::Recursive, 144, 1024).unwrap();
+        assert_eq!(full.stats().images, 2);
+        assert_eq!(full.stats().folders, 2);
+        assert_eq!(full.stats().subfolders, 0);
+        assert_eq!(full.stats().skipped_unsupported, 2);
+        assert_eq!(full.stats().unreadable_dirs, 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

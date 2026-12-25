@@ -67,7 +67,7 @@ pub use stream::{
 };
 pub use streaming::RowStream;
 pub use strip::{
-    FolderGroup, StripScan, ThumbnailCache, ThumbnailCacheStats, ThumbnailStrip,
+    FolderGroup, StripScan, StripScanStats, ThumbnailCache, ThumbnailCacheStats, ThumbnailStrip,
     is_supported_image_name,
 };
 pub use thumb::{
