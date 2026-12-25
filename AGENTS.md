@@ -2,6 +2,11 @@
 
 Operational rules for human and AI contributors to Peekaboo (秒看). Product hard rules and PR requirements live in [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); this file covers how code reaches `main` and how builds/releases are produced.
 
+## Product principles
+
+- **Low footprint is an engineering constraint, not a capability ceiling.** Browsing, organisation, metadata and editing capabilities should still be delivered — implemented lazily, streamed, bounded and virtualised so they stay within the memory and startup gates. Never drop a user-facing capability solely to preserve a small binary or footprint; scope it in the backlog with a lightweight implementation instead.
+- **One-click over per-setting tuning.** Prefer one-click workspace presets and good defaults over asking users to configure individual switches; switching layout must never lose the current image, selection, zoom or uncommitted edits.
+
 ## Branch and integration policy
 
 - `main` is the single integration branch. Do not create a long-lived `release`, `build` or `develop` branch; automation layers replace branch layers.

@@ -46,6 +46,7 @@
 - [x] Publish GUI benchmark numbers (idle, cold start, 50 MP peak) on macOS and Windows (M1-14; macOS + Windows published, misses recorded)
 - [x] Windows GPUI shell: remove the macOS-only stub and embed the gpui manifest (M1-16)
 - [ ] Linux GPUI shell: enable x11/wayland backend and CI system dependencies (M1-17; `peekaboo-gui` is currently a stub on Linux)
+- [ ] Folder browsing: recursive-by-default open with explainable scan feedback (OPEN-04), one-click workspace presets (UX-03) and left source-navigation folder tree (BRW-02). Grid overview, metadata filtering and offline indexing remain scoped under BRW-01 / IDX-01 / IDX-02 for lightweight implementation — low footprint constrains implementation, not capability
 
 ## M2 — Agent-native
 

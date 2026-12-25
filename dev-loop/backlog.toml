@@ -8,7 +8,7 @@
 
 [meta]
 schema = 1
-updated = "2026-12-24"
+updated = "2026-12-25"
 milestones = ["M0", "M0.5", "M0.5b", "M1", "M2", "M3", "M4", "INF"]
 priorities = ["P0", "P1", "P2"]
 statuses = ["open", "in_progress", "done"]
@@ -2400,3 +2400,57 @@ acceptance = [
   "Unit tests cover the settings section/option tables, the restore-defaults preference helper and the open-settings shortcut; cargo clippy/test/audit/theme checks stay green",
 ]
 verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 design/gen_theme.py --check"]
+
+[[requirement]]
+id = "OPEN-04"
+title = "Folder open defaults to including subfolders with explainable scan feedback"
+milestone = "M1"
+area = "app"
+priority = "P0"
+status = "open"
+depends_on = ["OPEN-01", "UX-01"]
+source = "2026-12-25 user feedback: selecting Downloads showed only two photos with no indication of unscanned subfolders or skipped formats"
+acceptance = [
+  "Opening a folder scans the folder and its subdirectories by default while still skipping hidden entries, symlinks and unsupported extensions",
+  "The viewer states how many images were found and from how many folders; when narrowed to the current folder only, it also states how many subdirectories were not scanned and offers one-click inclusion",
+  "Omitted files (unsupported formats, permissions) are counted and explained instead of disappearing silently",
+  "The scan scope (仅此文件夹 / 含子文件夹 / 图片资料库) is visible in the main toolbar rather than only inside the settings dialog",
+  "Empty and low-result states explain the reason and offer one-click actions to include subfolders or open another folder, with no CLI-only instructions",
+  "Scanning stays directory-entry-only (no image decode) and bounded so large folders such as Downloads do not block the UI",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py"]
+
+[[requirement]]
+id = "UX-03"
+title = "One-click workspace presets (简洁 / 浏览) without per-setting tuning"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["UX-01", "UX-02"]
+source = "2026-12-25 user feedback: one-click configuration is preferred over adjusting individual settings; this is a user-side layout preference and does not affect agent/MCP contracts"
+acceptance = [
+  "A toolbar control plus ⌘1/⌘2 switch between 简洁 (clean canvas, strip and sidebar hidden) and 浏览 (source tree, group-by-folder strip, recursive scope, status bar)",
+  "Switching presets changes only layout: current image, folder, selection, zoom and uncommitted edits are preserved",
+  "The chosen preset is persisted in prefs.rs and restored on next launch; manual tweaks after switching are allowed without an error",
+  "The right-hand inspector (EXIF / histogram / edits) remains independently toggled by Tab and is not part of the preset matrix",
+]
+verify = ["cargo test -p peekaboo-app", "python3 design/gen_theme.py --check"]
+
+[[requirement]]
+id = "BRW-02"
+title = "Left source-navigation folder tree with lazy expansion and per-folder counts"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["OPEN-04", "UX-03", "M1-08"]
+source = "2026-12-25 user feedback and professional image-viewer design review; BRW-01 and IDX-01/02 carry grid overview, metadata filtering and indexing"
+acceptance = [
+  "A collapsible left sidebar shows the opened folder as root with disclosure arrows, lazy-loaded child directories and the image count per directory",
+  "Selecting a directory in the tree sets the current browsing scope and updates the canvas and thumbnail strip immediately",
+  "Grouping by folder is enabled by default so thumbnail-strip headers mirror the tree structure",
+  "Tree traversal enumerates directories only and loads lazily, keeping footprint within the existing CLI/GUI memory ceilings",
+  "Low resource footprint constrains implementation, not product capability: this tree is a source navigator, not a replacement for BRW-01 (grid overview / metadata views) or IDX-01/02 (offline indexing)",
+]
+verify = ["cargo test -p peekaboo-app", "python3 benches/check_ceilings.py --self-test"]
