@@ -228,6 +228,28 @@ Traversal is parallel (`--threads`, default at most 4) with bounded queues (`--q
 - `--pretty` pretty-prints the JSON; `--json` (global flag) forces compact single-line JSON.
 - Exit codes: `0` success; `1` runtime error — `invalid_argument` when no root is given, for an unknown `--layers` value, unknown profile, non-directory root or out-of-range `--thumb-size` / worker counts; `io_error` when a root cannot be read; `2` clap usage error.
 
+### `peekaboo index refresh <ROOT>... [--index PATH] [--layers l0,l1] [--compact] [--pretty]` / `peekaboo index stats [--index PATH] [--pretty]`
+
+Explicit foreground index maintenance (IDX-02, VIEWING §9.2). The index is a **rebuildable cache** in the platform cache directory (`<cache>/index.jsonl`, overridable with `--index` or `PEEKABOO_CACHE_DIR`); deleting it loses no user data and never modifies, moves or renames any user file. No watcher, no daemon, no network.
+
+Storage is a single atomic JSONL snapshot: a header line (`schema_version: 1`, `format: "peekaboo-index-jsonl-v1"`, `roots`) followed by one JSON line per record (`path`, `size`, `mtime_ns`, optional `l1`, `tombstone`). `serde_json` is already a core dependency, so this adds **zero crates** and keeps the GUI under its ≤ 4.0 MiB gate. `save` writes a sibling temp file and atomically renames it, so a partially written index is never read as valid; `open` validates the header and every line and returns structured `invalid_argument` on a truncated or corrupt file.
+
+`refresh` hands live `(path, size, mtime_ns)` fingerprints to `LayeredScan::resume`, so unchanged files reuse their L1 result without being reopened. Changed files are re-read at L1; missing paths become tombstones (`tombstone: true`, `l1` cleared), and reappearing paths are revived. The named roots are authoritative on every refresh — pass all roots you want indexed. `--compact` drops tombstones before refreshing. Content hashes are never computed.
+
+```json
+{
+  "index": "/Users/me/Library/Caches/Peekaboo/index.jsonl",
+  "schema_version": 1,
+  "live": 2,
+  "tombstones": 1,
+  "inserted": 0, "updated": 1, "unchanged": 1, "deleted": 1, "revived": 0,
+  "bytes_written": 1842,
+  "stats": {"profile": "default", "layers": ["l0", "l1"], "files": 2, "resumed_l1": 1, "elapsed_ms": {"l0": 1, "l1": 2, "l2": 0, "total": 2}}
+}
+```
+
+`stats` reports `format`, `roots`, `live`, `tombstones` and on-disk `bytes` without modifying anything. Exit codes: `0` success; `1` runtime error (`invalid_argument` for a corrupt index or invalid options, `io_error` for an unreadable index path, or the underlying scan error code); `2` clap usage error.
+
 ### `peekaboo batch <PLAN.json> [--allow-writes] [--profile lean|default|roomy]`
 
 Runs a JSON-driven batch of image operations. **Dry-run by default**: every operation is validated

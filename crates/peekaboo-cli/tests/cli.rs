@@ -2056,3 +2056,68 @@ fn ocr_alias_uses_sidecar_and_reports_missing() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_index_refresh_stats_incremental_and_corrupt_reports() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-cli-index-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let photos = dir.join("photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    let index = dir.join("cache").join("index.jsonl");
+    let a = photos.join("a.png");
+    let b = photos.join("b.png");
+    image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30]))
+        .save(&a)
+        .unwrap();
+    image::RgbImage::from_pixel(9, 7, image::Rgb([40, 50, 60]))
+        .save(&b)
+        .unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let index_str = index.to_str().unwrap();
+    let roots_str = photos.to_str().unwrap();
+    let invoke = |args: &[&str]| Command::new(bin).args(args).output().unwrap();
+
+    let first = invoke(&["index", "refresh", roots_str, "--index", index_str]);
+    assert!(first.status.success(), "stderr: {:?}", first.stderr);
+    let v: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["inserted"], 2);
+    assert_eq!(v["live"], 2);
+    assert_eq!(v["tombstones"], 0);
+
+    let stats = invoke(&["index", "stats", "--index", index_str]);
+    assert!(stats.status.success(), "stderr: {:?}", stats.stderr);
+    let v: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    assert_eq!(v["format"], "peekaboo-index-jsonl-v1");
+    assert_eq!(v["live"], 2);
+    assert_eq!(v["roots"][0], roots_str);
+
+    let noop = invoke(&["index", "refresh", roots_str, "--index", index_str]);
+    let v: Value = serde_json::from_slice(&noop.stdout).unwrap();
+    assert_eq!(v["unchanged"], 2);
+    assert_eq!(v["stats"]["resumed_l1"], 2);
+
+    std::fs::remove_file(&b).unwrap();
+    let changed = invoke(&["index", "refresh", roots_str, "--index", index_str]);
+    let v: Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert_eq!(v["deleted"], 1);
+    assert_eq!(v["live"], 1);
+    assert_eq!(v["tombstones"], 1);
+
+    // A truncated index is rejected with a structured error, never read as valid.
+    std::fs::write(
+        &index,
+        "{\"schema_version\":1,\"format\":\"peekaboo-index-jsonl-v1\"",
+    )
+    .unwrap();
+    let err = invoke(&["index", "stats", "--index", index_str]);
+    assert_error_json(&err, "invalid_argument");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

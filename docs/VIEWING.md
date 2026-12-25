@@ -157,7 +157,7 @@ Principles: offline, read-only, never moves or renames user files, no background
 
 - The index is a **rebuildable cache, never the source of truth**. Deleting it loses nothing, and user files are never modified, moved or renamed.
 - Fingerprint is `(path, size, mtime)`; only changed entries are re-read at L1 and removed entries become tombstones.
-- No SQLite by default: any storage format must be justified against binary size, the MIT / Apache-2.0 dependency audit and the ≤ 4.0 MiB GUI gate. The choice between fixed-size records mapped read-only and sharded JSONL with periodic compaction is made and recorded in `IDX-02`.
+- **Choice recorded in `IDX-02`: an atomic JSONL snapshot** (`<cache>/index.jsonl`), not SQLite and not fixed-size mmap records. One header line plus one JSON line per `(path, size, mtime_ns, l1, tombstone)` record; `serde_json` is already a core dependency, so the index adds **zero crates**, passes the MIT / Apache-2.0 audit and keeps the GUI under its ≤ 4.0 MiB gate. At ~150 B per image a 100k-image index is ~15 MB, inside the 64 MB index cap. `save` uses sibling temp + atomic rename, so a partially written index is never read as valid; `open` validates the header and every line and fails with `invalid_argument` on damage. `peekaboo index refresh` uses `LayeredScan::resume` so unchanged fingerprints reuse L1, removed paths become tombstones and `--compact` drops them explicitly. Content hashes are never computed. Fixed-size mmap records remain an option if profiling later shows JSONL parse time dominating a 100k-image refresh.
 - Content hashes are not computed unless the user opts in; duplicate detection is a separate, later feature.
 
 ### 9.3 Cache budgets — three caches, three caps

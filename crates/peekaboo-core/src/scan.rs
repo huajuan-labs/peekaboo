@@ -33,7 +33,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Instant, UNIX_EPOCH};
 
 use image::{ImageDecoder, ImageReader};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::decode::{DecodeLimits, inspect_limited};
 use crate::exif::{self, ExifData, Orientation, display_dimensions};
@@ -258,7 +258,7 @@ pub struct L0Entry {
 }
 
 /// Key EXIF fields surfaced at L1 (VIEWING §9.1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExifSummary {
     /// `DateTimeOriginal` (falling back to `DateTime`) as stored in the file.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -273,7 +273,7 @@ pub struct ExifSummary {
 }
 
 /// L1 result: header-only metadata. No pixel data was decoded.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct L1Entry {
     /// Format name from the header reader (`Png`, `Jpeg`) or the magic sniffer
     /// (`HEIC`, `AVIF`, `JPEG XL`, `RAW`). Empty when the header could not be read.
@@ -289,7 +289,7 @@ pub struct L1Entry {
     pub exif: Option<ExifSummary>,
     /// True when the file belongs to an optional family (HEIC / AVIF / JPEG XL / RAW)
     /// that needs an external decoder; `format` names the family and dimensions are absent.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub optional: bool,
     /// Header read error; the scan continues with the next file.
     #[serde(skip_serializing_if = "Option::is_none")]

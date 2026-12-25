@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 mod assoc;
 mod batch;
+mod index;
 mod ocr;
 mod pack;
 mod scan;
@@ -90,6 +91,9 @@ fn classify(err: &(dyn Error + 'static)) -> (&'static str, String, Option<&'stat
     }
     if let Some(scan) = err.downcast_ref::<peekaboo_core::ScanError>() {
         return (scan.code(), scan.to_string(), None);
+    }
+    if let Some(idx) = err.downcast_ref::<peekaboo_core::IndexError>() {
+        return (idx.code(), idx.to_string(), None);
     }
     if let Some(region) = peekaboo_core::region_error_of(err) {
         return (region.code(), region.to_string(), None);
@@ -356,8 +360,64 @@ enum Command {
         #[arg(long)]
         pretty: bool,
     },
+    /// Explicit foreground index maintenance (rebuildable cache, no daemon).
+    Index {
+        #[command(subcommand)]
+        action: IndexCommand,
+    },
     /// Run the installed offline OCR sidecar on an image and emit its JSON.
     Ocr { path: PathBuf },
+}
+
+#[derive(Subcommand, Debug)]
+enum IndexCommand {
+    /// Refresh the persistent index for user-named roots (incremental by fingerprint).
+    Refresh {
+        /// Root directories to index (required; there is no default root)
+        roots: Vec<PathBuf>,
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Layers to run: comma-separated l0,l1,l2 (default l0,l1)
+        #[arg(long, default_value = "l0,l1")]
+        layers: String,
+        /// Include pattern (repeatable)
+        #[arg(long = "include")]
+        include: Vec<String>,
+        /// Exclude pattern (repeatable)
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+        /// Scan hidden names, system directories and recycle bins too
+        #[arg(long)]
+        no_default_excludes: bool,
+        /// Do not recurse into subdirectories
+        #[arg(long)]
+        no_recursive: bool,
+        /// Traversal and L1 worker threads
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Capacity of each bounded queue between layers
+        #[arg(long)]
+        queue_capacity: Option<usize>,
+        /// Memory profile: lean, default or roomy
+        #[arg(long)]
+        profile: Option<String>,
+        /// Drop tombstones before refreshing
+        #[arg(long)]
+        compact: bool,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Show index format, roots, live entries and tombstones.
+    Stats {
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
 }
 
 pub(crate) fn collect_images(dir: &Path) -> Result<Vec<peekaboo_core::ImageInfo>, Box<dyn Error>> {
@@ -639,6 +699,41 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 compact,
             )?;
         }
+        Command::Index { action } => match action {
+            IndexCommand::Refresh {
+                roots,
+                index,
+                layers,
+                include,
+                exclude,
+                no_default_excludes,
+                no_recursive,
+                threads,
+                queue_capacity,
+                profile,
+                compact: drop_tombstones,
+                pretty,
+            } => index::run_refresh(
+                index::RefreshRequest {
+                    roots,
+                    index,
+                    layers,
+                    include,
+                    exclude,
+                    no_default_excludes,
+                    no_recursive,
+                    threads,
+                    queue_capacity,
+                    profile,
+                    compact: drop_tombstones,
+                    pretty,
+                },
+                compact,
+            )?,
+            IndexCommand::Stats { index, pretty } => {
+                index::run_stats(index, pretty, compact)?;
+            }
+        },
         Command::Ocr { path } => {
             ocr::run_ocr(&path, compact)?;
         }

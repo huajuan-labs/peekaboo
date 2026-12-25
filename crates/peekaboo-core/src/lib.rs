@@ -8,6 +8,7 @@ pub mod edit;
 pub mod exif;
 pub mod formats;
 pub mod histogram;
+pub mod index;
 pub mod ingest;
 pub mod ops;
 pub mod prepared;
@@ -48,6 +49,10 @@ pub use histogram::{
     histogram_file_region_with_profile, histogram_file_with_profile, histogram_file_with_quota,
     histogram_file_with_stride, histogram_from_tiles, histogram_from_tiles_region, histogram_tiles,
     histogram_tiles_region, histogram_tiles_sampled,
+};
+pub use index::{
+    DEFAULT_INDEX_FILE, INDEX_FORMAT, INDEX_SCHEMA_VERSION, Index, IndexError, IndexRecord,
+    IndexRefresh,
 };
 pub use ingest::{
     CacheEviction, DEFAULT_CACHE_MAX_BYTES, INGEST_TILE_SIZE, IngestCache, IngestFirstFrame,
