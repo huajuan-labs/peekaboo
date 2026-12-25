@@ -99,8 +99,10 @@ carry no `id` and get no response. Tool results are JSON text in `content[0].tex
 | `convert` | no | `path`, `out` (`.png` / `.jpg`) | `{"path": out, "format": "Png" \| "Jpeg"}` |
 | `rename` | no | `from`, `to` (must not exist) | `{"from": from, "to": to}` |
 
-`compare_images`, `pick_color` and `ocr` are also available; check `tools/list` at runtime for the
-current set.
+`compare_images`, `pick_color`, `exif`, `histogram` (exact by default), `formats` and `ocr` are
+also available as read-only tools; `batch` (opt-in write with `--allow-writes`, same plan format
+as CLI `batch` but executes immediately without dry-run) joins `thumbnail`/`convert`/`rename`.
+Check `tools/list` at runtime for the current set and `annotations` (`readOnlyHint`/`destructiveHint`).
 
 ## Choosing between CLI and MCP
 

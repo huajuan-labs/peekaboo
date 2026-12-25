@@ -35,6 +35,8 @@ pub struct ToolSpec {
     pub description: &'static str,
     pub input_schema: Value,
     pub writes: bool,
+    /// MCP `destructiveHint` annotation; true for tools that can overwrite/move files.
+    pub destructive: bool,
 }
 
 pub fn catalogue() -> Vec<ToolSpec> {
@@ -49,6 +51,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: false,
+            destructive: false,
         },
         ToolSpec {
             name: "list_images",
@@ -60,6 +63,18 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "formats",
+            description: "Report built-in and optional image formats with decoder route and availability on this platform (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
         },
         ToolSpec {
             name: "budget",
@@ -70,6 +85,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: false,
+            destructive: false,
         },
         ToolSpec {
             name: "compare_images",
@@ -84,6 +100,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: false,
+            destructive: false,
         },
         ToolSpec {
             name: "pick_color",
@@ -99,6 +116,19 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "exif",
+            description: "Read EXIF tags from a JPEG APP1 header without decoding pixels; empty entries for non-JPEG or missing EXIF (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "Image file path" } },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
         },
         ToolSpec {
             name: "histogram",
@@ -115,6 +145,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: false,
+            destructive: false,
         },
         ToolSpec {
             name: "ocr",
@@ -126,6 +157,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: false,
+            destructive: false,
         },
         ToolSpec {
             name: "thumbnail",
@@ -141,6 +173,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: true,
+            destructive: true,
         },
         ToolSpec {
             name: "convert",
@@ -155,6 +188,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: true,
+            destructive: true,
         },
         ToolSpec {
             name: "rename",
@@ -169,6 +203,24 @@ pub fn catalogue() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             writes: true,
+            destructive: true,
+        },
+        ToolSpec {
+            name: "batch",
+            description: "Run a batch plan of convert/rename/resize operations with the same validation as CLI `peekaboo batch`. Requires --allow-writes; executes immediately when enabled (no dry-run without --allow-writes).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "plan": {
+                        "description": "Either a path string to a JSON batch plan file, or an inline object {\"operations\": [...]} with op in convert/rename/resize"
+                    },
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                },
+                "required": ["plan"],
+                "additionalProperties": false
+            }),
+            writes: true,
+            destructive: true,
         },
     ]
 }
@@ -181,6 +233,10 @@ pub fn tools_list() -> Value {
                 "name": spec.name,
                 "description": spec.description,
                 "inputSchema": spec.input_schema,
+                "annotations": {
+                    "readOnlyHint": !spec.writes,
+                    "destructiveHint": spec.destructive,
+                }
             })
         })
         .collect();
@@ -304,6 +360,25 @@ pub fn call(
                 Err(e) => ToolResult::error(e.to_string()),
             }
         }
+        "formats" => ToolResult::json(json!({
+            "platform": std::env::consts::OS,
+            "formats": peekaboo_core::format_capabilities(),
+            "schema_version": 1,
+        })),
+        "exif" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::read_exif(Path::new(path)) {
+                Ok(data) => {
+                    let mut value = serde_json::to_value(data.unwrap_or_default()).unwrap();
+                    value["schema_version"] = json!(1);
+                    ToolResult::json(value)
+                }
+                Err(e) => ToolResult::error(e.to_string()),
+            }
+        }
         "histogram" => {
             let path = match arg_str(&args, "path") {
                 Ok(p) => p,
@@ -423,6 +498,64 @@ pub fn call(
                 Err(e) => ToolResult::error(e.to_string()),
             }
         }
+        "batch" => {
+            // Permission gate above already verified permissions.allow_writes() because
+            // `batch` is a write tool; tool arguments cannot grant write permission.
+            let profile_name = match args.get("profile") {
+                None | Some(Value::Null) => "default",
+                Some(Value::String(s)) => s.as_str(),
+                Some(_) => return ToolResult::error("invalid string argument 'profile'"),
+            };
+            let Some(profile) = peekaboo_core::Profile::parse(profile_name) else {
+                return ToolResult::error(format!(
+                    "unknown profile '{profile_name}' (expected lean, default or roomy)"
+                ));
+            };
+            let plan_result = match args.get("plan") {
+                Some(Value::String(path)) if !path.is_empty() => {
+                    match std::fs::read_to_string(path) {
+                        Ok(text) => peekaboo_core::batch::parse_plan(&text),
+                        Err(e) => {
+                            return ToolResult::error(format!("cannot read plan '{path}': {e}"));
+                        }
+                    }
+                }
+                Some(obj @ Value::Object(_)) => {
+                    serde_json::from_value::<peekaboo_core::batch::Plan>(obj.clone())
+                        .map_err(|e| format!("invalid batch plan object: {e}"))
+                }
+                _ => {
+                    return ToolResult::error(
+                        "invalid or missing argument 'plan' (expected plan file path string or {operations: [...]} object)",
+                    );
+                }
+            };
+            let plan = match plan_result {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let report = peekaboo_core::batch::run_batch_plan(&plan, true, profile);
+            let had_errors = report.had_errors();
+            let mut value = serde_json::to_value(report).unwrap();
+            value["schema_version"] = json!(1);
+            if had_errors {
+                let payload = json!({
+                    "error": format!("batch completed with errors (profile '{}')", profile.name()),
+                    "dry_run": value["dry_run"],
+                    "results": value["results"],
+                    "schema_version": 1,
+                });
+                ToolResult {
+                    content: vec![crate::protocol::Content {
+                        kind: "text",
+                        text: payload.to_string(),
+                    }],
+                    is_error: true,
+                }
+            } else {
+                ToolResult::json(value)
+            }
+        }
         _ => ToolResult::error(format!("unknown tool '{name}'")),
     }
 }
@@ -449,25 +582,37 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 10);
-        assert_eq!(specs.iter().filter(|s| s.writes).count(), 3);
+        assert_eq!(specs.len(), 13);
+        assert_eq!(specs.iter().filter(|s| s.writes).count(), 4);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
             read_only,
             vec![
                 "image_info",
                 "list_images",
+                "formats",
                 "budget",
                 "compare_images",
                 "pick_color",
+                "exif",
                 "histogram",
                 "ocr"
             ]
         );
         let write_names: Vec<_> = specs.iter().filter(|s| s.writes).map(|s| s.name).collect();
-        assert_eq!(write_names, vec!["thumbnail", "convert", "rename"]);
+        assert_eq!(write_names, vec!["thumbnail", "convert", "rename", "batch"]);
         let list = tools_list();
-        assert_eq!(list["tools"].as_array().unwrap().len(), 10);
+        let tools = list["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 13);
+        // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
+        for tool in tools {
+            let is_write = matches!(
+                tool["name"].as_str().unwrap(),
+                "thumbnail" | "convert" | "rename" | "batch"
+            );
+            assert_eq!(tool["annotations"]["readOnlyHint"], !is_write, "{tool}");
+            assert_eq!(tool["annotations"]["destructiveHint"], is_write, "{tool}");
+        }
     }
 
     #[test]
@@ -562,6 +707,151 @@ mod tests {
                 .filter_map(Value::as_u64)
                 .sum::<u64>(),
             16
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exif_and_formats_work_read_only_without_allow_writes() {
+        let dir = temp_dir("exif-formats");
+        let jpg = dir.join("a.jpg");
+        image::RgbImage::from_pixel(16, 12, image::Rgb([5, 6, 7]))
+            .save(&jpg)
+            .unwrap();
+        let png = dir.join("b.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3]))
+            .save(&png)
+            .unwrap();
+
+        let exif = read_only_call("exif", Some(&json!({"path": jpg})));
+        assert!(!exif.is_error, "{}", exif.content[0].text);
+        let v: Value = serde_json::from_str(&exif.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert!(v["entries"].is_array());
+
+        // Non-JPEG returns empty EXIF entries, matching CLI `exif`.
+        let png_exif = read_only_call("exif", Some(&json!({"path": png})));
+        assert!(!png_exif.is_error);
+        let v: Value = serde_json::from_str(&png_exif.content[0].text).unwrap();
+        assert_eq!(v["entries"].as_array().unwrap().len(), 0);
+
+        assert!(read_only_call("exif", Some(&json!({"path": dir.join("missing.jpg")}))).is_error);
+
+        let fmts = read_only_call("formats", Some(&json!({})));
+        assert!(!fmts.is_error, "{}", fmts.content[0].text);
+        let v: Value = serde_json::from_str(&fmts.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["platform"], std::env::consts::OS);
+        assert!(v["formats"].as_array().unwrap().len() >= 2);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn batch_mcp_requires_allow_writes_and_executes_shared_plan_with_structured_errors() {
+        let dir = temp_dir("batch-mcp");
+        let src = dir.join("src.png");
+        image::RgbImage::from_pixel(20, 12, image::Rgb([30, 60, 90]))
+            .save(&src)
+            .unwrap();
+        let dst = dir.join("out.jpg");
+        let plan_obj = json!({
+            "operations": [
+                {"op": "convert", "path": src, "out": dst}
+            ]
+        });
+
+        // Without host --allow-writes the batch tool is refused and writes nothing.
+        let denied = read_only_call("batch", Some(&json!({"plan": plan_obj})));
+        assert!(denied.is_error);
+        assert!(denied.content[0].text.contains("--allow-writes"));
+        assert!(!dst.exists(), "denied batch must not write files");
+
+        // Tool arguments cannot smuggle write permission.
+        let denied_extra = read_only_call(
+            "batch",
+            Some(&json!({"plan": plan_obj, "allow_writes": true})),
+        );
+        assert!(denied_extra.is_error || !dst.exists());
+        assert!(!dst.exists());
+
+        let perms = Permissions::new(true);
+        let ok = call(
+            "batch",
+            Some(&json!({"plan": plan_obj})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!ok.is_error, "{}", ok.content[0].text);
+        let v: Value = serde_json::from_str(&ok.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["dry_run"], false);
+        assert_eq!(v["results"][0]["status"], "ok");
+        assert!(dst.exists());
+
+        // Plan file path string also works (same as CLI `batch <plan.json>`).
+        let dst2 = dir.join("out2.png");
+        let plan_path = dir.join("plan.json");
+        std::fs::write(
+            &plan_path,
+            json!({"operations": [{"op": "resize", "path": src, "out": dst2, "size": 8}]})
+                .to_string(),
+        )
+        .unwrap();
+        let via_file = call(
+            "batch",
+            Some(&json!({"plan": plan_path, "profile": "lean"})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!via_file.is_error, "{}", via_file.content[0].text);
+        assert!(dst2.exists());
+
+        // Partial failure returns isError=true with machine-readable JSON results.
+        let mixed = call(
+            "batch",
+            Some(&json!({
+                "plan": {
+                    "operations": [
+                        {"op": "bogus"},
+                        {"op": "resize", "path": src, "out": dir.join("out3.png"), "size": 6}
+                    ]
+                }
+            })),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(mixed.is_error);
+        let e: Value = serde_json::from_str(&mixed.content[0].text).unwrap();
+        assert!(
+            e["error"]
+                .as_str()
+                .unwrap()
+                .contains("batch completed with errors")
+        );
+        assert_eq!(e["results"][0]["status"], "error");
+        assert_eq!(e["results"][1]["status"], "ok");
+        assert!(dir.join("out3.png").exists());
+
+        // Bad plan/profile arguments fail fast with clear errors.
+        assert!(
+            call(
+                "batch",
+                Some(&json!({"plan": 42})),
+                &perms,
+                &Sidecars::default()
+            )
+            .is_error
+        );
+        assert!(
+            call(
+                "batch",
+                Some(&json!({"plan": plan_obj, "profile": "huge"})),
+                &perms,
+                &Sidecars::default()
+            )
+            .is_error
         );
 
         std::fs::remove_dir_all(&dir).unwrap();

@@ -1,6 +1,7 @@
 //! Headless core for Peekaboo. Must stay free of UI, windowing and networking crates.
 
 pub mod analysis;
+pub mod batch;
 pub mod cache;
 pub mod decode;
 pub mod edit;

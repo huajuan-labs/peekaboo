@@ -1501,7 +1501,13 @@ title = "MCP parity: exif, histogram, formats read tools, opt-in batch, tool ann
 milestone = "M2"
 area = "mcp"
 priority = "P1"
-status = "open"
+status = "done"
+session = "root@wudingdeMacdeMacBook-Pro.local"
+claimed_at = "2026-12-25"
+verified_at = "2026-12-25"
+verified_head = "acb3aa8"
+done_at = "2026-12-25"
+notes = "MCP parity landed: tools/list now exposes exif, formats (alongside histogram added in M1-21) as read-only tools and batch as an opt-in write tool (writes=true, requires host --allow-writes; tool args cannot self-grant write permission). Batch plan validation and execution moved into shared peekaboo_core::batch (Plan/Operation/OpResult/BatchReport, parse_plan, validate_operation, run_batch_plan) used identically by CLI batch and MCP batch, replacing CLI-only logic and removing unwrap/unreachable panics in execute. MCP batch accepts plan file path string or inline {operations:[...]} object plus optional profile; executes immediately when enabled (no dry-run without --allow-writes, documented). Partial/failed batch items return is_error=true with machine-readable JSON {error, dry_run, results, schema_version}. All 13 tools emit annotations {readOnlyHint, destructiveHint}; MCP exif/formats/histogram/batch outputs carry schema_version: 1. Contract tests cover catalogue/order/counts, annotations on all tools, exif/formats read-only success and missing-file errors, batch permission gate (no file written without --allow-writes), file-path and inline plans, partial-failure structured error payload, and invalid args; existing CLI batch tests pass unchanged. E2E stdio smoke verified on release peekaboo-mcp binary. Docs updated (AGENT-NATIVE.md, VIEWING.md, SKILL.md)."
 source = "docs/DESIGN-REVIEW-2026-12-24.md §7; docs/AGENT-NATIVE.md"
 acceptance = [
   "tools/list exposes exif, histogram and formats as read-only tools and batch as an opt-in write tool",

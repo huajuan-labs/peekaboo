@@ -29,17 +29,17 @@ Two rules cut across all five:
 
 | Capability | GUI | CLI | MCP |
 | --- | --- | --- | --- |
-| Header metadata | sidebar rows | `info`, `formats` | `image_info` |
+| Header metadata | sidebar rows | `info`, `formats` | `image_info`, `formats` |
 | Folder listing | thumbnail strip | `list` | `list_images` |
 | Open an arbitrary image file | **no** (prepared tiles only, `--cache-dir`) | `view` launches the GUI | — |
 | Zoom / pan / rotate / fit / 1:1 | yes | — (view state, see §4) | — |
-| EXIF | up to 12 rows | `exif` | not exposed (M2-14) |
+| EXIF | up to 12 rows | `exif` | `exif` |
 | Histogram | lazy sampled sidebar histogram (4 × 32 buckets, `approximate` caption), exact via CLI/MCP | `histogram` (exact default) | `histogram` (exact default) |
 | Pick a pixel | no | `pick-color --at X,Y` | `pick_color` |
 | Compare two images | no | `compare` | `compare_images` |
 | Region / ROI reads | no | no | no |
 | OCR | no | `pack run ocr` | `ocr` (sidecar) |
-| Batch convert / rename / resize | no | `batch` | opt-in `convert`, `rename` |
+| Batch convert / rename / resize | no | `batch` (dry-run default) | opt-in `convert`, `rename`, `batch` (`--allow-writes`) |
 | Magnifier, pixel grid, minimap, channels | no | no | no |
 | A/B or slider comparison | no | `compare` (numbers only) | `compare_images` (numbers only) |
 | Ruler, palette, region statistics | no | no | no |
