@@ -2477,3 +2477,20 @@ acceptance = [
   "Unit tests cover recent-row label truncation / relative time / folder labelling and welcome-state hint selection; the welcome screen stays within the existing idle memory ceiling",
 ]
 verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 design/gen_theme.py --check", "python3 benches/check_ceilings.py --self-test"]
+
+[[requirement]]
+id = "UX-05"
+title = "Optional light chrome theme (deferred; dark-first is intentional)"
+milestone = "M1"
+area = "app"
+priority = "P2"
+status = "open"
+source = "2026-12-25 product review: no light/dark requirement was registered; docs/DESIGN-TOKENS.md §Gaps in the draft already records dark-first with light as a later optional skin. Registered as P2 deferred so the decision is explicit rather than an accidental omission"
+acceptance = [
+  "Dark remains the default and the image canvas backdrop stays dark in light chrome so photo colour judgement is unaffected",
+  "A second palette is generated from design/tokens.json by design/gen_theme.py and selected at runtime through a theme palette passed to widgets (no inline colours in shell.rs), with design/gen_theme.py --check enforcing both palettes",
+  "Both palettes pass the same WCAG contrast and CoreText line-height checks currently enforced for the dark palette",
+  "Appearance follows the OS setting by default with an explicit light / dark / system override in prefs.rs, restored on next launch",
+  "Settings, welcome state, thumbnail strip, info sidebar and edit overlays are verified in both palettes; no new dependency is added to the viewer core",
+]
+verify = ["python3 design/gen_theme.py --check", "cargo test -p peekaboo-app", "python3 dev-loop/audit.py"]

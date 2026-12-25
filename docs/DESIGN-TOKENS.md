@@ -212,7 +212,7 @@ The draft names **Noto Sans SC** and **Geist Mono**. Neither is installed everyw
 
 ## Gaps in the draft
 
-- No light theme. Assumption: dark-first; light theme is a later, optional skin. Record it as such rather than claiming light-mode support.
+- No light theme. Assumption: dark-first; light theme is a later, optional skin, tracked as `UX-05` (P2 deferred) in `dev-loop/backlog.toml`. Record it as such rather than claiming light-mode support.
 - No scrollbars designed (thumbnail strip overflow, long EXIF lists, settings overflow). Use the platform/CPUI default until designed.
 - No warning, error or danger colors, no toast/banner, no context menu or dropdown, no tooltip. Add them with the same contrast test before use.
 - No zoom-to-fit, selection rectangle or crop mode overlays.
