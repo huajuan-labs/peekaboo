@@ -2454,3 +2454,24 @@ acceptance = [
   "Low resource footprint constrains implementation, not product capability: this tree is a source navigator, not a replacement for BRW-01 (grid overview / metadata views) or IDX-01/02 (offline indexing)",
 ]
 verify = ["cargo test -p peekaboo-app", "python3 benches/check_ceilings.py --self-test"]
+
+[[requirement]]
+id = "UX-04"
+title = "Product-grade welcome/empty state: clear primary action, drop target, visual recents and no developer leftovers"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["OPEN-01", "OPEN-03"]
+source = "2026-12-25 user feedback and product design review of the empty/welcome state (screenshot): empty state looks unpolished, recent rows are text-only with wrapping hash filenames, and CLI/edit hints leak into the GUI"
+acceptance = [
+  "The welcome state is a bounded panel built from existing theme tokens (WELCOME_CONTENT_WIDTH, DROP_ZONE_SIZE, BG_PANEL, BORDER_SUBTLE, ACCENT / ON_ACCENT); no new inline colours or fonts, and design/gen_theme.py --check stays green",
+  "打开图片… is the primary CTA (ACCENT / ON_ACCENT) and 打开文件夹… is secondary (BG_CONTROL); the drag-and-drop hint appears once, and dragging ExternalPaths over the panel shows a visible drop-target highlight",
+  "The welcome state never shows CLI flags (--folder DIR), thumbnail-strip 0 / 0 counters or image-edit shortcuts; the bottom hint is a short ready/open-settings hint with no CLI-only wording",
+  "Recent entries render 36 px thumbnails using the existing RECENT_THUMBNAIL / RECENT_ROW_HEIGHT tokens and the bounded core thumb pipeline (no full-frame decode on the UI thread); missing or unreadable files degrade to a neutral placeholder without blocking startup",
+  "Recent filenames are single-line ellipsised (long hash names never wrap), include a relative time and an abbreviated path (~/…), and folders are explicitly labelled as folders instead of displaying a bare parent path that looks mismatched",
+  "清空最近记录 is visually secondary and requires an explicit confirmation before erasing the list",
+  "The 无法打开图片 state names the concrete reason and a recovery action (missing path, unsupported format / optional codec pack, empty folder) rather than replacing the subtitle with a bare error string",
+  "Unit tests cover recent-row label truncation / relative time / folder labelling and welcome-state hint selection; the welcome screen stays within the existing idle memory ceiling",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 design/gen_theme.py --check", "python3 benches/check_ceilings.py --self-test"]
