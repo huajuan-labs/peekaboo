@@ -155,6 +155,12 @@ Override `PEEKABOO_PACKS_DIR`, `PEEKABOO_PACKS_MANIFEST`, `PEEKABOO_BIN` or
 `PEEKABOO_CODEC_BUILD_DIR` as needed. On Windows the manifest is written as UTF-8 without
 a BOM (the manifest parser rejects a leading BOM).
 
+The release sidecar measures **4.36 MiB** (4,568,320 bytes) on macOS 27.0.1 arm64 at commit
+`a96e9fe` (rustc 1.94.1); the measurement commands and per-codec costs are recorded under
+[CODECS.md › Measured size cost of non-core codecs](CODECS.md#measured-size-cost-of-non-core-codecs),
+and other platforms record their own measured size. Installing the pack is always this explicit
+opt-in step: nothing downloads or installs it automatically.
+
 Verified on Windows 11 (Windows reference machine, 2026-12-24) with the `packs/codec/testdata/` fixtures (a 16×12
 solid-colour HEIC, AVIF and lossless JPEG XL, generated with `heifer`'s and `jxl-encoder`'s
 encoders): `peekaboo pack run codec` answered `ping`, decoded all three files to PNG

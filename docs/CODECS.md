@@ -1,16 +1,171 @@
-# Optional image codecs (M3-05 / M3-06)
+# Optional image codecs and format tiering policy (M3-05 / M3-06 / FMT-01)
 
 Status: **M3-06 implemented** (magic-number sniffing, structured `unsupported_format`
 error, `peekaboo formats` capability report, no new dependencies), **M3-07 implemented**
 (the opt-in local codec pack in `packs/codec/`: HEIC/AVIF via `heifer`, JPEG XL via
-`jxl-oxide`, line-JSON sidecar), and **macOS GUI ImageIO route implemented** (bounded
-proxy transcode in `peekaboo-app`, see below). The Windows WIC shim and CLI/MCP host route
-remain open in **M3-05**.
+`jxl-oxide`, line-JSON sidecar), **macOS GUI ImageIO route implemented** (bounded
+proxy transcode in `peekaboo-app`, see below), and **FMT-01 policy recorded** (three
+tiers, default-binary entry rule, measured size costs and the unsupported-format answer
+below). The Windows WIC shim and CLI/MCP host route remain open in **M3-05**.
 
 Peekaboo decodes **JPEG and PNG** with its built-in decoders (`image` features `jpeg`,
 `png`; `zune-jpeg` for the reduced-IDCT thumbnail path). HEIC, AVIF, JPEG XL and camera
 RAW are recognised by header bytes and reported as **optional** formats: they need an OS
 codec or a sidecar pack, and never grow the default binary.
+
+## Format tiering policy (FMT-01)
+
+Recorded 2026-12-25 for [`docs/VIEWING.md` §9.7](VIEWING.md#97-formats-on-demand-core-feature-or-pack).
+Three tiers decide where a format lives; the choice is a written rule, not a case-by-case
+argument. This policy is consistent with the M3-05 selection draft below (platform decoder
+first, pure-Rust sidecar second, RAW OS/external only) and with the M4-04 pack lifecycle in
+[PACKS.md](PACKS.md) (explicit opt-in, HTTPS + SHA-256 or local `--from-local`, idle reaping,
+no telemetry).
+
+### The three tiers
+
+| Tier | Formats | How it ships | Decoder |
+| --- | --- | --- | --- |
+| **in-core** | JPEG (`.jpg`, `.jpeg`), PNG (`.png`) | always compiled into every binary (`peekaboo`, `peekaboo-mcp`, `peekaboo-gui`); no cargo feature, no pack, no runtime dependency | `peekaboo-core` built-ins: `image` 0.25 with only `png` + `jpeg` features, plus direct streaming `zune-jpeg` for full JPEG; `peekaboo formats` reports `decoder: "builtin"`, `available: true` |
+| **cargo feature** | none today (reserved tier; §9.7 named WebP, GIF and a cheap pure-Rust AVIF as examples) | non-default compile-time opt-in (`--features`); never part of the default artefacts; size cost stated in the PR and measured like the table below | feature-gated decoder in `peekaboo-core`; still bound by the licence and patent parts of the entry rule |
+| **runtime pack** | HEIC/HEIF, AVIF, JPEG XL (`codec` pack); RAW (`raw` pack, planned); anything platform-bound | separate process on the M4-04 lifecycle ([PACKS.md](PACKS.md)); never linked into `peekaboo-core`, `peekaboo-gui` or `peekaboo-mcp`, never installed or started automatically | `packs/codec` sidecar (`heifer` 1.9 for HEIC/AVIF, `jxl-oxide` 0.12 for JPEG XL); RAW through an OS codec or an external sidecar; on the macOS GUI the platform ImageIO route also decodes HEIC/HEIF, AVIF, WebP, JPEG XL, RAW, GIF, TIFF, BMP, ICO, PSD and SVG with no bundled codec |
+
+No workspace crate currently declares an optional format feature, so the cargo-feature tier is
+empty: the only formats linked into the binaries are JPEG and PNG. A format that is not in-core
+is never pulled into the default binary by enabling a pack; the `codec` and `ocr` packs are
+separate processes in the local pack store.
+
+### Entry rule for the default binary
+
+A codec joins the default binary only if **all four** of these hold:
+
+1. **Size budget:** it adds at most **256 KiB** (262,144 bytes) to `peekaboo-gui`, measured in a
+   release build on a stated platform and commit with the exact command (rules in
+   [BENCHMARKS.md](BENCHMARKS.md)).
+2. **Binary gate:** the binary stays within its gate in [BENCHMARKS.md](BENCHMARKS.md) —
+   `peekaboo` ≤ 3.2 MiB, `peekaboo-mcp` ≤ 3.2 MiB, `peekaboo-gui` ≤ 4.0 MiB. The gate is not
+   moved for a codec. (The recorded macOS 5.17 MiB at `8af8aec` and Windows 4.58 MiB at
+   `67b6946` are open misses in BENCHMARKS, tracked by M1-33; until they are fixed this
+   condition alone blocks additions.)
+3. **Licence:** the codec and its direct dependencies are **MIT or Apache-2.0**
+   (`ALLOWED_LICENSES` in `dev-loop/audit.py`). LGPL/AGPL/GPL-family codecs (LibRaw, LibRaw
+   wrappers, `rawloader`, `rawspeed`, `libheif` with its LGPL core) are not admitted even when a
+   wrapper crate is permissive.
+4. **No patent encumbrance.**
+
+Otherwise the codec goes to a cargo feature or, more usually, a runtime pack. Applying the rule
+to the candidates:
+
+- **HEIC and AVIF** fail condition 4: HEVC and AV1 are patent-encumbered and `heifer`/`zune-heic`
+  grant no patent rights (see [Risks](#risks-and-open-questions)); they also fail condition 1
+  with the measurements below. They stay in the `codec` pack / OS codec route.
+- **JPEG XL** (`jxl-oxide`, MIT OR Apache-2.0, no known patent pool) fails condition 1: it adds
+  1,653.5 KiB when measured alone, over six times the 256 KiB budget. It stays in the `codec`
+  pack.
+- **RAW** fails condition 3: there is no licence-clean Rust RAW decoder; only an OS codec
+  (macOS ImageIO, Windows Raw Image Extension) or an external sidecar (LibRaw /
+  `darktable-cli`) is allowed, and no RAW code is linked into any Peekaboo binary.
+
+### Measured size cost of non-core codecs
+
+All rows are **measured, not estimated**. Platform: macOS 27.0.1 (26A434), Apple M4 (arm64),
+`cargo`/`rustc` 1.94.1, release build. Commit: `a96e9fe` — `packs/codec/` is a standalone
+crate unchanged since `68865b2`, so concurrent root-workspace edits do not affect these
+numbers. Release profile comes from `packs/codec/Cargo.toml`: `lto = "thin"`,
+`codegen-units = 1`, `strip = true`.
+
+Full shipped pack (from the repository root):
+
+```bash
+cargo build --release --offline --manifest-path packs/codec/Cargo.toml --target-dir target/codec-pack
+stat -f %z target/codec-pack/release/peekaboo-codec
+# 4568320  (4.36 MiB); sha256 ec9e8d5c8b6dde2a1327907ca600334c1e704e8e7ad83d85f14a87733cee3aa9
+```
+
+Per-codec attribution: the same source was built from scratch copies under `/tmp` with only
+`Cargo.toml` changed (`heifer` removed, `jxl-oxide` removed, or `heifer` features narrowed to
+`["heic"]` / `["avif"]`; disabled decode arms return a structured error). Same release profile
+and the same target directory; one command per variant:
+
+```bash
+cargo build --release --offline --manifest-path <variant>/Cargo.toml --target-dir target/codec-pack
+stat -f %z target/codec-pack/release/peekaboo-codec
+```
+
+| Variant (codecs in binary) | Release binary | Added over the no-codec base | Decision under the entry rule |
+| --- | --- | --- | --- |
+| `codec` full pack: HEIC + AVIF + JPEG XL | **4,568,320 B (4.36 MiB)** | +4,132,064 B (+4,035.2 KiB) | runtime pack `codec` |
+| `heifer` both features: HEIC + AVIF | 2,943,568 B (2.81 MiB) | +2,507,312 B (+2,448.5 KiB) | fails rule 1 and 4 |
+| `heifer` `heic` only: HEIC | 1,457,136 B (1.39 MiB) | +1,020,880 B (+997.0 KiB) | fails rule 1 and 4 |
+| `heifer` `avif` only: AVIF | 2,526,576 B (2.41 MiB) | +2,090,320 B (+2,041.3 KiB) | fails rule 1 and 4 |
+| `jxl-oxide` only: JPEG XL | 2,129,488 B (2.03 MiB) | +1,693,232 B (+1,653.5 KiB) | fails rule 1 |
+| no-codec base (protocol + `png` + `serde_json`, decoders disabled) | 436,256 B (426.0 KiB) | — | floor of the sidecar design |
+
+Cross-checks on the same binaries: adding JPEG XL to the HEIC+AVIF pack adds **1,624,752 B
+(1,586.7 KiB)**; adding `heifer` (HEIC+AVIF) to the JPEG XL pack adds **2,438,832 B
+(2,381.7 KiB)**. Every single codec is over the 256 KiB budget (the smallest, HEIC-only, is
+997.0 KiB, 3.9× the budget), so no non-core codec enters the default binary under the rule. The
+full pack reproduces byte-for-byte (same size and SHA-256 on rebuild) and decoded the 16×12
+HEIC/AVIF/JPEG XL fixtures in `packs/codec/testdata/` to 92/92/96-byte PNGs on this host.
+
+RAW and platform codecs:
+
+| Route | Measured cost | Command (macOS 27.0.1 arm64, commit `a96e9fe`) | Conclusion |
+| --- | --- | --- | --- |
+| RAW pack | no pack exists (`packs/` has only `codec` and `ocr`), so no pack size to report; `grep -ciE 'rawloader\|rawler\|libraw\|rawspeed' Cargo.lock packs/codec/Cargo.lock` prints `0` and `0` | `ls packs; grep -ciE 'rawloader\|rawler\|libraw\|rawspeed' Cargo.lock packs/codec/Cargo.lock` | planned `raw` pack (ASSOC-01 already reserves the name); must publish its own measured size before it is offered or associated |
+| RAW and other OS formats (macOS GUI) | **0 bytes** of statically linked codec library; macOS `ImageIO` is a dynamically linked system framework, reached through the existing shim whose own object code is part of the recorded `peekaboo-gui` baseline | `otool -L target/release/peekaboo-gui \| grep -i imageio` → `/System/Library/Frameworks/ImageIO.framework/Versions/A/ImageIO` | platform route only; no Rust crate, no bundled codec, no licence/patent code in the binary; no marginal binary delta was isolated for the shim itself |
+| OS extensions beyond `peekaboo formats` (WebP, GIF, TIFF, BMP, ICO, PSD, SVG) | same 0-byte static codec cost | same `otool -L` command | macOS GUI only through ImageIO; not in the `format_capabilities()` table and not available on other targets yet |
+
+### Unsupported format: name the pack, its size and one install command
+
+When a format is recognised but no decoder is available, the answer must name the required
+pack, give that pack's measured size, and print **one** install command — whether the answer is
+the CLI's `unsupported_format` JSON, the GUI error guidance, or a future pack-aware surface.
+The message prints only the single command for the host platform (not a menu). It must never
+download, spawn, install or write anything on its own.
+
+| Format | Required pack | Pack size (measured, macOS arm64) | One install command |
+| --- | --- | --- | --- |
+| HEIC/HEIF, AVIF, JPEG XL | `codec` | **4.36 MiB** (4,568,320 B, release sidecar above; a published platform build records its own measured size) | `bash packs/codec/build.sh` (macOS/Linux) or `powershell -File packs\codec\build.ps1` (Windows); both run the M4-04 local install `peekaboo pack install codec --allow-writes --from-local <built>`. Once a manifest carries an HTTPS `url`, the single command is `peekaboo pack install codec --allow-writes` |
+| RAW | `raw` (planned, not published) | no published pack, so no size exists yet | none exists yet — use an OS codec (macOS ImageIO; Windows Raw Image Extension) or an external sidecar (`darktable-cli` / LibRaw). Do not print a fake install command |
+
+Example of the message shape for HEIC (the core `OptionalFormat::hint`, emitted by CLI and MCP
+`unsupported_format` errors, carries exactly this information):
+
+```json
+{"schema_version":1,"error":{"code":"unsupported_format","message":"unsupported format HEIC: install the optional 'codec' pack (4.36 MiB) with `bash packs/codec/build.sh`, or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)","format":"HEIC"}}
+```
+
+Why nothing is installed silently: `peekaboo-core` does not link `peekaboo-packs` or any
+HTTP/TLS crate; `format_capabilities()` is a build-time fact and probes neither OS codecs nor
+packs; `peekaboo pack install` rejects the call with `write_denied` unless `--allow-writes` is
+passed; `pack run` downloads only on an explicit `--allow-download` or a host
+`PackSupervisor::call`; error paths only format text. Installing a pack is a deliberate user
+action through the M4-04 lifecycle, and the GUI keeps showing its structured error guidance
+rather than a black canvas or an unsolicited installer.
+
+### Current implementation status and remaining gaps (FMT-01)
+
+`crates/peekaboo-core/src/formats.rs` (`OptionalFormat::hint`) now names the required `codec`
+pack, its measured 4.36 MiB size and exactly one install command for the host platform
+(`bash packs/codec/build.sh` on Unix, `powershell -File packs\codec\build.ps1` on Windows), and
+the same text feeds `DecodeError::UnsupportedFormat`, the `formats` capability report and the
+CLI/MCP `unsupported_format` errors; `optional_hints_name_the_pack_size_and_one_install_command`
+guards it. RAW names the planned `raw` pack and deliberately prints no install command because
+no such pack exists yet.
+
+Remaining surfaces that still give shorter guidance:
+
+- `crates/peekaboo-cli/src/assoc.rs:127-130` is the pack-aware mapping (`HEIC`, `AVIF`,
+  `JPEG XL` → `codec`; `RAW` → `raw`). Its JSON names `pack` and says
+  `codec pack 'codec' is not installed` (`assoc.rs:184`, `:261`, `:368`), without the size or
+  install command.
+- The macOS GUI guidance (`crates/peekaboo-app/src/welcome.rs:194-197`) is generic:
+  `安装可选编解码包，或先转换成 PNG / JPEG 再打开` — no pack name, size or command.
+- The `raw` pack is planned only: `packs/` contains `codec` and `ocr`, and no RAW decoder is in
+  `Cargo.lock`, so RAW cannot give a working install command or size yet; association must stay
+  skipped until a `raw` pack is installed (M3-05d / FMT-02), at which point this table and the
+  RAW hint must be amended with its measured size and command.
 
 ## What ships today (M3-06)
 

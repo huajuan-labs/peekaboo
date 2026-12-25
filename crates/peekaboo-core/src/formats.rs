@@ -17,6 +17,21 @@ use crate::decode::DecodeError;
 /// Number of leading bytes read when sniffing a file.
 pub const SNIFF_BYTES: usize = 64;
 
+/// One local install command for the `codec` pack on the host platform (FMT-01).
+#[cfg(not(windows))]
+macro_rules! codec_pack_install {
+    () => {
+        "bash packs/codec/build.sh"
+    };
+}
+
+#[cfg(windows)]
+macro_rules! codec_pack_install {
+    () => {
+        "powershell -File packs\\codec\\build.ps1"
+    };
+}
+
 /// Format families that need an optional decoder (OS codec or sidecar pack).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OptionalFormat {
@@ -41,20 +56,27 @@ impl OptionalFormat {
         }
     }
 
-    /// Where a decoder can come from when this build does not have one.
+    /// Where a decoder can come from when this build does not have one: the required
+    /// pack, its measured size and one install command for this host (FMT-01).
     pub fn hint(self) -> &'static str {
         match self {
-            OptionalFormat::Heic => {
-                "HEIC/HEIF is not decoded by this build; install the optional codec pack or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)"
-            }
-            OptionalFormat::Avif => {
-                "AVIF is not decoded by this build; install the optional codec pack or use an OS codec (macOS 13+ ImageIO; Windows HEIF Image Extension + AV1 Video Extension)"
-            }
-            OptionalFormat::JpegXl => {
-                "JPEG XL is not decoded by this build; install the optional codec pack or use an OS codec (Windows JPEG XL Image Extension)"
-            }
+            OptionalFormat::Heic => concat!(
+                "HEIC/HEIF is not decoded by this build; install the optional 'codec' pack (4.36 MiB) with `",
+                codec_pack_install!(),
+                "`, or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)"
+            ),
+            OptionalFormat::Avif => concat!(
+                "AVIF is not decoded by this build; install the optional 'codec' pack (4.36 MiB) with `",
+                codec_pack_install!(),
+                "`, or use an OS codec (macOS 13+ ImageIO; Windows HEIF Image Extension + AV1 Video Extension)"
+            ),
+            OptionalFormat::JpegXl => concat!(
+                "JPEG XL is not decoded by this build; install the optional 'codec' pack (4.36 MiB) with `",
+                codec_pack_install!(),
+                "`, or use an OS codec (Windows JPEG XL Image Extension)"
+            ),
             OptionalFormat::Raw => {
-                "camera RAW is not decoded by this build; use an OS codec (macOS ImageIO; Windows Raw Image Extension) or an external sidecar: LGPL RAW decoders never link into this binary"
+                "camera RAW is not decoded by this build; the planned 'raw' pack has no published build yet; use an OS codec (macOS ImageIO; Windows Raw Image Extension) or an external sidecar: LGPL RAW decoders never link into this binary"
             }
         }
     }
@@ -344,5 +366,30 @@ mod tests {
             assert!(!row.hint.is_empty(), "{name} needs a decoder hint");
             assert!(!row.extensions.is_empty());
         }
+    }
+
+    #[test]
+    fn optional_hints_name_the_pack_size_and_one_install_command() {
+        for format in [
+            OptionalFormat::Heic,
+            OptionalFormat::Avif,
+            OptionalFormat::JpegXl,
+        ] {
+            let hint = format.hint();
+            assert!(hint.contains("'codec' pack"), "{hint}");
+            assert!(hint.contains("4.36 MiB"), "{hint}");
+            assert!(hint.contains(codec_pack_install!()), "{hint}");
+            assert_eq!(
+                hint.matches(codec_pack_install!()).count(),
+                1,
+                "hint must carry exactly one install command: {hint}"
+            );
+        }
+        let raw = OptionalFormat::Raw.hint();
+        assert!(raw.contains("'raw' pack"), "{raw}");
+        assert!(
+            !raw.contains("build.sh") && !raw.contains("build.ps1"),
+            "no fake install command for an unpublished pack: {raw}"
+        );
     }
 }

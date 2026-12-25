@@ -203,11 +203,11 @@ Three tiers, decided by a written rule instead of a case-by-case argument:
 
 | Tier | Formats | Rule |
 | --- | --- | --- |
-| **in-core** | PNG, JPEG | always compiled; the default binary stays ≤ 4.0 MiB |
-| **cargo feature** | e.g. WebP, GIF, AVIF if the pure-Rust route is cheap | compile-time opt-in; size cost stated in the PR |
-| **runtime pack** | HEIC, AVIF, JPEG XL, RAW, anything platform-bound | separate process on the M4-04 lifecycle (HTTPS + SHA-256, idle reaping, no telemetry) |
+| **in-core** | PNG, JPEG (the only formats in the default binaries today) | always compiled; the default binary stays ≤ 4.0 MiB |
+| **cargo feature** | none today (reserved; e.g. WebP, GIF, AVIF if the pure-Rust route is cheap) | compile-time opt-in; size cost stated in the PR |
+| **runtime pack** | HEIC, AVIF, JPEG XL (`codec` pack), RAW (`raw` pack, planned, or OS codec), anything platform-bound | separate process on the M4-04 lifecycle (HTTPS + SHA-256, idle reaping, no telemetry) |
 
-A codec may enter the default binary only if **all** of these hold: it adds ≤ 256 KiB to `peekaboo-gui`, the binary stays under its gate, the licence is MIT or Apache-2.0, and there is no patent encumbrance. Otherwise it is a feature or a pack. The M3-05 draft already concluded that HEIC / AVIF / JXL have pure-Rust MIT / Apache routes and that RAW needs a platform decoder or a sidecar; `FMT-01` records the policy and `FMT-02` the pack contract (capability handshake, region and decode-limit inputs, streamed raw output, timeouts, licence isolation). A `packs/codec` scaffold exists in the working tree and is uncommitted at the time of writing.
+A codec may enter the default binary only if **all** of these hold: it adds ≤ 256 KiB to `peekaboo-gui`, the binary stays under its gate, the licence is MIT or Apache-2.0, and there is no patent encumbrance. Otherwise it is a feature or a pack. The M3-05 draft already concluded that HEIC / AVIF / JXL have pure-Rust MIT / Apache routes and that RAW needs a platform decoder or a sidecar; `FMT-01` records the policy, entry rule and measured size costs in [CODECS.md](CODECS.md#format-tiering-policy-fmt-01), and `FMT-02` the pack contract (capability handshake, region and decode-limit inputs, streamed raw output, timeouts, licence isolation). The `packs/codec` sidecar is implemented (M3-07) as a standalone local pack.
 
 When a format needs a pack that is not installed, the answer is an explicit message naming the pack and its size plus one install command — never an automatic download, never a silent install, never a black canvas.
 
