@@ -367,7 +367,7 @@ impl AdjustLut {
 
     /// Applies the LUT to a straight RGBA8 buffer, preserving alpha.
     pub fn apply(&self, rgba: &mut [u8]) {
-        for pixel in rgba.chunks_exact_mut(4) {
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             let rgb = self.map_rgb(pixel[0], pixel[1], pixel[2]);
             pixel[0] = rgb[0];
             pixel[1] = rgb[1];
@@ -535,7 +535,7 @@ pub fn apply_redact_rgba(
     let row_bytes = rect.width as usize * 4;
     for y in rect.y..(rect.y + rect.height) {
         let row = y as usize * stride + x_start;
-        for pixel in rgba[row..row + row_bytes].chunks_exact_mut(4) {
+        for pixel in rgba[row..row + row_bytes].as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&fill);
         }
     }
@@ -694,7 +694,7 @@ pub fn apply_ops_to_rgba(
                 let row_bytes = rect.width as usize * 4;
                 for y in rect.y..(rect.y + rect.height) {
                     let row = y as usize * stride + x_start;
-                    for pixel in rgba[row..row + row_bytes].chunks_exact_mut(4) {
+                    for pixel in rgba[row..row + row_bytes].as_chunks_mut::<4>().0 {
                         pixel.copy_from_slice(&fill);
                     }
                 }

@@ -362,7 +362,13 @@ fn streaming_band_thumbnail(
 
     let inv_y_span = thf / hf; // 1 / (H / th)
     let mut out = RgbaImage::new(tw, th);
-    for (px, c) in out.as_mut().chunks_exact_mut(4).zip(acc.chunks_exact(4)) {
+    for (px, c) in out
+        .as_mut()
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(acc.as_chunks::<4>().0.iter())
+    {
         for ch in 0..4 {
             px[ch] = (c[ch] * inv_y_span).round().clamp(0.0, 255.0) as u8;
         }

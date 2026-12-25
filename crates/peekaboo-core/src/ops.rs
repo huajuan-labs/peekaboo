@@ -123,7 +123,12 @@ fn write_streaming_png(
                 .map_err(|e| DecodeError::Stream(e.to_string()))?;
         } else {
             for row in band.chunks_exact(width as usize * 4) {
-                for (dst, px) in rgb_row.chunks_exact_mut(3).zip(row.chunks_exact(4)) {
+                for (dst, px) in rgb_row
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(row.as_chunks::<4>().0.iter())
+                {
                     dst[0] = px[0];
                     dst[1] = px[1];
                     dst[2] = px[2];
@@ -173,7 +178,12 @@ fn write_streaming_jpeg(
         let mut rgb_row = vec![0_u8; width as usize * 3];
         while let Some(band) = stream.next_band()? {
             for row in band.chunks_exact(width as usize * 4) {
-                for (dst, px) in rgb_row.chunks_exact_mut(3).zip(row.chunks_exact(4)) {
+                for (dst, px) in rgb_row
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(row.as_chunks::<4>().0.iter())
+                {
                     dst[0] = px[0];
                     dst[1] = px[1];
                     dst[2] = px[2];

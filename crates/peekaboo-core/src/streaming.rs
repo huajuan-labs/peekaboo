@@ -252,7 +252,7 @@ impl RowStream {
                     {
                         let dst =
                             &mut rgba[row_idx * rgba_row_bytes..(row_idx + 1) * rgba_row_bytes];
-                        for (px, &y) in dst.chunks_exact_mut(4).zip(row) {
+                        for (px, &y) in dst.as_chunks_mut::<4>().0.iter_mut().zip(row) {
                             px[0] = y;
                             px[1] = y;
                             px[2] = y;
@@ -266,7 +266,12 @@ impl RowStream {
                     {
                         let dst =
                             &mut rgba[row_idx * rgba_row_bytes..(row_idx + 1) * rgba_row_bytes];
-                        for (px, rgb) in dst.chunks_exact_mut(4).zip(row.chunks_exact(3)) {
+                        for (px, rgb) in dst
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(row.as_chunks::<3>().0.iter())
+                        {
                             px[0] = rgb[0];
                             px[1] = rgb[1];
                             px[2] = rgb[2];
@@ -470,7 +475,9 @@ fn expand_png_row(
         ));
     }
     for (px, src) in dst
-        .chunks_exact_mut(4)
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
         .zip(raw.chunks_exact(step).take(width))
     {
         if depth16 {
@@ -951,7 +958,7 @@ mod tests {
             let mut sw = writer.stream_writer().unwrap();
             let mut row = vec![0_u8; width as usize * 3];
             for y in 0..height {
-                for (x, dst) in row.chunks_exact_mut(3).enumerate() {
+                for (x, dst) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                     let px = fifty_mp_pixel(x as u32, y);
                     dst.copy_from_slice(&px);
                 }

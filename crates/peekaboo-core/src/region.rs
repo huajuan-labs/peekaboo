@@ -522,7 +522,7 @@ mod tests {
         for ty in 0..4u32 {
             for tx in 0..4u32 {
                 let mut tile = vec![0u8; 4 * 4 * 4];
-                for (i, px) in tile.chunks_exact_mut(4).enumerate() {
+                for (i, px) in tile.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     let lx = (i % 4) as u32;
                     let ly = (i / 4) as u32;
                     px.copy_from_slice(&[

@@ -64,6 +64,7 @@ def metadata() -> dict:
         ["cargo", "metadata", "--format-version", "1", "--locked"],
         cwd=ROOT,
         text=True,
+        encoding="utf-8",
     )
     return json.loads(out)
 

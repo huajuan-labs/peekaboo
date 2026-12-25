@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-25
+
+First public release under Apache-2.0 (the earlier MIT-era `v0.1.0` tag and release were retired before the repository went public).
+
 ### Changed
 
 - Split README into two pure-language versions with top-of-file language switch links: `README.md` (English primary, Chinese inline snippets removed) and `README.zh-CN.md` (full Simplified Chinese mirror with identical benchmark data, links and roadmap). Added `check_readme_sync()` to `dev-loop/audit.py` (and a rule in `CONTRIBUTING.md`) to catch section/link drift locally without GitHub Actions.

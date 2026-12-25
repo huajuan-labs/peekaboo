@@ -94,7 +94,7 @@ fn encode_png(edited: &EditedImage) -> Result<Vec<u8>, String> {
 fn encode_jpeg(edited: &EditedImage) -> Result<Vec<u8>, String> {
     let pixels = (edited.width as usize) * (edited.height as usize);
     let mut rgb = Vec::with_capacity(pixels * 3);
-    for pixel in edited.rgba.chunks_exact(4) {
+    for pixel in edited.rgba.as_chunks::<4>().0 {
         let alpha = u32::from(pixel[3]);
         let inverse = 255 - alpha;
         for channel in &pixel[..3] {

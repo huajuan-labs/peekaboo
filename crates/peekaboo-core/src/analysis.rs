@@ -83,7 +83,7 @@ fn accumulate_rgba_diff(
     max_channel_delta: &mut u8,
     delta_sum: &mut u128,
 ) {
-    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
         let mut differs = false;
         for channel in 0..4 {
             let delta = pa[channel].abs_diff(pb[channel]);
