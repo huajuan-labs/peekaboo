@@ -4,6 +4,7 @@
 //! straight through so core reports its structured `UnsupportedFormat` error. The core
 //! crate stays free of platform frameworks and network dependencies (INF-01).
 
+#[cfg(target_os = "macos")]
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 

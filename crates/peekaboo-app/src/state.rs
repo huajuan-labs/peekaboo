@@ -2547,6 +2547,51 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_selection_change_always_yields_matching_open_target() {
+        let dir = temp_dir("selection-target");
+        for (name, color) in [
+            ("a.jpg", image::Rgb([200, 30, 30])),
+            ("b.jpg", image::Rgb([30, 200, 30])),
+            ("c.jpg", image::Rgb([30, 30, 200])),
+        ] {
+            write_test_jpeg(&dir.join(name), 80, 60, color);
+        }
+        let mut state = ShellState::new(Profile::Lean);
+        state.set_folder(&dir);
+        state.load_folder().unwrap();
+        // Nothing selected yet: no open target to hand to the shell's open pipeline.
+        assert_eq!(state.selected_thumbnail_path(), None);
+
+        // A reported change always names the entry the canvas should load; selecting the
+        // same index again reports no change and keeps the target unchanged (M1-27).
+        assert!(state.select_thumbnail(0));
+        assert_eq!(state.selected_thumbnail_path(), Some(dir.join("a.jpg")));
+        assert!(!state.select_thumbnail(0));
+        assert_eq!(state.selected_thumbnail_path(), Some(dir.join("a.jpg")));
+
+        // Stepping moves selection and open target together; boundary steps report false
+        // and leave both unchanged.
+        assert!(state.step_thumbnail(1));
+        assert_eq!(state.selected_thumbnail_path(), Some(dir.join("b.jpg")));
+        assert!(state.step_thumbnail(1));
+        assert_eq!(state.selected_thumbnail_path(), Some(dir.join("c.jpg")));
+        assert!(!state.step_thumbnail(1));
+        assert_eq!(state.selected_thumbnail_path(), Some(dir.join("c.jpg")));
+
+        // Out-of-range selection never moves or reports a change.
+        assert!(!state.select_thumbnail(99));
+        assert_eq!(state.selected_thumbnail_path(), Some(dir.join("c.jpg")));
+
+        // Without a strip there is never a selection change or open target.
+        let mut empty = ShellState::new(Profile::Lean);
+        assert!(!empty.select_thumbnail(0));
+        assert!(!empty.step_thumbnail(1));
+        assert_eq!(empty.selected_thumbnail_path(), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn opening_a_missing_file_records_an_error_for_the_canvas() {
         let dir = temp_dir("missing");
         let cache_root = temp_dir("missing-cache");

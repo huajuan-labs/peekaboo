@@ -95,7 +95,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [ ] Surface render/decode failures in the GUI instead of swallowing them (M1-24, P1)
 - [ ] Viewport-aware pan clamping keeps image edges at viewport edges (M1-25, P1)
 - [ ] Harden prepared manifests and overview against corrupt or hostile input (M1-26, P1)
-- [ ] Stop the thumbnail strip behaving like dead navigation before M1-18 lands (M1-27, P1)
+- [x] Stop the thumbnail strip behaving like dead navigation before M1-18 lands (M1-27, P1)
 - [ ] Move side effects out of `Render::render` and derive canvas size from laid-out bounds (M1-28, P2)
 - [ ] Thumbnail pipeline hygiene: bounded queue, key-based failure state, single BGRA copy (M1-29, P2)
 - [ ] Streaming renderer: tile-level dirty repaint, background prefetch, keep tiles across overview (M1-30, P2)

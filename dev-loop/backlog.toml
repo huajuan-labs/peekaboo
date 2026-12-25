@@ -1609,7 +1609,12 @@ title = "Stop the thumbnail strip behaving like dead navigation before M1-18 lan
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
+session = "root@wudingdeMacdeMacBook-Pro.local"
+verified_at = "2026-12-25"
+verified_head = "3ae5f76"
+done_at = "2026-12-25"
+notes = "Resolved by M1-18 ingest wiring: clicking a thumbnail (shell.rs on_click -> select_thumbnail -> selected_thumbnail_path -> request_open), [ / ] / PageUp / PageDown and wheel navigation (dispatch PrevThumbnail/NextThumbnail -> state.apply steps selection -> request_open on selected_thumbnail_path) all load the selected file into the canvas asynchronously; selection only changes together with the path that gets opened. Conditional non-interactive fallback is not needed because ingest is wired. Added state test thumbnail_selection_change_always_yields_matching_open_target asserting no open target before selection, true select/step always resolves the matching path, repeated/out-of-range/boundary calls report false and keep the target unchanged, and a stateless shell reports no change or target."
 source = "docs/CODE-REVIEW-2026-12-24.md §1.1; crates/peekaboo-app/src/state.rs:328; crates/peekaboo-app/src/shell.rs:895"
 acceptance = [
   "Clicking a thumbnail and pressing prev/next either load that file into the canvas or leave selection unchanged",
