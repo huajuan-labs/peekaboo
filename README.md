@@ -27,28 +27,42 @@
 
 Most image viewers trade your RAM and patience for features you never asked for: background services, pop-ups, bundled installers. Peekaboo takes the opposite approach:
 
-- **Tiny resident set** — target ≤ 40 MB idle window, hard memory budget with LRU eviction
-- **Fast cold start** — target < 200 ms to first frame
+- **Tiny resident set** — streams 50 MP JPEGs in bounded memory (50 MP thumbnail: **32 MB peak / 283 ms**); working toward a ≤ 40 MB idle window, and target misses are published rather than hidden
+- **Fast triage** — `info` reads only the header: **2.9 MB / 4.6 ms** per file
 - **No ads, no bundling, no telemetry, no background process**
-- **Agent-native** — a JSON CLI and an MCP stdio server today
-- **Apache-2.0 licensed** — open-source core with an explicit patent grant, no ads and no telemetry
+- **Agent-native** — a JSON CLI and an MCP stdio server today, read-only by default
+- **Apache-2.0 licensed** — open-source core with an explicit patent grant
 
-## Stack (shell confirmed: GPUI)
+## Quick start
 
-- **UI shell:** **GPUI** (Zed) — the confirmed shell per [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md), after the CPUI 0.4.3 gate failed on macOS Retina and the M0.5b GPUI spike (baseline, full-display footprint, canvas port, gate re-run) completed. The window-visible target was met on the v0.1.0 baseline (140.2 ms ≤ 150 ms) and is missed after M3 (164.2 ms idle / 219.6 ms at 50 MP); macOS and Windows shells are built (M1-16), Linux is still a stub (M1-17)
-- **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable (3.83 ms p95 while panning a 50 MP image at 300 % on Retina)
-- **Evaluated and gated out:** CPUI 0.4.x — CPU-rendered, immediate mode; its own Retina full-screen window costs 66 MB of IOSurfaces and 160–222 ms to appear
-- **CLI / MCP:** pure Rust, JSON, no UI dependency
+No prebuilt binaries yet: the first public Apache-2.0 release will ship a macOS `.app`/`.dmg`, a Windows zip and Linux `.tar.gz`/AppImage; the package-manager manifests are already staged in `packaging/`. Until then, build from source with stable Rust (edition 2024):
 
-Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md).
+```bash
+cargo build --release
+./target/release/peekaboo info photo.jpg --pretty
+./target/release/peekaboo-gui photo.jpg   # macOS and Windows; Linux GUI is still a stub
+./target/release/peekaboo view photo.jpg  # or launch the GUI through the CLI
+```
+
+To use it from an MCP host, register the stdio server (read-only unless you add `--allow-writes`):
+
+```json
+{
+  "mcpServers": {
+    "peekaboo": {
+      "command": "/absolute/path/to/peekaboo-mcp"
+    }
+  }
+}
+```
+
+Toolchain prerequisites are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); every subcommand and JSON field is in [docs/CLI.md](docs/CLI.md).
 
 ## What works today
 
-```bash
-cargo run --bin peekaboo --release -- info photo.jpg --pretty
-cargo run --bin peekaboo --release -- thumb photo.jpg --size 128
-cargo run --bin peekaboo --release -- budget
-```
+- **GUI (macOS, Windows):** opens JPEG/PNG files and folders directly, thumbnail strip, pan/zoom/rotate/fit/1:1, EXIF and histogram sidebars, opt-in file associations
+- **CLI (macOS, Windows, Linux):** JSON subcommands for header inspection, thumbnails, EXIF, histograms, pixel sampling, comparison, batch convert/rename, sidecar packs and file associations — see [docs/CLI.md](docs/CLI.md)
+- **MCP stdio server:** 9 read-only tools plus 4 opt-in write tools (`--allow-writes`)
 
 `info` reads **only the image header** — no pixel data is decoded. Output is JSON, ready for Claude, Codex, or your own tooling:
 
@@ -76,6 +90,15 @@ Measured on macOS (release build, v0.1.0 baseline, commit `dcdbadb`): binaries `
 5. **Machine-readable first.** Any capability the GUI has, the CLI exposes as JSON.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
+
+## How it's built
+
+- **UI shell: GPUI (Zed)** — chosen after the CPUI spike failed the macOS Retina gate; macOS and Windows shells are built (M1-16), Linux is still a stub (M1-17)
+- **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable (3.83 ms p95 while panning a 50 MP image at 300 % on Retina)
+- **CLI / MCP:** pure Rust, JSON, no UI dependency
+- **AI is opt-in sidecars:** separate processes, never linked into the core binary
+
+Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md).
 
 ## Documentation
 

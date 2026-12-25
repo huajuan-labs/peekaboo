@@ -27,28 +27,42 @@
 
 大多数看图软件为了塞给你并不需要的功能，牺牲了内存和耐心：常驻后台进程、弹窗、捆绑安装器。Peekaboo 走相反的路：
 
-- **极小的驻留内存** —— 目标空闲窗口 ≤ 40 MB，硬内存预算配合 LRU 淘汰
-- **极快的冷启动** —— 目标首帧 < 200 ms
+- **极小的驻留内存** —— 50 MP JPEG 缩略图在有界内存内完成（**峰值 32 MB / 283 ms**）；正朝空闲窗口 ≤ 40 MB 推进，未达标项公开记录、不藏起来
+- **极快的文件分诊** —— `info` 只读文件头：单文件 **2.9 MB / 4.6 ms**
 - **无广告、无捆绑、无遥测、无后台进程**
-- **面向 AI agent 原生设计** —— 现在就提供 JSON CLI 和 MCP stdio 服务
-- **Apache-2.0 许可** —— 带明确专利授权的开源核心，零广告、零遥测
+- **面向 AI agent 原生设计** —— 现在就提供 JSON CLI 和 MCP stdio 服务，默认只读
+- **Apache-2.0 许可** —— 带明确专利授权的开源核心
 
-## 技术栈（外壳已选定 GPUI）
+## 快速上手
 
-- **UI 外壳：GPUI（Zed）** —— 按 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) 确认的选型；此前 CPUI 0.4.3 在 macOS Retina 上未通过门槛，M0.5b GPUI 验证（基线、整屏内存、画布移植、重跑门槛）已完成。窗口可见时间在 v0.1.0 基线上达标（140.2 ms ≤ 150 ms），M3 后未达标（空闲 164.2 ms / 50 MP 219.6 ms）；macOS 与 Windows 外壳已可用（M1-16），Linux 仍是占位 stub（M1-17）。
-- **图像画布：** 在 `core` 内自研软件渲染器，让 UI 外壳保持可替换（Retina 下 300% 缩放平移 50 MP 图像时渲染 p95 为 3.83 ms）。
-- **已评估并淘汰：** CPUI 0.4.x —— CPU 即时模式渲染；仅一个 Retina 全屏窗口本身就要 66 MB 的 IOSurface，出现耗时 160–222 ms。
-- **CLI / MCP：** 纯 Rust、JSON 输出，不依赖任何 UI 库。
+目前还没有预编译二进制：首个公开的 Apache-2.0 版本将提供 macOS `.app`/`.dmg`、Windows zip 与 Linux `.tar.gz`/AppImage，各包管理器清单已在 `packaging/` 中备好。在此之前，用 stable Rust（edition 2024）从源码构建：
 
-决策记录、被否决方案与门槛标准见 [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md)。
+```bash
+cargo build --release
+./target/release/peekaboo info photo.jpg --pretty
+./target/release/peekaboo-gui photo.jpg   # macOS 与 Windows；Linux GUI 仍为占位 stub
+./target/release/peekaboo view photo.jpg  # 也可通过 CLI 启动 GUI
+```
+
+要在 MCP 宿主中使用，注册该 stdio 服务即可（默认只读，加 `--allow-writes` 才开放写入）：
+
+```json
+{
+  "mcpServers": {
+    "peekaboo": {
+      "command": "/absolute/path/to/peekaboo-mcp"
+    }
+  }
+}
+```
+
+工具链前置条件见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)；全部子命令与 JSON 字段见 [docs/CLI.md](docs/CLI.md)。
 
 ## 现在能用哪些功能
 
-```bash
-cargo run --bin peekaboo --release -- info photo.jpg --pretty
-cargo run --bin peekaboo --release -- thumb photo.jpg --size 128
-cargo run --bin peekaboo --release -- budget
-```
+- **GUI（macOS、Windows）：** 直接打开 JPEG/PNG 文件与文件夹、缩略图条、平移/缩放/旋转/适应/1:1、EXIF 与直方图侧栏、可选的系统文件关联
+- **CLI（macOS、Windows、Linux）：** 覆盖文件头检查、缩略图、EXIF、直方图、取色、对比、批量转换/重命名、sidecar 扩展包与文件关联的 JSON 子命令——详见 [docs/CLI.md](docs/CLI.md)
+- **MCP stdio 服务：** 9 个只读工具 + 4 个需 `--allow-writes` 的写入工具
 
 `info` **只读取图像文件头**——不解码任何像素数据。输出为 JSON，可直接交给 Claude、Codex 或你自己的工具链：
 
@@ -76,6 +90,15 @@ macOS 实测（release 构建，v0.1.0 基线，提交 `dcdbadb`）：二进制�
 5. **机器可读优先。** GUI 具备的能力，CLI 都以 JSON 形式开放。
 
 架构与路线图详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 和 [ROADMAP.md](ROADMAP.md)。
+
+## 构建方式
+
+- **UI 外壳：GPUI（Zed）** —— 在 CPUI spike 未通过 macOS Retina 门槛后选定；macOS 与 Windows 外壳已可用（M1-16），Linux 仍是占位 stub（M1-17）
+- **图像画布：** 在 `core` 内自研软件渲染器，让 UI 外壳保持可替换（Retina 下 300% 缩放平移 50 MP 图像时渲染 p95 为 3.83 ms）
+- **CLI / MCP：** 纯 Rust、JSON 输出，不依赖任何 UI 库
+- **AI 是可选 sidecar：** 独立进程，绝不链接进核心二进制
+
+决策记录、被否决方案与门槛标准见 [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md)。
 
 ## 文档索引
 
