@@ -4140,10 +4140,7 @@ fn spotlight_images(thumb_px: u32, quota_bytes: usize) -> ThumbnailStrip {
 /// Percent-encoded bytes are decoded so spaces and non-ASCII filenames work.
 fn file_url_to_path(url: &str) -> Option<PathBuf> {
     let rest = url.strip_prefix("file://")?;
-    let path_part = match rest.find('/') {
-        Some(idx) => &rest[idx..],
-        None => return None,
-    };
+    let path_part = &rest[rest.find('/')?..];
     let mut bytes = Vec::with_capacity(path_part.len());
     let mut chars = path_part.as_bytes().iter().copied();
     while let Some(byte) = chars.next() {
