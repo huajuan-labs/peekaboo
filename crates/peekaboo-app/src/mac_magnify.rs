@@ -97,6 +97,11 @@ fn lock_pending() -> MutexGuard<'static, Vec<f32>> {
 /// inside `app.run` with `cx.to_async()`. Returns `true` on success.
 pub fn install(app: AsyncApp) -> bool {
     APP.with(|slot| *slot.borrow_mut() = Some(app));
+    install_monitor()
+}
+
+/// Registers the global Objective-C block with AppKit (idempotent).
+fn install_monitor() -> bool {
     if !MONITOR.load(Ordering::Relaxed).is_null() {
         return true;
     }
@@ -190,6 +195,14 @@ unsafe extern "C" fn handle_magnify(_block: *const Block, event: Id) -> Id {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_block_monitor_installs_and_uninstalls() {
+        assert!(install_monitor());
+        assert!(!MONITOR.load(Ordering::Relaxed).is_null());
+        uninstall();
+        assert!(MONITOR.load(Ordering::Relaxed).is_null());
+    }
 
     #[test]
     fn magnification_queue_drains_and_ignores_non_finite_values() {
