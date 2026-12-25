@@ -5,8 +5,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# Called release.yml declares contents: write on its gated `publish` job; GitHub's
+# static permission check requires callers to grant at least that level even though
+# the job is skipped here (refs/heads/main + publish: false).
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: snapshot-${{ github.ref }}
