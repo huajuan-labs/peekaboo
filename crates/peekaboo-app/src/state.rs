@@ -242,9 +242,10 @@ impl Command {
 
 /// Converts a scroll-wheel or trackpad-pinch vertical delta into a zoom multiplier.
 ///
-/// `pinch` is true for macOS trackpad magnification, which GPUI delivers as a
-/// `ScrollWheelEvent` with the control modifier set; `precise` distinguishes
-/// pixel deltas from discrete wheel lines. A positive delta zooms in.
+/// `pinch` marks a control-modified wheel event (the legacy pinch heuristic);
+/// real macOS trackpad pinch arrives as `NSEventTypeMagnify` and is converted
+/// by `zoom_factor_from_magnification`. `precise` distinguishes pixel deltas
+/// from discrete wheel lines. A positive delta zooms in.
 pub fn zoom_factor_from_scroll(delta_y: f32, precise: bool, pinch: bool) -> f32 {
     let sensitivity = if pinch {
         0.01
@@ -254,6 +255,13 @@ pub fn zoom_factor_from_scroll(delta_y: f32, precise: bool, pinch: bool) -> f32 
         0.15
     };
     (delta_y * sensitivity).clamp(-1.0, 1.0).exp()
+}
+
+/// Converts a macOS trackpad `NSEvent.magnification` delta into a zoom multiplier.
+/// Apple reports the change in scale, so `exp(mag * k)` gives smooth exponential
+/// zoom; the per-event clamp prevents a single spike from jumping the viewport.
+pub fn zoom_factor_from_magnification(magnification: f32) -> f32 {
+    (magnification * 1.2).clamp(-0.4, 0.4).exp()
 }
 
 /// One discoverable shortcut: displayed in the sidebar and dispatched by the shell.
@@ -2053,6 +2061,38 @@ mod tests {
         assert_eq!(scroll_navigation_step(2.0, 0.0, false, &mut accum), 1);
         let mut accum = 0.0;
         assert_eq!(scroll_navigation_step(0.0, -2.0, false, &mut accum), -1);
+    }
+
+    #[test]
+    fn magnification_delta_maps_to_bounded_anchored_zoom() {
+        assert_eq!(zoom_factor_from_magnification(0.0), 1.0);
+        assert!(zoom_factor_from_magnification(0.05) > 1.0);
+        assert!(zoom_factor_from_magnification(-0.05) < 1.0);
+        assert!(
+            (zoom_factor_from_magnification(0.05) * zoom_factor_from_magnification(-0.05) - 1.0)
+                .abs()
+                < 1e-6
+        );
+        assert_eq!(zoom_factor_from_magnification(10.0), 0.4_f32.exp());
+        assert_eq!(zoom_factor_from_magnification(-10.0), (-0.4_f32).exp());
+
+        let dir = prepared_fixture("magnification");
+        let mut state = ShellState::new(Profile::Default);
+        state.open_prepared(&dir).unwrap();
+        state.set_canvas(400, 300, 1.0);
+        state.render_frame();
+        assert!(state.apply(Command::ActualSize));
+        let anchor = (120.0, 90.0);
+        let before = state
+            .viewport
+            .fb_to_image(anchor.0, anchor.1, 400, 300, 1.0);
+        assert!(state.zoom_at_pointer(zoom_factor_from_magnification(0.08), anchor));
+        let after = state
+            .viewport
+            .fb_to_image(anchor.0, anchor.1, 400, 300, 1.0);
+        assert!((before.0 - after.0).abs() < 1e-3);
+        assert!((before.1 - after.1).abs() < 1e-3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

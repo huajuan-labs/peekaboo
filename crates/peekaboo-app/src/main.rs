@@ -9,6 +9,7 @@ mod assoc_handoff;
 mod codec_bridge;
 mod edit_export;
 #[cfg(target_os = "macos")]
+mod mac_magnify;
 mod macos_imageio;
 mod plugins;
 mod prefs;

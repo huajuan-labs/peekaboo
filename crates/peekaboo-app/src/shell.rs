@@ -32,6 +32,8 @@ use crate::macos_imageio;
 use crate::parent_dir;
 use crate::plugins;
 use crate::settings::{self, SettingsSection};
+#[cfg(target_os = "macos")]
+use crate::state::zoom_factor_from_magnification;
 use crate::state::{
     Command, Grouping, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition,
     scroll_navigation_step, zoom_factor_from_scroll,
@@ -263,6 +265,17 @@ pub fn run(
             }
         })
         .detach();
+        #[cfg(target_os = "macos")]
+        {
+            let app = cx.to_async();
+            if !crate::mac_magnify::install(app) {
+                eprintln!("peekaboo-gui: could not install trackpad magnify monitor");
+            }
+            cx.on_app_quit(|_cx| async {
+                crate::mac_magnify::uninstall();
+            })
+            .detach();
+        }
 
         cx.bind_keys(menu_key_bindings());
         cx.set_menus(app_menus());
@@ -345,6 +358,9 @@ struct ShellView {
     reveal_selection: bool,
     /// Window coordinates of the last mouse-down while dragging the canvas.
     drag_last: Option<Point<Pixels>>,
+    /// Last pointer position in window logical pixels; anchors native pinch zoom.
+    #[cfg(target_os = "macos")]
+    last_mouse_position: Option<Point<Pixels>>,
     /// Paths delivered via macOS LaunchServices / OS file association (`open -a`, Finder).
     os_open_paths: Option<Arc<std::sync::Mutex<Vec<PathBuf>>>>,
     /// Immersive chrome is revealed while the pointer hovers near the top edge.
@@ -417,6 +433,8 @@ impl ShellView {
             histogram_epoch: 0,
             reveal_selection: false,
             drag_last: None,
+            #[cfg(target_os = "macos")]
+            last_mouse_position: None,
             os_open_paths: None,
             immersive_reveal: false,
             immersive_toggle_at: None,
@@ -657,6 +675,31 @@ impl ShellView {
         self.last_prefs_save = Some(Instant::now());
         if let Err(err) = self.prefs.save() {
             eprintln!("peekaboo-gui: could not save preferences: {err}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    /// Applies macOS trackpad magnify deltas captured by the native event monitor
+    /// (GPUI 0.2.2 never translates `NSEventTypeMagnify`). Pinch always zooms,
+    /// independent of `ScrollMode`, anchored at the pointer or canvas centre.
+    fn apply_pending_magnify(&mut self) {
+        let deltas = crate::mac_magnify::take_pending();
+        if deltas.is_empty() || self.settings_open {
+            return;
+        }
+        let canvas_w = self.canvas_fb_w as f32 / self.canvas_scale.max(0.01);
+        let canvas_h = self.canvas_fb_h as f32 / self.canvas_scale.max(0.01);
+        let anchor = match self.last_mouse_position {
+            Some(pos) => (
+                pos.x.to_f64() as f32 - self.canvas_origin_x,
+                pos.y.to_f64() as f32 - self.canvas_origin_y,
+            ),
+            None => (canvas_w / 2.0, canvas_h / 2.0),
+        };
+        for mag in deltas {
+            self.scroll_accum = 0.0;
+            self.state
+                .zoom_at_pointer(zoom_factor_from_magnification(mag), anchor);
         }
     }
 
@@ -1490,6 +1533,10 @@ impl ShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "macos")]
+        {
+            self.last_mouse_position = Some(event.position);
+        }
         if self.state.immersive() {
             let y = event.position.y.to_f64() as f32;
             let reveal = y <= theme::TITLEBAR_HEIGHT + theme::SPACE_3;
@@ -4080,6 +4127,8 @@ fn file_url_to_path(url: &str) -> Option<PathBuf> {
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prune_recent_if_needed(cx);
+        #[cfg(target_os = "macos")]
+        self.apply_pending_magnify();
         if let Some(queue) = &self.os_open_paths {
             let paths = std::mem::take(&mut *queue.lock().expect("os open queue lock"));
             if let Some(path) = paths.into_iter().last()
