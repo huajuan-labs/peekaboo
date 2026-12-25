@@ -2544,9 +2544,14 @@ title = "Configurable zoom bounds and consistent native trackpad pinch across ma
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "root@wudingdeMacdeMacBook-Pro.local"
 claimed_at = "2026-12-25"
+verified_at = "2026-12-25"
+verified_head = "ce303e8"
+done_at = "2026-12-25"
+commit = "ce303e8"
+notes = "Zoom bounds configurable in settings (min 2/5/10/25%, max 400/800/1600/3200%; persisted zoom_min_pct/zoom_max_pct, invalid ranges ignored with warning, defaults reset), all zoom paths clamped; shared pinch queue with macOS NSEvent monitor and Windows WM_MOUSEWHEEL+MK_CONTROL subclass; docs/changelog updated; fmt/clippy/tests and all Python gates green; Windows compile cross-checked via x86_64-pc-windows-gnu"
 source = "2026-12-25 user request: 上下限这个能设置吗？还有触摸板这个我还是希望多端都能有同样丝滑的体验"
 acceptance = [
   "The zoom range (minimum 1–100%, maximum 100–6400%, min < max) is configurable from the settings 交互 page as presets and persisted in prefs.rs; invalid ranges are ignored with a warning and restored defaults reset the range",
