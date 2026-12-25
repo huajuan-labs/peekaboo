@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::state::{
     DEFAULT_ZOOM_MAX_PCT, DEFAULT_ZOOM_MIN_PCT, Grouping, ScanScope, ScrollMode, StripPosition,
-    ViewConfig, valid_zoom_bounds,
+    ViewConfig, Workspace, valid_zoom_bounds,
 };
 
 /// Name of the preferences file inside the platform config directory.
@@ -25,6 +25,8 @@ pub const SCROLL_MODE_TOKENS: &[&str] = &["smart", "zoom", "navigate"];
 pub const SCAN_SCOPE_TOKENS: &[&str] = &["folder", "recursive", "library"];
 /// Stable on-disk tokens for [`Grouping`].
 pub const GROUPING_TOKENS: &[&str] = &["flat", "folder"];
+/// Stable on-disk tokens for [`Workspace`].
+pub const WORKSPACE_TOKENS: &[&str] = &["simple", "browse"];
 /// Maximum number of recent files/folders kept in preferences (OPEN-03).
 pub const MAX_RECENT: usize = 12;
 
@@ -101,6 +103,10 @@ pub struct Preferences {
     pub zoom_min_pct: Option<u32>,
     pub zoom_max_pct: Option<u32>,
     pub sidebar_visible: Option<bool>,
+    /// Last explicitly selected one-click workspace preset (UX-03). Cleared when the
+    /// user manually tweaks a preset-controlled layout switch; individual fields above
+    /// always hold the concrete layout restored on next launch.
+    pub workspace: Option<String>,
     pub window_bounds: Option<WindowBounds>,
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
     /// Stored locally only; never uploaded or shared.
@@ -160,6 +166,15 @@ impl Preferences {
         self.grouping = Some(grouping_token(grouping).to_string());
     }
 
+    /// Selected workspace preset, or `None` when customised / never chosen.
+    pub fn workspace(&self) -> Option<Workspace> {
+        Workspace::from_token(self.workspace.as_deref()?)
+    }
+
+    pub fn set_workspace(&mut self, workspace: Workspace) {
+        self.workspace = Some(workspace.token().to_string());
+    }
+
     /// Stores a validated zoom range in percent.
     pub fn set_zoom_bounds(&mut self, min_pct: u32, max_pct: u32) -> bool {
         if valid_zoom_bounds(min_pct, max_pct).is_none() {
@@ -183,6 +198,7 @@ impl Preferences {
             || self.zoom_min_pct.is_some()
             || self.zoom_max_pct.is_some()
             || self.sidebar_visible.is_some()
+            || self.workspace.is_some()
             || self.window_bounds.is_some();
         self.strip_visible = None;
         self.strip_position = None;
@@ -192,6 +208,7 @@ impl Preferences {
         self.zoom_min_pct = None;
         self.zoom_max_pct = None;
         self.sidebar_visible = None;
+        self.workspace = None;
         self.window_bounds = None;
         changed
     }
@@ -304,6 +321,9 @@ impl Preferences {
         }
         if let Some(value) = self.sidebar_visible {
             fields.push(format!("\"sidebar_visible\": {value}"));
+        }
+        if let Some(workspace) = self.workspace() {
+            fields.push(format!("\"workspace\": {}", json_string(workspace.token())));
         }
         if let Some(bounds) = self.window_bounds.filter(WindowBounds::is_valid) {
             fields.push(format!(
@@ -562,6 +582,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "sidebar_visible" => reader
                     .parse_bool()
                     .map(|value| prefs.sidebar_visible = Some(value)),
+                "workspace" => reader
+                    .parse_token(WORKSPACE_TOKENS, "workspace")
+                    .map(|value| prefs.workspace = Some(value)),
                 "window_bounds" => reader
                     .parse_window_bounds()
                     .map(|value| prefs.window_bounds = Some(value)),
@@ -622,6 +645,7 @@ fn is_known_key(key: &str) -> bool {
             | "zoom_min_pct"
             | "zoom_max_pct"
             | "sidebar_visible"
+            | "workspace"
             | "window_bounds"
             | "recent"
     )
@@ -1050,6 +1074,7 @@ mod tests {
             zoom_min_pct: Some(5),
             zoom_max_pct: Some(1600),
             sidebar_visible: Some(true),
+            workspace: Some("browse".to_string()),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
                 y: 48.0,
@@ -1451,5 +1476,53 @@ mod tests {
                 None => std::env::remove_var("PEEKABOO_CONFIG_DIR"),
             }
         }
+    }
+
+    #[test]
+    fn workspace_preset_round_trips_and_resolves_through_layout_fields() {
+        let dir = TempDir::new("workspace-preset");
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.workspace(), None);
+
+        for workspace in Workspace::ALL {
+            prefs.set_workspace(workspace);
+            let layout = workspace.layout();
+            prefs.strip_visible = Some(layout.strip_visible);
+            prefs.set_grouping(layout.grouping);
+            if let Some(position) = layout.strip_position {
+                prefs.set_strip_position(position);
+            }
+            if let Some(scope) = layout.scan_scope {
+                prefs.set_scan_scope(scope);
+            }
+            prefs.save_to_dir(dir.path()).unwrap();
+            let loaded = Preferences::load_from_dir(dir.path());
+            assert_eq!(loaded.warning, None);
+            assert_eq!(loaded.prefs.workspace(), Some(workspace));
+
+            let resolved = loaded.prefs.resolve(&CliOverrides::default());
+            assert_eq!(resolved.strip_visible, layout.strip_visible);
+            assert_eq!(resolved.grouping, layout.grouping);
+            if let Some(position) = layout.strip_position {
+                assert_eq!(resolved.strip_position, position);
+            }
+            if let Some(scope) = layout.scan_scope {
+                assert_eq!(resolved.scan_scope, scope);
+            }
+            // Inspector visibility is independent of the workspace preset (UX-03).
+            assert!(!resolved.sidebar_visible);
+        }
+
+        // Invalid tokens are ignored with a warning instead of failing the file.
+        let path = dir.path().join(PREFERENCES_FILE);
+        std::fs::write(&path, "{\n  \"workspace\": \"pro\"\n}\n").unwrap();
+        let bad = Preferences::load_from_dir(dir.path());
+        assert_eq!(bad.prefs.workspace(), None);
+        assert!(bad.warning.is_some());
+
+        // Reset clears the preset and its fields.
+        let mut prefs = full_preferences();
+        assert!(prefs.reset_view_settings());
+        assert_eq!(prefs.workspace(), None);
     }
 }

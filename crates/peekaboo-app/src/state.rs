@@ -62,6 +62,8 @@ pub enum Command {
     ClearEdits,
     ExportEdited,
     OpenSettings,
+    WorkspaceSimple,
+    WorkspaceBrowse,
     Quit,
 }
 
@@ -112,6 +114,71 @@ impl Grouping {
             Self::ByFolder => "按文件夹归类",
         }
     }
+}
+
+/// One-click workspace preset (UX-03): sets a coherent group of layout switches
+/// without touching the image, selection, zoom, edits or the Tab-toggled inspector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Workspace {
+    /// 简洁: clean canvas with the thumbnail strip hidden and flat grouping.
+    Simple,
+    /// 浏览: bottom thumbnail strip with folder headers and recursive scope.
+    Browse,
+}
+
+impl Workspace {
+    pub const ALL: [Workspace; 2] = [Self::Simple, Self::Browse];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Simple => "简洁",
+            Self::Browse => "浏览",
+        }
+    }
+
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Browse => "browse",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "simple" => Some(Self::Simple),
+            "browse" => Some(Self::Browse),
+            _ => None,
+        }
+    }
+
+    pub const fn layout(self) -> WorkspaceLayout {
+        match self {
+            Self::Simple => WorkspaceLayout {
+                strip_visible: false,
+                strip_position: None,
+                grouping: Grouping::Flat,
+                // Never rescans on 简洁: entering Simple is purely a layout change.
+                scan_scope: None,
+            },
+            Self::Browse => WorkspaceLayout {
+                strip_visible: true,
+                strip_position: Some(StripPosition::Bottom),
+                grouping: Grouping::ByFolder,
+                scan_scope: Some(ScanScope::Recursive),
+            },
+        }
+    }
+}
+
+/// Pure layout delta applied by a [`Workspace`] preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceLayout {
+    pub strip_visible: bool,
+    /// `None` keeps the user's current strip dock position.
+    pub strip_position: Option<StripPosition>,
+    pub grouping: Grouping,
+    /// `None` keeps the current scan scope (no re-scan triggered).
+    pub scan_scope: Option<ScanScope>,
 }
 
 /// How wheel and trackpad gestures are interpreted on the canvas.
@@ -353,6 +420,16 @@ pub const SHORTCUTS: &[Shortcut] = &[
         key: "Tab",
         label: "收起/展开信息栏",
         command: Command::ToggleSidebar,
+    },
+    Shortcut {
+        key: "⌥1",
+        label: "简洁工作区",
+        command: Command::WorkspaceSimple,
+    },
+    Shortcut {
+        key: "⌥2",
+        label: "浏览工作区",
+        command: Command::WorkspaceBrowse,
     },
     Shortcut {
         key: "S",
@@ -1206,7 +1283,10 @@ impl ShellState {
     /// when the view or the strip selection changed.
     pub fn apply(&mut self, command: Command) -> bool {
         match command {
-            Command::Quit | Command::OpenSettings => return false,
+            Command::Quit
+            | Command::OpenSettings
+            | Command::WorkspaceSimple
+            | Command::WorkspaceBrowse => return false,
             Command::ToggleSidebar => {
                 self.toggle_sidebar();
                 return true;
@@ -1344,6 +1424,8 @@ impl ShellState {
             | Command::ClearEdits
             | Command::ExportEdited
             | Command::OpenSettings
+            | Command::WorkspaceSimple
+            | Command::WorkspaceBrowse
             | Command::Quit => unreachable!("handled above"),
         }
         self.viewport.clamp_center(
@@ -2032,6 +2114,8 @@ mod tests {
             Command::ClearEdits,
             Command::ExportEdited,
             Command::OpenSettings,
+            Command::WorkspaceSimple,
+            Command::WorkspaceBrowse,
             Command::Quit,
         ] {
             assert!(
@@ -3148,5 +3232,52 @@ mod tests {
         assert_eq!(state.histogram_error(), Some("histogram quota exceeded"));
         state.clear_histogram_error();
         assert_eq!(state.histogram_error(), None);
+    }
+
+    #[test]
+    fn workspace_presets_change_only_layout_and_never_touch_inspector_or_image() {
+        let simple = Workspace::Simple.layout();
+        assert!(!simple.strip_visible);
+        assert_eq!(simple.grouping, Grouping::Flat);
+        assert_eq!(
+            simple.scan_scope, None,
+            "简洁 never triggers a folder re-scan"
+        );
+        assert_eq!(simple.strip_position, None);
+
+        let browse = Workspace::Browse.layout();
+        assert!(browse.strip_visible);
+        assert_eq!(browse.grouping, Grouping::ByFolder);
+        assert_eq!(browse.scan_scope, Some(ScanScope::Recursive));
+        assert_eq!(browse.strip_position, Some(StripPosition::Bottom));
+
+        assert_eq!(
+            Workspace::from_token(Workspace::Simple.token()),
+            Some(Workspace::Simple)
+        );
+        assert_eq!(
+            Workspace::from_token(Workspace::Browse.token()),
+            Some(Workspace::Browse)
+        );
+        assert_eq!(Workspace::from_token("expert"), None);
+
+        // Applying the underlying state setters leaves image/selection/zoom/edits intact.
+        let mut state = ShellState::new(Profile::Default);
+        state.set_sidebar_visible(true);
+        for ws in Workspace::ALL {
+            let layout = ws.layout();
+            state.set_strip_visible(layout.strip_visible);
+            if let Some(position) = layout.strip_position {
+                state.set_strip_position(position);
+            }
+            state.set_grouping(layout.grouping);
+            if let Some(scope) = layout.scan_scope {
+                state.set_scan_scope(scope);
+            }
+            assert!(state.sidebar_visible(), "inspector remains Tab-controlled");
+        }
+        // Preset commands are dispatched by the shell, not state.apply.
+        assert!(!state.apply(Command::WorkspaceSimple));
+        assert!(!state.apply(Command::WorkspaceBrowse));
     }
 }

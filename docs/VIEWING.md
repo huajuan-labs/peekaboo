@@ -39,6 +39,7 @@ Two rules cut across all five:
 | Compare two images | no | `compare` | `compare_images` |
 | Region / ROI reads | no | `compare` / `pick-color` / `histogram` / `thumb` `--region X,Y,W,H` | `compare_images` / `pick_color` / `histogram` / `thumbnail` `region` |
 | Settings dialog (strip, sidebar, scroll mode, scan scope, grouping, recent, associations) | yes (设置 button, ⌘, or `,`) | launch overrides `--strip` / `--wheel` / `--scope` / `--grouping`; persisted in `preferences.json` | — |
+| One-click workspace presets (简洁 / 浏览, UX-03) | titlebar segmented control, ⌥1 / ⌥2, or Window menu | layout switches map to `--strip` / `--scope` / `--grouping`; last preset stored as `workspace` in `preferences.json` | — (layout-only UI preset) |
 | OCR | no | `pack run ocr` | `ocr` (sidecar) |
 | Batch convert / rename / resize | no | `batch` (dry-run default) | opt-in `convert`, `rename`, `batch` (`--allow-writes`) |
 | Magnifier, pixel grid, minimap, channels | no | no | no |

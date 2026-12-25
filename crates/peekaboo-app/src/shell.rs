@@ -35,7 +35,7 @@ use crate::plugins;
 use crate::settings::{self, SettingsSection};
 use crate::state::zoom_factor_from_magnification;
 use crate::state::{
-    Command, Grouping, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition,
+    Command, Grouping, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition, Workspace,
     scroll_navigation_step, zoom_factor_from_scroll,
 };
 use crate::theme;
@@ -72,7 +72,9 @@ mod menu_actions {
             MenuToggleStrip,
             MenuOpenSettings,
             MenuMinimize,
-            MenuFullscreen
+            MenuFullscreen,
+            MenuWorkspaceSimple,
+            MenuWorkspaceBrowse
         ]
     );
 }
@@ -81,7 +83,7 @@ pub use menu_actions::{
     MenuActualSize, MenuClearEdits, MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit,
     MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
     MenuOpenSettings, MenuPrevImage, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo,
-    MenuToggleStrip, MenuUndo, MenuZoomIn, MenuZoomOut,
+    MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -107,6 +109,9 @@ fn menu_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-m", MenuMinimize, None),
         KeyBinding::new("ctrl-secondary-f", MenuFullscreen, None),
         KeyBinding::new("secondary-,", MenuOpenSettings, None),
+        // ⌥1 / ⌥2 switch workspace presets; ⌘1 stays bound to 1:1 actual size.
+        KeyBinding::new("alt-1", MenuWorkspaceSimple, None),
+        KeyBinding::new("alt-2", MenuWorkspaceBrowse, None),
     ]
 }
 
@@ -168,6 +173,9 @@ fn app_menus() -> Vec<Menu> {
         Menu {
             name: "Window".into(),
             items: vec![
+                MenuItem::action("简洁工作区", MenuWorkspaceSimple),
+                MenuItem::action("浏览工作区", MenuWorkspaceBrowse),
+                MenuItem::separator(),
                 MenuItem::action("最小化", MenuMinimize),
                 MenuItem::action("进入 / 退出全屏", MenuFullscreen),
             ],
@@ -731,6 +739,7 @@ impl ShellView {
     ) {
         if self.state.strip_position() != position {
             self.state.set_strip_position(position);
+            self.prefs.workspace = None;
             self.reveal_selection = true;
             self.sync_prefs(window);
             cx.notify();
@@ -749,6 +758,7 @@ impl ShellView {
     fn apply_scan_scope(&mut self, scope: ScanScope, window: &Window, cx: &mut Context<Self>) {
         if self.state.scan_scope() != scope {
             self.state.set_scan_scope(scope);
+            self.prefs.workspace = None;
             self.state.invalidate_strip();
             self.strip_requested = None;
             self.sync_prefs(window);
@@ -759,9 +769,36 @@ impl ShellView {
     fn apply_grouping(&mut self, grouping: Grouping, window: &Window, cx: &mut Context<Self>) {
         if self.state.grouping() != grouping {
             self.state.set_grouping(grouping);
+            self.prefs.workspace = None;
             self.sync_prefs(window);
             cx.notify();
         }
+    }
+
+    /// Applies a one-click workspace preset (UX-03): changes layout switches only and
+    /// leaves the current image, folder, selection, zoom, uncommitted edits and the
+    /// Tab-controlled right-hand inspector untouched.
+    fn apply_workspace(&mut self, workspace: Workspace, window: &Window, cx: &mut Context<Self>) {
+        let layout = workspace.layout();
+        let scope_changed = layout
+            .scan_scope
+            .is_some_and(|scope| scope != self.state.scan_scope());
+        self.state.set_strip_visible(layout.strip_visible);
+        if let Some(position) = layout.strip_position {
+            self.state.set_strip_position(position);
+        }
+        self.state.set_grouping(layout.grouping);
+        if let Some(scope) = layout.scan_scope {
+            self.state.set_scan_scope(scope);
+        }
+        if scope_changed {
+            self.state.invalidate_strip();
+            self.strip_requested = None;
+        }
+        self.reveal_selection = true;
+        self.prefs.set_workspace(workspace);
+        self.sync_prefs(window);
+        cx.notify();
     }
 
     /// Changes the minimum or maximum zoom independently, keeping the pair valid.
@@ -803,6 +840,17 @@ impl ShellView {
     }
 
     fn dispatch(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::WorkspaceSimple => {
+                self.apply_workspace(Workspace::Simple, window, cx);
+                return;
+            }
+            Command::WorkspaceBrowse => {
+                self.apply_workspace(Workspace::Browse, window, cx);
+                return;
+            }
+            _ => {}
+        }
         if command == Command::OpenSettings {
             self.toggle_settings(cx);
             return;
@@ -852,13 +900,15 @@ impl ShellView {
         if self.state.apply(command) {
             if matches!(
                 command,
-                Command::ToggleSidebar
-                    | Command::ToggleStrip
+                Command::ToggleStrip
                     | Command::CycleStripPosition
-                    | Command::CycleScrollMode
                     | Command::CycleScanScope
                     | Command::ToggleGrouping
             ) {
+                // Manual layout tweaks after a preset customise the workspace without error.
+                self.prefs.workspace = None;
+                self.sync_prefs(window);
+            } else if matches!(command, Command::ToggleSidebar | Command::CycleScrollMode) {
                 self.sync_prefs(window);
             }
             if matches!(command, Command::PrevThumbnail | Command::NextThumbnail) {
@@ -1509,6 +1559,17 @@ impl ShellView {
                 .as_deref()
                 .and_then(Command::from_key)
         });
+        // ⌥1 / ⌥2 fallback when menu key bindings are not active (e.g. non-macOS menus).
+        if event.keystroke.modifiers.alt
+            && let Some(command) = match event.keystroke.key.as_str() {
+                "1" => Some(Command::WorkspaceSimple),
+                "2" => Some(Command::WorkspaceBrowse),
+                _ => None,
+            }
+        {
+            self.dispatch(command, window, cx);
+            return;
+        }
         if let Some(command) = command {
             self.dispatch(command, window, cx);
         }
@@ -1730,6 +1791,56 @@ impl ShellView {
         }
     }
 
+    /// One-click workspace preset switch in the titlebar (UX-03): 简洁 / 浏览.
+    fn workspace_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.prefs.workspace();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_0_5))
+            .p(px(theme::SPACE_0_5))
+            .rounded_md()
+            .bg(rgb(theme::BG_CONTROL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .children(
+                Workspace::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, workspace)| {
+                        let active = current == Some(workspace);
+                        div()
+                            .id(("titlebar-workspace", idx))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(theme::CONTROL_LG))
+                            .px(px(theme::SPACE_2))
+                            .rounded_sm()
+                            .bg(rgb(if active {
+                                theme::BG_CONTROL_ACTIVE
+                            } else {
+                                theme::BG_CONTROL
+                            }))
+                            .cursor_pointer()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(if active {
+                                theme::TEXT_PRIMARY
+                            } else {
+                                theme::TEXT_SECONDARY
+                            }))
+                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                            .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                                this.apply_workspace(workspace, window, cx);
+                            }))
+                            .child(workspace.label())
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// Visible scan-scope switch in the titlebar (OPEN-04): no settings dialog needed
     /// to narrow or widen the folder traversal.
     fn scope_switch(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1867,6 +1978,7 @@ impl ShellView {
                     } else {
                         div().into_any_element()
                     })
+                    .child(self.workspace_switch(cx))
                     .child(self.scope_switch(cx))
                     .child(self.open_button("titlebar-open", "打开", false, cx))
                     .child(
@@ -4331,6 +4443,12 @@ impl Render for ShellView {
             .on_action::<MenuOpenSettings>(cx.listener(|this, _, _window, cx| {
                 this.toggle_settings(cx);
             }))
+            .on_action::<MenuWorkspaceSimple>(cx.listener(|this, _, window, cx| {
+                this.apply_workspace(Workspace::Simple, window, cx);
+            }))
+            .on_action::<MenuWorkspaceBrowse>(cx.listener(|this, _, window, cx| {
+                this.apply_workspace(Workspace::Browse, window, cx);
+            }))
             .on_action::<MenuMinimize>(cx.listener(|_, _, window, _| window.minimize_window()))
             .on_action::<MenuFullscreen>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ToggleFullscreen, window, cx);
@@ -4611,6 +4729,12 @@ mod tests {
             action_count >= 20,
             "expected full menu coverage, got {action_count}"
         );
+        // Workspace presets bind ⌥1 / ⌥2 without stealing ⌘1 (MenuActualSize).
+        assert!(bindings.len() >= 20);
+        assert!(menus[4].items.iter().any(|item| matches!(
+            item,
+            MenuItem::Action { name, .. } if name.as_ref() == "简洁工作区"
+        )));
     }
 
     #[test]

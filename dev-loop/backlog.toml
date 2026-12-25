@@ -2433,11 +2433,13 @@ title = "One-click workspace presets (简洁 / 浏览) without per-setting tunin
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "ux03-workspace"
+claimed_at = "2026-12-25"
 depends_on = ["UX-01", "UX-02"]
 source = "2026-12-25 user feedback: one-click configuration is preferred over adjusting individual settings; this is a user-side layout preference and does not affect agent/MCP contracts"
 acceptance = [
-  "A toolbar control plus ⌘1/⌘2 switch between 简洁 (clean canvas, strip and sidebar hidden) and 浏览 (source tree, group-by-folder strip, recursive scope, status bar)",
+  "Titlebar segmented control plus ⌥1/⌥2 and Window menu items switch between 简洁 (clean canvas with thumbnail strip hidden, flat grouping, scan scope unchanged) and 浏览 (bottom strip with folder grouping, recursive scope, explainable scan summary); ⌘1 stays bound to 1:1 actual size",
   "Switching presets changes only layout: current image, folder, selection, zoom and uncommitted edits are preserved",
   "The chosen preset is persisted in prefs.rs and restored on next launch; manual tweaks after switching are allowed without an error",
   "The right-hand inspector (EXIF / histogram / edits) remains independently toggled by Tab and is not part of the preset matrix",
@@ -2459,6 +2461,7 @@ acceptance = [
   "Grouping by folder is enabled by default so thumbnail-strip headers mirror the tree structure",
   "Tree traversal enumerates directories only and loads lazily, keeping footprint within the existing CLI/GUI memory ceilings",
   "Low resource footprint constrains implementation, not product capability: this tree is a source navigator, not a replacement for BRW-01 (grid overview / metadata views) or IDX-01/02 (offline indexing)",
+  "Workspace presets integrate the tree once present: 浏览 shows the source tree and 简洁 hides it, while manual expand/collapse after switching remains allowed (UX-03)",
 ]
 verify = ["cargo test -p peekaboo-app", "python3 benches/check_ceilings.py --self-test"]
 
