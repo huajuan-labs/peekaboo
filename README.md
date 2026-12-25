@@ -35,7 +35,19 @@ Most image viewers trade your RAM and patience for features you never asked for:
 
 ## Quick start
 
-No prebuilt binaries yet: the first public Apache-2.0 release will ship a macOS `.app`/`.dmg`, a Windows zip and Linux `.tar.gz`/AppImage; the package-manager manifests are already staged in `packaging/`. Until then, build from source with stable Rust (edition 2024):
+### Download and install (snapshot builds)
+
+There is no tagged release yet. Every push to `main` produces 7-day snapshot artifacts in the [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) workflow: open the most recent run that lists the artifact for your platform and download it (GitHub login required; ad-hoc signed on macOS, unsigned elsewhere):
+
+- **macOS** — `Peekaboo-macos-universal`: unzip, drag `Peekaboo.app` into Applications. First launch: right-click → Open (or System Settings → Privacy & Security → Open Anyway).
+- **Windows** — `Peekaboo-windows-x86_64`: unzip and run `Peekaboo\peekaboo-gui.exe`; for the SmartScreen warning choose More info → Run anyway.
+- **Linux** — `Peekaboo-linux-x86_64`: unpack the tarball (CLI and MCP only; the GUI is still a stub).
+
+Tagged `v*` releases will replace snapshots with permanent assets, `SHA256SUMS-*.txt` files and the package-manager manifests staged in `packaging/`.
+
+### Build from source
+
+Or build with stable Rust (edition 2024):
 
 ```bash
 cargo build --release

@@ -35,7 +35,19 @@
 
 ## 快速上手
 
-目前还没有预编译二进制：首个公开的 Apache-2.0 版本将提供 macOS `.app`/`.dmg`、Windows zip 与 Linux `.tar.gz`/AppImage，各包管理器清单已在 `packaging/` 中备好。在此之前，用 stable Rust（edition 2024）从源码构建：
+### 下载安装（快照构建）
+
+目前还没有正式 tag。每次推送到 `main` 都会由 [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) 工作流产出保留 7 天的快照产物：打开最近一次列出你所在平台产物的运行并下载即可（需登录 GitHub；macOS 为 ad-hoc 签名，其余平台未签名）：
+
+- **macOS** —— `Peekaboo-macos-universal`：解压后把 `Peekaboo.app` 拖进「应用程序」。首次打开请右键 → 打开（或 系统设置 → 隐私与安全性 → 仍要打开）。
+- **Windows** —— `Peekaboo-windows-x86_64`：解压后运行 `Peekaboo\peekaboo-gui.exe`；出现 SmartScreen 提示时选「更多信息」→「仍要运行」。
+- **Linux** —— `Peekaboo-linux-x86_64`：解压 tar.gz 即可用（仅 CLI 与 MCP；GUI 仍是占位 stub）。
+
+正式 `v*` 标签发布后，会用永久产物、`SHA256SUMS-*.txt` 与已在 `packaging/` 备好的包管理器清单取代快照。
+
+### 从源码构建
+
+也可以用 stable Rust（edition 2024）从源码构建：
 
 ```bash
 cargo build --release
