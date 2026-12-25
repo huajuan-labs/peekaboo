@@ -30,9 +30,9 @@ use crate::edit_export;
 #[cfg(target_os = "macos")]
 use crate::macos_imageio;
 use crate::parent_dir;
+use crate::pinch;
 use crate::plugins;
 use crate::settings::{self, SettingsSection};
-#[cfg(target_os = "macos")]
 use crate::state::zoom_factor_from_magnification;
 use crate::state::{
     Command, Grouping, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition,
@@ -223,6 +223,7 @@ pub fn run(
     state.set_scroll_mode(resolved.scroll_mode);
     state.set_scan_scope(resolved.scan_scope);
     state.set_grouping(resolved.grouping);
+    state.set_zoom_bounds(resolved.zoom_min_pct, resolved.zoom_max_pct);
     state.set_sidebar_visible(resolved.sidebar_visible);
     let initial_prefs = loaded_prefs.prefs;
     let saved_bounds = resolved.window_bounds;
@@ -265,14 +266,9 @@ pub fn run(
             }
         })
         .detach();
-        #[cfg(target_os = "macos")]
         {
-            let app = cx.to_async();
-            if !crate::mac_magnify::install(app) {
-                eprintln!("peekaboo-gui: could not install trackpad magnify monitor");
-            }
             cx.on_app_quit(|_cx| async {
-                crate::mac_magnify::uninstall();
+                crate::pinch::uninstall();
             })
             .detach();
         }
@@ -304,6 +300,9 @@ pub fn run(
                 let os_open = Arc::clone(&os_open_paths);
                 if state.immersive() {
                     window.toggle_fullscreen();
+                }
+                if !crate::pinch::install(cx.to_async(), window) {
+                    eprintln!("peekaboo-gui: could not install trackpad pinch bridge");
                 }
                 cx.new(|cx| {
                     let mut view = ShellView::new(state, cache, cx);
@@ -359,7 +358,6 @@ struct ShellView {
     /// Window coordinates of the last mouse-down while dragging the canvas.
     drag_last: Option<Point<Pixels>>,
     /// Last pointer position in window logical pixels; anchors native pinch zoom.
-    #[cfg(target_os = "macos")]
     last_mouse_position: Option<Point<Pixels>>,
     /// Paths delivered via macOS LaunchServices / OS file association (`open -a`, Finder).
     os_open_paths: Option<Arc<std::sync::Mutex<Vec<PathBuf>>>>,
@@ -433,7 +431,6 @@ impl ShellView {
             histogram_epoch: 0,
             reveal_selection: false,
             drag_last: None,
-            #[cfg(target_os = "macos")]
             last_mouse_position: None,
             os_open_paths: None,
             immersive_reveal: false,
@@ -670,6 +667,8 @@ impl ShellView {
         self.prefs.set_scroll_mode(self.state.scroll_mode());
         self.prefs.set_scan_scope(self.state.scan_scope());
         self.prefs.set_grouping(self.state.grouping());
+        let (zoom_min, zoom_max) = self.state.zoom_bounds_pct();
+        self.prefs.set_zoom_bounds(zoom_min, zoom_max);
         self.prefs.sidebar_visible = Some(self.state.sidebar_visible());
         self.capture_window_bounds(window);
         self.last_prefs_save = Some(Instant::now());
@@ -678,12 +677,12 @@ impl ShellView {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    /// Applies macOS trackpad magnify deltas captured by the native event monitor
-    /// (GPUI 0.2.2 never translates `NSEventTypeMagnify`). Pinch always zooms,
-    /// independent of `ScrollMode`, anchored at the pointer or canvas centre.
+    /// Applies native trackpad pinch deltas captured by the platform bridge
+    /// (macOS `NSEventTypeMagnify` monitor; Windows Precision Touchpad
+    /// `MK_CONTROL` wheel subclass). Pinch always zooms, independent of
+    /// `ScrollMode`, anchored at the pointer or canvas centre.
     fn apply_pending_magnify(&mut self) {
-        let deltas = crate::mac_magnify::take_pending();
+        let deltas = pinch::take_pending();
         if deltas.is_empty() || self.settings_open {
             return;
         }
@@ -765,6 +764,20 @@ impl ShellView {
         }
     }
 
+    /// Changes the minimum or maximum zoom independently, keeping the pair valid.
+    fn apply_zoom_bound(
+        &mut self,
+        min_pct: u32,
+        max_pct: u32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.set_zoom_bounds(min_pct, max_pct) {
+            self.sync_prefs(window);
+            cx.notify();
+        }
+    }
+
     /// Restores built-in view defaults from the About page (UX-02); the recent list is
     /// kept. Window bounds are cleared from the file but the current frame stays until
     /// the next move or resize.
@@ -775,6 +788,8 @@ impl ShellView {
         self.state.set_scroll_mode(defaults.scroll_mode);
         self.state.set_scan_scope(defaults.scan_scope);
         self.state.set_grouping(defaults.grouping);
+        self.state
+            .set_zoom_bounds(defaults.zoom_min_pct, defaults.zoom_max_pct);
         self.state.set_sidebar_visible(defaults.sidebar_visible);
         self.state.invalidate_strip();
         self.strip_requested = None;
@@ -1533,10 +1548,7 @@ impl ShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(target_os = "macos")]
-        {
-            self.last_mouse_position = Some(event.position);
-        }
+        self.last_mouse_position = Some(event.position);
         if self.state.immersive() {
             let y = event.position.y.to_f64() as f32;
             let reveal = y <= theme::TITLEBAR_HEIGHT + theme::SPACE_3;
@@ -1666,7 +1678,10 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // macOS delivers trackpad magnification as a ctrl-modified scroll wheel event.
+        // Ctrl-modified wheel is the explicit zoom gesture (and the fallback on
+        // platforms without a native pinch bridge, e.g. Linux). Real trackpad
+        // pinches are consumed earlier by the native `pinch` bridge and never
+        // reach this handler.
         let pinch = event.modifiers.control;
         let (delta_x, delta_y) = match event.delta {
             ScrollDelta::Pixels(p) => (p.x.to_f64() as f32, p.y.to_f64() as f32),
@@ -2139,10 +2154,11 @@ impl ShellView {
     }
 
     fn settings_interaction(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (zoom_min, zoom_max) = self.state.zoom_bounds_pct();
         vec![
             self.settings_card(
                 "滚轮与触控板",
-                Some("选择滚轮 / 双指滚动在画布上的作用；按 W 可在三种模式间快速切换。"),
+                Some("选择滚轮 / 双指滚动在画布上的作用；按 W 可在三种模式间快速切换。双指捏合始终缩放，不受此模式影响。"),
                 vec![self.settings_choice_group(
                     "settings-scroll-mode",
                     &settings::SCROLL_MODES,
@@ -2152,10 +2168,37 @@ impl ShellView {
                 )],
             ),
             self.settings_card(
+                "缩放范围",
+                Some("设置允许的最小与最大缩放倍率；所有滚轮、捏合与快捷键缩放都限制在此范围内。"),
+                vec![
+                    self.settings_choice_group(
+                        "settings-zoom-min",
+                        &settings::ZOOM_MIN_CHOICES,
+                        zoom_min,
+                        cx,
+                        |this, min, window, cx| {
+                            let (_, max) = this.state.zoom_bounds_pct();
+                            this.apply_zoom_bound(min, max, window, cx)
+                        },
+                    ),
+                    self.settings_choice_group(
+                        "settings-zoom-max",
+                        &settings::ZOOM_MAX_CHOICES,
+                        zoom_max,
+                        cx,
+                        |this, max, window, cx| {
+                            let (min, _) = this.state.zoom_bounds_pct();
+                            this.apply_zoom_bound(min, max, window, cx)
+                        },
+                    ),
+                ],
+            ),
+            self.settings_card(
                 "手势速查",
                 None,
                 vec![
                     info_row("滚轮 / 双指滚动", "按上方所选模式".to_string()).into_any_element(),
+                    info_row("双指捏合", "以指针为中心连续缩放".to_string()).into_any_element(),
                     info_row("缩放", "+ / − 键，或按住修饰键滚动".to_string()).into_any_element(),
                     info_row("平移", "拖拽画布，或按方向键".to_string()).into_any_element(),
                     info_row("适应 / 1:1", "空格 / 1".to_string()).into_any_element(),
@@ -4127,7 +4170,6 @@ fn file_url_to_path(url: &str) -> Option<PathBuf> {
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prune_recent_if_needed(cx);
-        #[cfg(target_os = "macos")]
         self.apply_pending_magnify();
         if let Some(queue) = &self.os_open_paths {
             let paths = std::mem::take(&mut *queue.lock().expect("os open queue lock"));

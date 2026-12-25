@@ -257,11 +257,31 @@ pub fn zoom_factor_from_scroll(delta_y: f32, precise: bool, pinch: bool) -> f32 
     (delta_y * sensitivity).clamp(-1.0, 1.0).exp()
 }
 
-/// Converts a macOS trackpad `NSEvent.magnification` delta into a zoom multiplier.
-/// Apple reports the change in scale, so `exp(mag * k)` gives smooth exponential
+/// Converts a native trackpad pinch delta into a zoom multiplier.
+/// The OS reports the change in scale, so `exp(mag * k)` gives smooth exponential
 /// zoom; the per-event clamp prevents a single spike from jumping the viewport.
 pub fn zoom_factor_from_magnification(magnification: f32) -> f32 {
     (magnification * 1.2).clamp(-0.4, 0.4).exp()
+}
+
+/// Hard bounds for the user-configurable zoom range, in percent.
+pub const ZOOM_MIN_PCT_FLOOR: u32 = 1;
+pub const ZOOM_MIN_PCT_CEIL: u32 = 100;
+pub const ZOOM_MAX_PCT_FLOOR: u32 = 100;
+pub const ZOOM_MAX_PCT_CEIL: u32 = 6400;
+/// Built-in zoom range: 2% – 800%, matching `core::viewport` defaults.
+pub const DEFAULT_ZOOM_MIN_PCT: u32 = 2;
+pub const DEFAULT_ZOOM_MAX_PCT: u32 = 800;
+
+/// Validates a zoom range in percent and returns `(min_zoom, max_zoom)` factors.
+pub fn valid_zoom_bounds(min_pct: u32, max_pct: u32) -> Option<(f32, f32)> {
+    if !(ZOOM_MIN_PCT_FLOOR..=ZOOM_MIN_PCT_CEIL).contains(&min_pct)
+        || !(ZOOM_MAX_PCT_FLOOR..=ZOOM_MAX_PCT_CEIL).contains(&max_pct)
+        || min_pct >= max_pct
+    {
+        return None;
+    }
+    Some((min_pct as f32 / 100.0, max_pct as f32 / 100.0))
 }
 
 /// One discoverable shortcut: displayed in the sidebar and dispatched by the shell.
@@ -502,6 +522,9 @@ pub struct ShellState {
     scan_scope: ScanScope,
     /// Whether folder separators are shown in the strip.
     grouping: Grouping,
+    /// Configurable zoom range as factors (default `MIN_ZOOM` .. `MAX_ZOOM`).
+    zoom_min: f32,
+    zoom_max: f32,
     /// Non-destructive edit parameters (EDIT-02): brightness/contrast/grayscale.
     edit_adjust: Adjust,
     /// Crop / mosaic ops in source-image pixels, applied after the adjust.
@@ -585,6 +608,8 @@ impl ShellState {
             immersive: false,
             scan_scope: ScanScope::Folder,
             grouping: Grouping::Flat,
+            zoom_min: MIN_ZOOM,
+            zoom_max: MAX_ZOOM,
             edit_adjust: DEFAULT_ADJUST,
             edit_ops: Vec::new(),
             edit_undo: Vec::new(),
@@ -1160,8 +1185,8 @@ impl ShellState {
             factor,
             Some(anchor_logical),
             canvas_logical,
-            MIN_ZOOM,
-            MAX_ZOOM,
+            self.zoom_min,
+            self.zoom_max,
         );
         self.viewport.clamp_center(
             image_w,
@@ -1270,16 +1295,26 @@ impl ShellState {
         );
         let before = self.viewport;
         match command {
-            Command::Fit => self
-                .viewport
-                .fit(image_w, image_h, fb_w, fb_h, self.scale_factor),
-            Command::ActualSize => self.viewport.actual_size(),
-            Command::ZoomIn => self
-                .viewport
-                .zoom_at(1.25, None, (0.0, 0.0), MIN_ZOOM, MAX_ZOOM),
-            Command::ZoomOut => self
-                .viewport
-                .zoom_at(0.8, None, (0.0, 0.0), MIN_ZOOM, MAX_ZOOM),
+            Command::Fit => self.viewport.fit_bounded(
+                image_w,
+                image_h,
+                fb_w,
+                fb_h,
+                self.scale_factor,
+                (self.zoom_min, self.zoom_max),
+            ),
+            Command::ActualSize => {
+                self.viewport.actual_size();
+                self.viewport.zoom = self.viewport.zoom.clamp(self.zoom_min, self.zoom_max);
+            }
+            Command::ZoomIn => {
+                self.viewport
+                    .zoom_at(1.25, None, (0.0, 0.0), self.zoom_min, self.zoom_max)
+            }
+            Command::ZoomOut => {
+                self.viewport
+                    .zoom_at(0.8, None, (0.0, 0.0), self.zoom_min, self.zoom_max)
+            }
             Command::RotateCw => self.viewport.rotate_cw(),
             Command::PrevThumbnail
             | Command::NextThumbnail
@@ -1699,6 +1734,39 @@ impl ShellState {
         (self.viewport.zoom * 100.0).round() as i32
     }
 
+    /// Configured zoom range in percent.
+    pub fn zoom_bounds_pct(&self) -> (u32, u32) {
+        (
+            (self.zoom_min * 100.0).round() as u32,
+            (self.zoom_max * 100.0).round() as u32,
+        )
+    }
+
+    /// Updates the zoom range, clamping the current zoom and centring the view.
+    /// Returns `false` for invalid or unchanged bounds.
+    pub fn set_zoom_bounds(&mut self, min_pct: u32, max_pct: u32) -> bool {
+        let Some((min, max)) = valid_zoom_bounds(min_pct, max_pct) else {
+            return false;
+        };
+        if (min, max) == (self.zoom_min, self.zoom_max) {
+            return false;
+        }
+        self.zoom_min = min;
+        self.zoom_max = max;
+        self.viewport.zoom = self.viewport.zoom.clamp(min, max);
+        if let Some(info) = &self.info {
+            self.viewport.clamp_center(
+                info.width,
+                info.height,
+                self.framebuffer.width(),
+                self.framebuffer.height(),
+                self.scale_factor,
+            );
+        }
+        self.dirty = true;
+        true
+    }
+
     pub fn framebuffer_mb(&self) -> f64 {
         self.framebuffer.rgba().len() as f64 / (1024.0 * 1024.0)
     }
@@ -2061,6 +2129,43 @@ mod tests {
         assert_eq!(scroll_navigation_step(2.0, 0.0, false, &mut accum), 1);
         let mut accum = 0.0;
         assert_eq!(scroll_navigation_step(0.0, -2.0, false, &mut accum), -1);
+    }
+
+    #[test]
+    fn zoom_bounds_clamp_all_zoom_operations_and_reject_invalid_ranges() {
+        assert!(valid_zoom_bounds(2, 800).is_some());
+        assert!(valid_zoom_bounds(2, 3200).is_some());
+        assert_eq!(valid_zoom_bounds(0, 800), None);
+        assert_eq!(valid_zoom_bounds(800, 800), None);
+        assert_eq!(valid_zoom_bounds(200, 100), None);
+        assert_eq!(valid_zoom_bounds(2, 6401), None);
+        assert_eq!(valid_zoom_bounds(101, 800), None);
+        assert_eq!(valid_zoom_bounds(2, 99), None);
+
+        let dir = prepared_fixture("zoom-bounds");
+        let mut state = ShellState::new(Profile::Default);
+        state.open_prepared(&dir).unwrap();
+        state.set_canvas(400, 300, 1.0);
+        state.render_frame();
+        assert_eq!(state.zoom_bounds_pct(), (2, 800));
+        assert!(state.set_zoom_bounds(5, 3200));
+        assert_eq!(state.zoom_bounds_pct(), (5, 3200));
+        assert!(!state.set_zoom_bounds(5, 3200));
+        assert!(!state.set_zoom_bounds(10, 5));
+
+        while state.apply(Command::ZoomIn) {}
+        assert_eq!(state.zoom_percent(), 3200);
+        assert!(!state.apply(Command::ZoomIn));
+        while state.apply(Command::ZoomOut) {}
+        assert_eq!(state.zoom_percent(), 5);
+        assert!(!state.apply(Command::ZoomOut));
+        assert!(state.zoom_at_pointer(100.0, (100.0, 100.0)));
+        assert_eq!(state.zoom_percent(), 500);
+        assert!(state.zoom_at_pointer(100.0, (100.0, 100.0)));
+        assert_eq!(state.zoom_percent(), 3200);
+        assert!(state.set_zoom_bounds(2, 800));
+        assert_eq!(state.zoom_percent(), 800);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

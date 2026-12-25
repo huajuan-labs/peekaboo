@@ -2537,3 +2537,22 @@ acceptance = [
   "Unit tests cover cache hit / miss / eviction, stale-epoch discard, selection preservation across a scope switch, and Library TTL / refresh behaviour (platform-gated where required)",
 ]
 verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 benches/check_ceilings.py --self-test"]
+
+[[requirement]]
+id = "UX-08"
+title = "Configurable zoom bounds and consistent native trackpad pinch across macOS and Windows"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "in_progress"
+session = "root@wudingdeMacdeMacBook-Pro.local"
+claimed_at = "2026-12-25"
+source = "2026-12-25 user request: 上下限这个能设置吗？还有触摸板这个我还是希望多端都能有同样丝滑的体验"
+acceptance = [
+  "The zoom range (minimum 1–100%, maximum 100–6400%, min < max) is configurable from the settings 交互 page as presets and persisted in prefs.rs; invalid ranges are ignored with a warning and restored defaults reset the range",
+  "Every zoom path (wheel, pinch, +/−, fit, 1:1) is clamped to the configured bounds, and narrowing the range clamps the current zoom immediately",
+  "Trackpad pinch zooms anchored at the pointer with the same exponential, per-event-clamped curve on macOS (NSEventTypeMagnify monitor) and Windows (Precision Touchpad WM_MOUSEWHEEL + MK_CONTROL subclass), independent of the configured scroll mode",
+  "A shared pinch queue feeds both platform backends; the Windows subclass consumes only Ctrl-modified wheel messages and forwards every other message to GPUI's original window procedure",
+  "Unit tests cover zoom-bound validation/clamping across all zoom operations, preferences round-trip/reset, the shared delta queue and the Windows wheel-delta conversion; cargo fmt/clippy/test and the audit/theme/packaging/ceiling gates stay green",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 design/gen_theme.py --check"]

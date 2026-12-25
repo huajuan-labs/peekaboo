@@ -8,7 +8,10 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::state::{Grouping, ScanScope, ScrollMode, StripPosition, ViewConfig};
+use crate::state::{
+    DEFAULT_ZOOM_MAX_PCT, DEFAULT_ZOOM_MIN_PCT, Grouping, ScanScope, ScrollMode, StripPosition,
+    ViewConfig, valid_zoom_bounds,
+};
 
 /// Name of the preferences file inside the platform config directory.
 pub const PREFERENCES_FILE: &str = "preferences.json";
@@ -94,6 +97,9 @@ pub struct Preferences {
     pub scan_scope: Option<String>,
     /// One of [`GROUPING_TOKENS`].
     pub grouping: Option<String>,
+    /// Configured zoom range in percent (1..=100 and 100..=6400, min < max).
+    pub zoom_min_pct: Option<u32>,
+    pub zoom_max_pct: Option<u32>,
     pub sidebar_visible: Option<bool>,
     pub window_bounds: Option<WindowBounds>,
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
@@ -154,16 +160,28 @@ impl Preferences {
         self.grouping = Some(grouping_token(grouping).to_string());
     }
 
+    /// Stores a validated zoom range in percent.
+    pub fn set_zoom_bounds(&mut self, min_pct: u32, max_pct: u32) -> bool {
+        if valid_zoom_bounds(min_pct, max_pct).is_none() {
+            return false;
+        }
+        self.zoom_min_pct = Some(min_pct);
+        self.zoom_max_pct = Some(max_pct);
+        true
+    }
+
     /// Clears the persisted view preferences (strip visibility and position, wheel
-    /// mode, scan scope, grouping, sidebar visibility and window bounds) so the next
-    /// launch uses built-in defaults. The recent list is kept. Returns `true` when
-    /// anything was cleared.
+    /// mode, scan scope, grouping, zoom bounds, sidebar visibility and window bounds)
+    /// so the next launch uses built-in defaults. The recent list is kept. Returns
+    /// `true` when anything was cleared.
     pub fn reset_view_settings(&mut self) -> bool {
         let changed = self.strip_visible.is_some()
             || self.strip_position.is_some()
             || self.scroll_mode.is_some()
             || self.scan_scope.is_some()
             || self.grouping.is_some()
+            || self.zoom_min_pct.is_some()
+            || self.zoom_max_pct.is_some()
             || self.sidebar_visible.is_some()
             || self.window_bounds.is_some();
         self.strip_visible = None;
@@ -171,6 +189,8 @@ impl Preferences {
         self.scroll_mode = None;
         self.scan_scope = None;
         self.grouping = None;
+        self.zoom_min_pct = None;
+        self.zoom_max_pct = None;
         self.sidebar_visible = None;
         self.window_bounds = None;
         changed
@@ -214,7 +234,7 @@ impl Preferences {
     ///
     /// Precedence: explicit CLI flag > persisted value > built-in default.
     /// Built-in defaults: strip visible, bottom; wheel smart; scope recursive
-    /// (OPEN-04); grouping flat; sidebar hidden; no forced window bounds.
+    /// (OPEN-04); grouping flat; zoom 2%–800%; sidebar hidden; no forced window bounds.
     /// A persisted `strip_position: "none"` hides the strip unless overridden.
     /// This is pure: CLI overrides never rewrite the persisted file.
     pub fn resolve(&self, cli: &CliOverrides) -> ResolvedPreferences {
@@ -245,6 +265,8 @@ impl Preferences {
                 .grouping
                 .or_else(|| self.grouping())
                 .unwrap_or(defaults.grouping),
+            zoom_min_pct: self.zoom_min_pct.unwrap_or(defaults.zoom_min_pct),
+            zoom_max_pct: self.zoom_max_pct.unwrap_or(defaults.zoom_max_pct),
             sidebar_visible: cli
                 .sidebar_visible
                 .or(self.sidebar_visible)
@@ -273,6 +295,12 @@ impl Preferences {
         }
         if let Some(value) = &self.grouping {
             fields.push(format!("\"grouping\": {}", json_string(value)));
+        }
+        if let (Some(min), Some(max)) = (self.zoom_min_pct, self.zoom_max_pct)
+            && valid_zoom_bounds(min, max).is_some()
+        {
+            fields.push(format!("\"zoom_min_pct\": {min}"));
+            fields.push(format!("\"zoom_max_pct\": {max}"));
         }
         if let Some(value) = self.sidebar_visible {
             fields.push(format!("\"sidebar_visible\": {value}"));
@@ -389,6 +417,8 @@ pub struct ResolvedPreferences {
     pub scroll_mode: ScrollMode,
     pub scan_scope: ScanScope,
     pub grouping: Grouping,
+    pub zoom_min_pct: u32,
+    pub zoom_max_pct: u32,
     pub sidebar_visible: bool,
     pub window_bounds: Option<WindowBounds>,
 }
@@ -401,6 +431,8 @@ impl Default for ResolvedPreferences {
             scroll_mode: ScrollMode::Smart,
             scan_scope: ScanScope::Recursive,
             grouping: Grouping::Flat,
+            zoom_min_pct: DEFAULT_ZOOM_MIN_PCT,
+            zoom_max_pct: DEFAULT_ZOOM_MAX_PCT,
             sidebar_visible: false,
             window_bounds: None,
         }
@@ -521,6 +553,12 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "grouping" => reader
                     .parse_token(GROUPING_TOKENS, "grouping")
                     .map(|value| prefs.grouping = Some(value)),
+                "zoom_min_pct" => reader
+                    .parse_u32()
+                    .map(|value| prefs.zoom_min_pct = Some(value)),
+                "zoom_max_pct" => reader
+                    .parse_u32()
+                    .map(|value| prefs.zoom_max_pct = Some(value)),
                 "sidebar_visible" => reader
                     .parse_bool()
                     .map(|value| prefs.sidebar_visible = Some(value)),
@@ -556,6 +594,15 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
     if reader.pos != reader.src.len() {
         return Err("trailing characters after preferences object".to_string());
     }
+    if let (Some(min), Some(max)) = (prefs.zoom_min_pct, prefs.zoom_max_pct)
+        && valid_zoom_bounds(min, max).is_none()
+    {
+        warnings.push(
+            "ignored invalid zoom range (min must be 1–100%, max 100–6400%, min < max)".to_string(),
+        );
+        prefs.zoom_min_pct = None;
+        prefs.zoom_max_pct = None;
+    }
     let warning = if warnings.is_empty() {
         None
     } else {
@@ -572,6 +619,8 @@ fn is_known_key(key: &str) -> bool {
             | "scroll_mode"
             | "scan_scope"
             | "grouping"
+            | "zoom_min_pct"
+            | "zoom_max_pct"
             | "sidebar_visible"
             | "window_bounds"
             | "recent"
@@ -740,6 +789,19 @@ impl<'a> JsonReader<'a> {
         } else {
             Err("expected boolean".to_string())
         }
+    }
+
+    fn parse_u32(&mut self) -> Result<u32, String> {
+        let start = self.pos;
+        if !matches!(self.peek(), Some(b'0'..=b'9')) {
+            return Err("expected non-negative integer".to_string());
+        }
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        self.src[start..self.pos]
+            .parse::<u32>()
+            .map_err(|_| "expected integer in 0..=4294967295".to_string())
     }
 
     fn parse_number(&mut self) -> Result<f64, String> {
@@ -985,6 +1047,8 @@ mod tests {
             scroll_mode: Some("navigate".to_string()),
             scan_scope: Some("recursive".to_string()),
             grouping: Some("folder".to_string()),
+            zoom_min_pct: Some(5),
+            zoom_max_pct: Some(1600),
             sidebar_visible: Some(true),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
@@ -1181,6 +1245,44 @@ mod tests {
         assert_eq!(loaded.prefs.strip_position(), None);
         assert_eq!(loaded.prefs.scroll_mode.as_deref(), Some("smart"));
         assert_eq!(loaded.prefs.scroll_mode(), Some(ScrollMode::Smart));
+    }
+
+    #[test]
+    fn zoom_bounds_persist_validate_and_reset() {
+        let dir = TempDir::new("zoom-bounds");
+        let mut prefs = Preferences::default();
+        assert!(!prefs.set_zoom_bounds(800, 800));
+        assert!(!prefs.set_zoom_bounds(2, 50));
+        assert!(prefs.set_zoom_bounds(5, 3200));
+        prefs.save_to_dir(dir.path()).unwrap();
+        let mut loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.prefs.zoom_min_pct, Some(5));
+        assert_eq!(loaded.prefs.zoom_max_pct, Some(3200));
+        let resolved = loaded.prefs.resolve(&CliOverrides::default());
+        assert_eq!((resolved.zoom_min_pct, resolved.zoom_max_pct), (5, 3200));
+        assert!(loaded.prefs.reset_view_settings());
+        assert_eq!(loaded.prefs.zoom_min_pct, None);
+        assert_eq!(loaded.prefs.zoom_max_pct, None);
+
+        std::fs::write(
+            dir.path().join(PREFERENCES_FILE),
+            r#"{"zoom_min_pct": 50, "zoom_max_pct": 10}"#,
+        )
+        .unwrap();
+        let bad = Preferences::load_from_dir(dir.path());
+        assert!(bad.warning.is_some());
+        assert_eq!(bad.prefs.zoom_min_pct, None);
+        assert_eq!(bad.prefs.zoom_max_pct, None);
+
+        std::fs::write(
+            dir.path().join(PREFERENCES_FILE),
+            r#"{"zoom_min_pct": 2, "zoom_max_pct": 2400}"#,
+        )
+        .unwrap();
+        let custom = Preferences::load_from_dir(dir.path());
+        assert_eq!(custom.warning, None);
+        assert!(custom.prefs.to_json().contains("\"zoom_max_pct\": 2400"));
     }
 
     #[test]

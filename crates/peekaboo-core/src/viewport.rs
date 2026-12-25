@@ -335,6 +335,29 @@ impl Viewport {
         fb_h: u32,
         scale_factor: f32,
     ) -> f32 {
+        self.fit_zoom_bounded(
+            image_w,
+            image_h,
+            fb_w,
+            fb_h,
+            scale_factor,
+            (MIN_ZOOM, MAX_ZOOM),
+        )
+    }
+
+    /// Fit zoom clamped to caller-supplied bounds (used by the configurable
+    /// zoom range in the viewer shell). `zoom_range` is `(min_zoom, max_zoom)`
+    /// with `min_zoom <= max_zoom`.
+    pub fn fit_zoom_bounded(
+        &self,
+        image_w: u32,
+        image_h: u32,
+        fb_w: u32,
+        fb_h: u32,
+        scale_factor: f32,
+        zoom_range: (f32, f32),
+    ) -> f32 {
+        let (min_zoom, max_zoom) = zoom_range;
         let (disp_w, disp_h) = if self.rotation.swaps_axes() {
             (image_h, image_w)
         } else {
@@ -342,12 +365,32 @@ impl Viewport {
         };
         let sx = fb_w as f32 / scale_factor / disp_w.max(1) as f32;
         let sy = fb_h as f32 / scale_factor / disp_h.max(1) as f32;
-        sx.min(sy).clamp(MIN_ZOOM, MAX_ZOOM)
+        sx.min(sy).clamp(min_zoom, max_zoom)
     }
 
     /// Fit the whole image in the framebuffer and centre it (rotation is kept).
     pub fn fit(&mut self, image_w: u32, image_h: u32, fb_w: u32, fb_h: u32, scale_factor: f32) {
-        self.zoom = self.fit_zoom(image_w, image_h, fb_w, fb_h, scale_factor);
+        self.fit_bounded(
+            image_w,
+            image_h,
+            fb_w,
+            fb_h,
+            scale_factor,
+            (MIN_ZOOM, MAX_ZOOM),
+        );
+    }
+
+    /// Fit with caller-supplied zoom bounds, centring the image (rotation is kept).
+    pub fn fit_bounded(
+        &mut self,
+        image_w: u32,
+        image_h: u32,
+        fb_w: u32,
+        fb_h: u32,
+        scale_factor: f32,
+        zoom_range: (f32, f32),
+    ) {
+        self.zoom = self.fit_zoom_bounded(image_w, image_h, fb_w, fb_h, scale_factor, zoom_range);
         self.center_x = image_w as f32 * 0.5;
         self.center_y = image_h as f32 * 0.5;
     }
@@ -482,6 +525,24 @@ mod tests {
             Rotation::Cw180,
             Rotation::Cw270,
         ]
+    }
+
+    #[test]
+    fn fit_zoom_bounded_respects_configured_limits() {
+        let vp = Viewport::new(100, 100);
+        assert_eq!(
+            vp.fit_zoom_bounded(100, 100, 100, 100, 1.0, (0.05, 32.0)),
+            1.0
+        );
+        assert_eq!(vp.fit_zoom_bounded(100, 100, 10, 10, 1.0, (0.5, 32.0)), 0.5);
+        assert_eq!(
+            vp.fit_zoom_bounded(100, 100, 3200, 3200, 1.0, (0.05, 16.0)),
+            16.0
+        );
+        let mut vp = Viewport::new(100, 100);
+        vp.fit_bounded(100, 100, 3200, 3200, 1.0, (0.05, 16.0));
+        assert_eq!(vp.zoom, 16.0);
+        assert_eq!((vp.center_x, vp.center_y), (50.0, 50.0));
     }
 
     #[test]

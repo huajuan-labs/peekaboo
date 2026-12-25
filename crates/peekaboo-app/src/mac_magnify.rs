@@ -1,13 +1,13 @@
-//! macOS trackpad pinch (magnify) bridge.
+//! macOS trackpad pinch (magnify) backend.
 //!
 //! GPUI 0.2.2's macOS backend translates `NSScrollWheel` but never
 //! `NSEventTypeMagnify`, so a real two-finger pinch never reached the shell.
-//! This module installs a local `NSEvent` monitor for `NSEventMaskMagnify`,
-//! records each `magnification` delta in a shared queue, and schedules a
-//! coalesced GPUI redraw on the main thread so the shell can apply anchored
-//! zoom. It uses only system Objective-C / libSystem functions already present
-//! on macOS — no new crate dependency, no network, no files, no background
-//! polling.
+//! This backend installs a local `NSEvent` monitor for `NSEventMaskMagnify`,
+//! records each `magnification` delta in the shared [`crate::pinch`] queue, and
+//! schedules a coalesced GPUI redraw on the main thread so the shell can apply
+//! anchored zoom. It uses only system Objective-C / libSystem functions already
+//! present on macOS — no new crate dependency, no network, no files, no
+//! background polling.
 
 #![cfg(target_os = "macos")]
 
@@ -15,9 +15,10 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::{Mutex, MutexGuard};
 
-use gpui::AsyncApp;
+use gpui::{AsyncApp, Window};
+
+use crate::pinch::record_magnification;
 
 /// `NSEventTypeMagnify = 30`, `NSEventMaskMagnify = 1 << 30` (AppKit `NSEvent.h`).
 const NSEVENT_MASK_MAGNIFY: u64 = 1 << 30;
@@ -81,21 +82,15 @@ static MAGNIFY_BLOCK: Block = Block {
 
 static MONITOR: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static REFRESH_SCHEDULED: AtomicBool = AtomicBool::new(false);
-/// AppKit may invoke the local monitor off the main thread; keep deltas shared.
-static PENDING: Mutex<Vec<f32>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// `AsyncApp` is !Send, so it stays on the main thread where `install` runs.
     static APP: RefCell<Option<AsyncApp>> = const { RefCell::new(None) };
 }
 
-fn lock_pending() -> MutexGuard<'static, Vec<f32>> {
-    PENDING.lock().unwrap_or_else(|err| err.into_inner())
-}
-
 /// Installs the local magnify event monitor. Called once on the main thread
 /// inside `app.run` with `cx.to_async()`. Returns `true` on success.
-pub fn install(app: AsyncApp) -> bool {
+pub(super) fn install(app: AsyncApp, _window: &Window) -> bool {
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     install_monitor()
 }
@@ -121,7 +116,7 @@ fn install_monitor() -> bool {
 }
 
 /// Removes the monitor on app quit.
-pub fn uninstall() {
+pub(super) fn uninstall() {
     unsafe {
         let monitor = MONITOR.swap(ptr::null_mut(), Ordering::Relaxed);
         if !monitor.is_null() {
@@ -133,21 +128,15 @@ pub fn uninstall() {
         }
     }
     REFRESH_SCHEDULED.store(false, Ordering::Relaxed);
-    lock_pending().clear();
     APP.with(|slot| *slot.borrow_mut() = None);
 }
 
-/// Drains magnification deltas recorded since the last render.
-pub fn take_pending() -> Vec<f32> {
-    std::mem::take(&mut *lock_pending())
-}
-
 /// Queues one magnification delta and schedules a coalesced redraw.
-fn record_magnification(magnification: f64) {
+fn record_and_schedule(magnification: f64) {
     if !magnification.is_finite() || magnification == 0.0 {
         return;
     }
-    lock_pending().push(magnification as f32);
+    record_magnification(magnification as f32);
     // Schedule on the main dispatch queue so the !Send AsyncApp is only ever
     // touched on the main thread, outside GPUI's synchronous event dispatch.
     if REFRESH_SCHEDULED.swap(true, Ordering::Relaxed) {
@@ -186,7 +175,7 @@ unsafe extern "C" fn handle_magnify(_block: *const Block, event: Id) -> Id {
         let sel_magnification = sel_registerName(c"magnification".as_ptr());
         let get_magnification: unsafe extern "C" fn(Id, Sel) -> f64 =
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
-        record_magnification(get_magnification(event, sel_magnification));
+        record_and_schedule(get_magnification(event, sel_magnification));
         // Consume the event: GPUI 0.2.2 has no NSEventTypeMagnify translation.
         ptr::null_mut()
     }
@@ -202,17 +191,5 @@ mod tests {
         assert!(!MONITOR.load(Ordering::Relaxed).is_null());
         uninstall();
         assert!(MONITOR.load(Ordering::Relaxed).is_null());
-    }
-
-    #[test]
-    fn magnification_queue_drains_and_ignores_non_finite_values() {
-        let _ = take_pending();
-        record_magnification(0.02);
-        record_magnification(-0.03);
-        record_magnification(0.0);
-        record_magnification(f64::NAN);
-        record_magnification(f64::INFINITY);
-        assert_eq!(take_pending(), vec![0.02, -0.03]);
-        assert!(take_pending().is_empty());
     }
 }

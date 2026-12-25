@@ -8,9 +8,9 @@
 mod assoc_handoff;
 mod codec_bridge;
 mod edit_export;
-#[cfg(target_os = "macos")]
-mod mac_magnify;
 mod macos_imageio;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod pinch;
 mod plugins;
 mod prefs;
 mod settings;

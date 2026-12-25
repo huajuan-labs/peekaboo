@@ -130,6 +130,54 @@ pub const SCAN_SCOPES: [Choice<ScanScope>; 3] = [
     },
 ];
 
+/// Minimum zoom presets (percent of source pixels).
+pub const ZOOM_MIN_CHOICES: [Choice<u32>; 4] = [
+    Choice {
+        value: 2,
+        label: "2%",
+        detail: "默认，可缩小到很小的总览",
+    },
+    Choice {
+        value: 5,
+        label: "5%",
+        detail: "适合超大图总览",
+    },
+    Choice {
+        value: 10,
+        label: "10%",
+        detail: "避免缩得过小",
+    },
+    Choice {
+        value: 25,
+        label: "25%",
+        detail: "最小也保持较清晰的概览",
+    },
+];
+
+/// Maximum zoom presets (percent of source pixels).
+pub const ZOOM_MAX_CHOICES: [Choice<u32>; 4] = [
+    Choice {
+        value: 400,
+        label: "400%",
+        detail: "轻量，适合一般查看",
+    },
+    Choice {
+        value: 800,
+        label: "800%",
+        detail: "默认上限",
+    },
+    Choice {
+        value: 1600,
+        label: "1600%",
+        detail: "放大到 16 倍查看细节",
+    },
+    Choice {
+        value: 3200,
+        label: "3200%",
+        detail: "最大 32 倍，逐像素检查",
+    },
+];
+
 /// How the thumbnail strip arranges images.
 pub const GROUPINGS: [Choice<Grouping>; 2] = [
     Choice {
@@ -196,6 +244,19 @@ mod tests {
         let groupings: Vec<_> = GROUPINGS.iter().map(|choice| choice.value).collect();
         assert_eq!(groupings, vec![Grouping::Flat, Grouping::ByFolder]);
 
+        assert!(ZOOM_MIN_CHOICES.iter().any(|c| c.value == 2));
+        assert!(ZOOM_MAX_CHOICES.iter().any(|c| c.value == 800));
+        for min in ZOOM_MIN_CHOICES.iter() {
+            for max in ZOOM_MAX_CHOICES.iter() {
+                assert!(
+                    crate::state::valid_zoom_bounds(min.value, max.value).is_some(),
+                    "invalid zoom range {}%..{}%",
+                    min.value,
+                    max.value
+                );
+            }
+        }
+
         for (label, detail) in STRIP_POSITIONS
             .iter()
             .map(|choice| (choice.label, choice.detail))
@@ -210,6 +271,16 @@ mod tests {
                     .map(|choice| (choice.label, choice.detail)),
             )
             .chain(GROUPINGS.iter().map(|choice| (choice.label, choice.detail)))
+            .chain(
+                ZOOM_MIN_CHOICES
+                    .iter()
+                    .map(|choice| (choice.label, choice.detail)),
+            )
+            .chain(
+                ZOOM_MAX_CHOICES
+                    .iter()
+                    .map(|choice| (choice.label, choice.detail)),
+            )
         {
             assert!(!label.is_empty());
             assert!(!detail.is_empty());

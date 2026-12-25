@@ -17,3 +17,9 @@ serde_json.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders", "windows-manifest"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Reads the HWND from `gpui::Window` to install the Precision Touchpad pinch
+# subclass. Already in the dependency graph via gpui; declared directly because
+# gpui does not re-export the trait.
+raw-window-handle = "0.6"
