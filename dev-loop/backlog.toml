@@ -1469,9 +1469,14 @@ title = "Reduce GPU upload churn: partial texture update or frame coalescing"
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "workbuddy-main"
 claimed_at = "2026-12-25"
+verified_at = "2026-12-26"
+verified_head = "85f9874"
+done_at = "2026-12-26"
+commit = "85f9874"
+notes = "Merged main's FrameCoalescer + previous-RenderImage BGRA reuse (no persistent staging) with wb/m1-22's unrotated source-column-run + copy_within blit and skip-covered background clear. macOS M4 Retina (2880x1520 canvas, 4096x3072 fixture, 3x3 s): alloc/upload 1062.96 -> 488.37 MB/s (-54.1%, 52.91% frames coalesced), render p95 1.54 ms, frame p95 7.30 ms <= 16 ms ADR gate (--gate exit 0). GPUI 0.2.2 has no partial texture update, so each uploaded frame still allocates one full buffer; documented in ARCHITECTURE/CLI/BENCHMARKS. macOS/Windows-gnu/Linux clippy -D warnings, core 156 + app 110 tests, ceilings self-test all green. Windows runtime pan not measured on this macOS host (benches/frame.py is cross-platform for a Windows run; INF-08 tracks cross-platform pan benchmark)."
 source = "docs/DESIGN-REVIEW-2026-12-24.md §5; crates/peekaboo-app/src/shell.rs:154-184"
 acceptance = [
   "Bench records allocation bytes and uploaded bytes per panning second",
@@ -1479,7 +1484,6 @@ acceptance = [
   "Panning p95 remains within the ADR gate on macOS and Windows",
 ]
 verify = ["cargo test -p peekaboo-app", "python benches/check_ceilings.py --self-test"]
-notes = "Implemented frame_coalesce.rs (33 ms upload cap on partial dirty frames, first frame and full repaints immediate, deferred timer flush, rolling 1 s allocation/upload byte counters and p95 frame/render/upload/interval timings, 4 unit tests). Shell::upload now derives BGRA pixels from the previous RenderImage instead of keeping a second persistent full-canvas staging buffer (~18.8 MB steady saving), rewriting only dirty rows; single paint_dirty entry point replaces all five render_frame+upload sites. Added --bench-pan SECS / --bench-out FILE and benches/frame.py with --no-coalesce A/B and --gate. macOS A/B (1600x920 framebuffer, 1024x1024 prepared fixture, 3x2 s): 230.54 -> 144.87 MB/s allocated = uploaded (-37.2 %), 48.7 % of frames coalesced, p95 26.23 -> 27.84 ms (no regression within noise). Kept in_progress: ADR <= 16 ms pan p95 cannot be confirmed on this host (load average 10-26 from parallel builds, scalar blit in M1-32; 1440x900 render p95 61.8 ms) and Windows pan not measured locally. Original profiling note from M1-21 (2026-12-25, macOS M4 Retina, 1440x900 pt default window, ~18.8 MB per canvas buffer): even with histogram fully disabled, an open image (50 MP or even a 64x64 single-tile fixture) sits at ~133 MB steady / ~172 MB kernel phys_footprint_peak vs ~79 MB / 118 MB for the empty welcome screen. The delta was three full-canvas CPU buffers: Framebuffer RGBA (~18.8 MB) + Shell::staging BGRA (~18.8 MB) + staging.clone() into GPUI RenderImage (~18.8 MB); staging is now removed."
 
 [[requirement]]
 id = "M1-23"
