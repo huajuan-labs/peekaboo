@@ -25,14 +25,21 @@ All five are what CI runs, on `ubuntu-latest`, `windows-latest` and `macos-lates
 Today the project is a Cargo workspace (see [ARCHITECTURE.md](ARCHITECTURE.md)):
 
 ```
-crates/peekaboo-core   lib          header inspection, thumbnails, memory budget policy (UI-free)
-crates/peekaboo-cli    bin peekaboo info, thumb, budget
+crates/peekaboo-core   lib          viewport/render/cache, ingest pipeline, thumbnails, quota policy (UI-free)
+crates/peekaboo-cli    bin peekaboo info, thumb, view, batch, exif, formats, pack, budget, ... (docs/CLI.md)
 crates/peekaboo-mcp    bin peekaboo-mcp  MCP stdio JSON-RPC 2.0 adapter over core (M2)
 crates/peekaboo-app    bin peekaboo-gui  GPUI shell (macOS + Windows; window, toolbar, info sidebar, shortcuts)
-dev-loop/              requirement backlog (backlog.toml), dev_loop.py and iteration protocol
-docs/                  architecture, ADRs, references
-benches/               mem.ps1 / mem.sh peak-RSS scripts and gen_fixture.py
+crates/peekaboo-packs  lib          sidecar pack protocol and lifecycle (opt-in; never linked into the viewer)
+packs/                 standalone sidecar sources (codec in Rust, ocr in Swift), built offline
+packaging/             platform manifests (Homebrew, Scoop, winget, AUR, AppImage) and validate.py
+design/                design tokens (tokens.json -> gen_theme.py) and logo sources
+design-exports/        exported design mockups (PNG)
+skills/peekaboo/       host-neutral agent skill (SKILL.md)
+dev-loop/              requirement backlog (backlog.toml), dev_loop.py, audit.py and iteration protocol
+docs/                  architecture, ADRs (adr/), references, benchmarks (benchmarks/), spike reports (spikes/)
+benches/               mem.ps1 / mem.sh peak-RSS scripts, fixture generators and ceilings
 spikes/                throwaway UI stack spikes, excluded from the main workspace
+.github/               CI workflows and issue templates
 ```
 
 Useful targeting commands:

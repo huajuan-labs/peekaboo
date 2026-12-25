@@ -8,13 +8,13 @@
 
 **极省资源、零广告零弹窗、为 AI agent 时代而生的 Rust 看图工具。**
 
-> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在已可用，GPUI 查看器外壳可在 macOS 和 Windows 上构建（Linux 仍是占位 stub，M1-17）。当前已知的 alpha 限制记录在 [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md)：GUI 目前渲染的是**预先切好的瓦片目录**（`--cache-dir`），还不能直接渲染任意原图文件（有界图片导入管线在 M1-18 推进）；EXIF 显示方向（1–8）已在查看器瓦片、缩略图、取色、直方图与 convert/batch 中统一（M1-20）。像素命令（`pick-color`、`histogram`、`compare`、`convert` / `batch`）已对流式非隔行 PNG 和 baseline JPEG 按条带解码、不再分配全帧缓冲，并支持 `--profile` / `PEEKABOO_PROFILE`（M1-19）。下列数字全部为实测基线，未达到目标的项目均如实记录，不作调低处理。
+> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在已可用，GPUI 查看器外壳可在 macOS 和 Windows 上构建（Linux 仍是占位 stub，M1-17）。`peekaboo-gui <image.jpg>` 已可通过有界的图片转瓦片导入管线直接打开 JPEG/PNG 原图（M1-18），`--cache-dir` 仍保留为打开预切瓦片目录的显式入口。当前已知的 alpha 限制记录在 [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md)：EXIF 显示方向（1–8）已在查看器瓦片、缩略图、取色、直方图与 convert/batch 中统一（M1-20）。像素命令（`pick-color`、`histogram`、`compare`、`convert` / `batch`）已对流式非隔行 PNG 和 baseline JPEG 按条带解码、不再分配全帧缓冲，并支持 `--profile` / `PEEKABOO_PROFILE`（M1-19）。下列数字全部为实测基线，未达到目标的项目均如实记录，不作调低处理。
 >
 > 2026-12-23（M0.5b GPUI 门槛重测）：帧时间 p95 **4.14 ms**（通过，≤ 16 ms），图像工作集比同构建基线增加 **12 MB**（通过，≤ 60 MB），50 MP 1:1 总内存 **峰值 251 MB / 稳态 240 MB**，窗口可见时间 **183 ms**（**未通过**，目标 ≤ 150 ms；纯 GPUI 窗口为 140.7 ms）。[ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) 已修订为相对基线的标准（图像工作集 ≤ 60 MB；本机总内存 ≤ 299 MB 峰值 / ≤ 275 MB 稳态）。自研软件渲染器的帧时间门槛已通过：3.83 ms p95（CPUI）与 4.14 ms p95（GPUI）。详见 [M0.5 报告](docs/spikes/m0.5-report.md) 与 [M0.5b 报告](docs/spikes/m0.5b-report.md)。
 >
 > 2026-12-23（**v0.1.0 基线**，提交 `dcdbadb`，release 构建）：GUI 窗口可见时间 **140.2 ms**（现已通过 ≤ 150 ms；50 MP 为 **165.6 ms**），空闲 `phys_footprint` **141.0 MB**，50 MP **144.0 MB**（**比空闲增加 3.0 MB**），二进制大小 2.87 / 2.84 / 3.47 MiB；CLI `info` **2.91 MB / 4.56 ms**，50 MP `thumb` **31.95 MB / 283.3 ms**，MCP 单次往返 **2.59 MB / 5.02 ms**。冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json)；回归门槛、冲刺目标与逐版本优化记录见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。该里程碑还包含提交 `aa72859`：JPEG 缩略图通过 1 MiB 流式窗口解码，在墙钟耗时不变的情况下把 50 MP `thumb` 峰值 RSS 降至 **11.62 MB**（降低 63.6%）。
 >
-> 2026-12-23（**当时 HEAD `d551d65`**，macOS M4，release 构建）：GUI 窗口可见时间 **164.2 ms**（空闲）/ **219.6 ms**（50 MP），`phys_footprint` **108.0 MB**（空闲）/ **189.0 MB**（50 MP），二进制大小 3.08 / 2.92 / 3.61 MiB；CLI `info` **3.06 MB / 6.00 ms**。**未达标项（如实记录、未调低目标）：** 空闲窗口 ≤ 40 MB（GPUI Retina 基线本身的开销，见 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)）、50 MP 峰值 ≤ 150 MB / ≤ 160 MB 门槛（M3-03 后台直方图扫描后比空闲多出 81 MB）、50 MP 冷启动 < 200 ms。数据见 [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)；逐项目标对照表见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
+> 2026-12-23（**M3 后基线，提交 `d551d65`**，macOS M4，release 构建）：GUI 窗口可见时间 **164.2 ms**（空闲）/ **219.6 ms**（50 MP），`phys_footprint` **108.0 MB**（空闲）/ **189.0 MB**（50 MP），二进制大小 3.08 / 2.92 / 3.61 MiB；CLI `info` **3.06 MB / 6.00 ms**。**未达标项（如实记录、未调低目标）：** 空闲窗口 ≤ 40 MB（GPUI Retina 基线本身的开销，见 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)）、50 MP 峰值 ≤ 150 MB / ≤ 160 MB 门槛（M3-03 后台直方图扫描后比空闲多出 81 MB）、50 MP 冷启动 < 200 ms。数据见 [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)；逐项目标对照表见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 >
 > 2026-12-24（**Windows GUI 基线**，Windows 参考机，Windows 11 build 26300，i5-11400，提交 `67b6946`，release 构建）：`peekaboo-gui` **4.58 MiB**，窗口可见时间 **284.5 ms**（空闲）/ **253.2 ms**（50 MP 预切瓦片），峰值工作集 **68.03 MB**（空闲）/ **88.23 MB**（50 MP，+20.2 MB）。**未达标项（如实记录、未调低目标）：** 空闲工作集 ≤ 40 MB、窗口可见时间（目标 < 200 ms / ≤ 230 ms 门槛）以及 `peekaboo-gui` ≤ 4.0 MiB。数据见 [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json)。
 
@@ -101,7 +101,7 @@ macOS 实测（release 构建，v0.1.0 基线，提交 `dcdbadb`）：二进制�
 | M0 | 仓库、CLI 骨架、基准、CI | **已完成**（早期 v0.1.0 里程碑达成；其 MIT 时期的 tag 和 Release 在转公开前已退役）；仓库内已备好包管理清单模板，等待首个 Apache-2.0 正式版本刷新 |
 | M0.5 | CPUI 外壳 spike：50 MP 图像、平移缩放、内存与帧时间门槛 | **已完成 —— Retina 上未过门槛，外壳切换到 GPUI** |
 | M0.5b | GPUI 基线 + 画布移植，重跑门槛 | **已完成 —— 确认 GPUI**（帧时间 p95 4.14 ms 通过，图像工作集 12 MB 通过） |
-| M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联、主题生成以及流式像素命令与配额预留（M1-19）已落地；任意原图导入（M1-18）待完成，EXIF 方向归一化已完成（M1-20）；Linux GUI 仍为占位 stub（M1-17） |
+| M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联、主题生成、任意原图导入（M1-18）以及流式像素命令与配额预留（M1-19）已落地，EXIF 方向归一化已完成（M1-20）；Linux GUI 仍为占位 stub（M1-17） |
 | M2 | CLI + MCP 服务与 agent 原生工具 | **进行中** —— JSON CLI（11+ 个子命令，含 `view`、`exif`、`formats`）、MCP stdio 服务（默认只读、写入需显式开启）与流式 JPEG 解码已落地 |
 | M3 | 批量转换/重命名、EXIF、直方图、格式支持 | **进行中** —— 批量 dry-run、EXIF 查看器、直方图、可选格式嗅探（`formats`）与编解码扩展包已落地；色彩管理与剩余扩展包待完成 |
 | M4 | 可选 AI 扩展包（OCR、超分、抠图）以独立 sidecar 运行 | **进行中** —— 扩展包生命周期（M4-04）、本地 macOS Vision OCR sidecar（M4-01）与编解码扩展包（M3-07）已落地；超分/抠图扩展包待完成 |
