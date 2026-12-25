@@ -2376,3 +2376,22 @@ acceptance = [
   "Frame stepping and bounds are unit tested with a multi-frame GIF fixture; source files are never modified",
 ]
 verify = ["cargo test -p peekaboo-app"]
+
+[[requirement]]
+id = "UX-02"
+title = "Settings dialog: centralised preferences surface for interface, interaction, browsing, recent, associations and about"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "in_progress"
+session = "root@wudingdeMacdeMacBook-Pro.local"
+claimed_at = "2026-12-25"
+source = "2026-12-25 user request: 不能增加个设置页面吗？很多设置都需要放里面吧"
+acceptance = [
+  "A settings dialog opens from the titlebar 设置 button, the Peekaboo menu (⌘,) and the , shortcut, and closes with Esc, the close button or a click outside",
+  "Sections cover 界面 (thumbnail strip visibility and position, info sidebar, immersive fullscreen), 交互 (wheel/trackpad mode with plain-language descriptions), 浏览 (scan scope, grouping), 最近打开 (list + clear), 文件关联 (set as default viewer handoff) and 关于 (version, preferences file path, restore defaults)",
+  "Every change applies to the live shell immediately and is persisted through prefs.rs; restoring defaults clears view preferences without deleting the recent list",
+  "Keyboard shortcuts do not fire behind the open dialog; the dialog uses the designed 760x520 tokens (SETTINGS_SIZE_W/H, SETTINGS_NAV_WIDTH, switch tokens) and existing theme colours",
+  "Unit tests cover the settings section/option tables, the restore-defaults preference helper and the open-settings shortcut; cargo clippy/test/audit/theme checks stay green",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 design/gen_theme.py --check"]

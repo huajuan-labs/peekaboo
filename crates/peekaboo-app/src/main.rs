@@ -12,6 +12,7 @@ mod edit_export;
 mod macos_imageio;
 mod plugins;
 mod prefs;
+mod settings;
 mod state;
 mod theme;
 
@@ -39,6 +40,7 @@ peekaboo-gui — 秒看 viewer shell
 Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
        [--strip bottom|left|right|none] [--wheel smart|zoom|navigate]
        [--scope folder|recursive|library] [--grouping flat|folder] [--immersive] [--debug]
+       [--settings]
        peekaboo-gui --version
 
 Options:
@@ -53,6 +55,7 @@ Options:
   --no-cache        use a temporary ingest cache for this session (cleared on exit)
   --profile NAME    memory budget profile: lean, default (default), roomy
   --debug           show developer diagnostics (memory budget) in the info sidebar
+  --settings        open the settings dialog on launch
   -V, --version     print version
   -h, --help        print this help";
 
@@ -72,6 +75,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
     let mut folder = None;
     let mut no_cache = false;
     let mut debug = false;
+    let mut open_settings = false;
     let mut immersive = false;
     let mut strip = None;
     let mut wheel = None;
@@ -152,6 +156,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
             "--immersive" => immersive = true,
             "--no-cache" => no_cache = true,
             "--debug" => debug = true,
+            "--settings" => open_settings = true,
             "--profile" => {
                 let name = args.next().ok_or("--profile requires a value")?;
                 profile = match name.as_str() {
@@ -192,6 +197,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         scan_scope: scope,
         grouping,
         immersive,
+        open_settings,
     };
     Ok(Some(Args {
         cache_dir,
@@ -279,6 +285,8 @@ mod tests {
         assert!(args.no_cache);
         let args = parse(&["--debug"]).unwrap().unwrap();
         assert!(args.debug);
+        let args = parse(&["--settings"]).unwrap().unwrap();
+        assert!(args.view.open_settings);
     }
 
     #[test]

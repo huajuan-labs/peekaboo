@@ -16,7 +16,7 @@ use gpui::{
     FocusHandle, FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage,
     ScrollDelta, ScrollHandle, ScrollWheelEvent, SystemMenuType, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, img, point, prelude::*, px, rgb, size,
+    WindowBounds, WindowOptions, div, hsla, img, point, prelude::*, px, rgb, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
@@ -31,6 +31,7 @@ use crate::edit_export;
 use crate::macos_imageio;
 use crate::parent_dir;
 use crate::plugins;
+use crate::settings::{self, SettingsSection};
 use crate::state::{
     Command, Grouping, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition,
     scroll_navigation_step, zoom_factor_from_scroll,
@@ -67,6 +68,7 @@ mod menu_actions {
             MenuNextImage,
             MenuToggleInfo,
             MenuToggleStrip,
+            MenuOpenSettings,
             MenuMinimize,
             MenuFullscreen
         ]
@@ -76,8 +78,8 @@ mod menu_actions {
 pub use menu_actions::{
     MenuActualSize, MenuClearEdits, MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit,
     MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
-    MenuPrevImage, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo, MenuToggleStrip,
-    MenuUndo, MenuZoomIn, MenuZoomOut,
+    MenuOpenSettings, MenuPrevImage, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo,
+    MenuToggleStrip, MenuUndo, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -102,6 +104,7 @@ fn menu_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-b", MenuToggleInfo, None),
         KeyBinding::new("secondary-m", MenuMinimize, None),
         KeyBinding::new("ctrl-secondary-f", MenuFullscreen, None),
+        KeyBinding::new("secondary-,", MenuOpenSettings, None),
     ]
 }
 
@@ -112,6 +115,8 @@ fn app_menus() -> Vec<Menu> {
         Menu {
             name: "Peekaboo".into(),
             items: vec![
+                MenuItem::action("设置…", MenuOpenSettings),
+                MenuItem::separator(),
                 MenuItem::action("隐藏 Peekaboo", MenuHide),
                 MenuItem::separator(),
                 MenuItem::os_submenu("服务", SystemMenuType::Services),
@@ -219,6 +224,7 @@ pub fn run(
     state.set_sidebar_visible(resolved.sidebar_visible);
     let initial_prefs = loaded_prefs.prefs;
     let saved_bounds = resolved.window_bounds;
+    let open_settings = view.open_settings;
     if let Some(dir) = &cache_dir {
         state.open_prepared(dir)?;
     }
@@ -290,6 +296,7 @@ pub fn run(
                     let mut view = ShellView::new(state, cache, cx);
                     view.os_open_paths = Some(os_open);
                     view.prefs = initial_prefs;
+                    view.settings_open = open_settings;
                     view.immersive_toggle_at = if view.state.immersive() {
                         Some(Instant::now())
                     } else {
@@ -360,6 +367,10 @@ struct ShellView {
     packs_loaded: bool,
     /// Persisted user preferences (UX-01), saved when a persisted setting changes.
     prefs: crate::prefs::Preferences,
+    /// Whether the settings dialog is open (UX-02); not persisted.
+    settings_open: bool,
+    /// Section shown in the settings dialog's content column.
+    settings_section: SettingsSection,
     /// Throttles window-frame writes while the user is dragging a window edge.
     last_prefs_save: Option<Instant>,
     /// Last window frame seen by the bounds observer (initial frame is not saved).
@@ -418,6 +429,8 @@ impl ShellView {
             packs: plugins::PackDiscovery::default(),
             packs_loaded: false,
             prefs: crate::prefs::Preferences::default(),
+            settings_open: false,
+            settings_section: SettingsSection::Interface,
             last_prefs_save: None,
             last_observed_bounds: None,
             edit_tool: None,
@@ -466,6 +479,7 @@ impl ShellView {
     /// first image; a file (or several files) opens the first one with its folder in the
     /// strip.
     fn handle_open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.settings_open = false;
         let mut folder: Option<PathBuf> = None;
         let mut image: Option<PathBuf> = None;
         for path in paths {
@@ -642,7 +656,95 @@ impl ShellView {
         }
     }
 
+    /// Toggles the settings dialog (UX-02).
+    fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.settings_open = false;
+            cx.notify();
+        }
+    }
+
+    fn select_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        if self.settings_section != section {
+            self.settings_section = section;
+            cx.notify();
+        }
+    }
+
+    /// Docks the thumbnail strip at `position` from the settings dialog and persists it.
+    fn apply_strip_position(
+        &mut self,
+        position: StripPosition,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.strip_position() != position {
+            self.state.set_strip_position(position);
+            self.reveal_selection = true;
+            self.sync_prefs(window);
+            cx.notify();
+        }
+    }
+
+    fn apply_scroll_mode(&mut self, mode: ScrollMode, window: &Window, cx: &mut Context<Self>) {
+        if self.state.scroll_mode() != mode {
+            self.state.set_scroll_mode(mode);
+            self.sync_prefs(window);
+            cx.notify();
+        }
+    }
+
+    /// Changes the strip scan scope from the settings dialog; re-scans on next frame.
+    fn apply_scan_scope(&mut self, scope: ScanScope, window: &Window, cx: &mut Context<Self>) {
+        if self.state.scan_scope() != scope {
+            self.state.set_scan_scope(scope);
+            self.state.invalidate_strip();
+            self.strip_requested = None;
+            self.sync_prefs(window);
+            cx.notify();
+        }
+    }
+
+    fn apply_grouping(&mut self, grouping: Grouping, window: &Window, cx: &mut Context<Self>) {
+        if self.state.grouping() != grouping {
+            self.state.set_grouping(grouping);
+            self.sync_prefs(window);
+            cx.notify();
+        }
+    }
+
+    /// Restores built-in view defaults from the About page (UX-02); the recent list is
+    /// kept. Window bounds are cleared from the file but the current frame stays until
+    /// the next move or resize.
+    fn reset_view_preferences(&mut self, cx: &mut Context<Self>) {
+        let defaults = crate::prefs::ResolvedPreferences::default();
+        self.state.set_strip_visible(defaults.strip_visible);
+        self.state.set_strip_position(defaults.strip_position);
+        self.state.set_scroll_mode(defaults.scroll_mode);
+        self.state.set_scan_scope(defaults.scan_scope);
+        self.state.set_grouping(defaults.grouping);
+        self.state.set_sidebar_visible(defaults.sidebar_visible);
+        self.state.invalidate_strip();
+        self.strip_requested = None;
+        self.reveal_selection = true;
+        self.prefs.reset_view_settings();
+        self.last_prefs_save = Some(Instant::now());
+        if let Err(err) = self.prefs.save() {
+            eprintln!("peekaboo-gui: could not save preferences: {err}");
+        }
+        cx.notify();
+    }
+
     fn dispatch(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if command == Command::OpenSettings {
+            self.toggle_settings(cx);
+            return;
+        }
         if matches!(
             command,
             Command::EditCrop
@@ -1303,6 +1405,28 @@ impl ShellView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The settings dialog is modal: Esc closes it, arrows/Tab switch sections and
+        // viewer shortcuts never fire behind it (UX-02).
+        if self.settings_open {
+            let comma =
+                event.keystroke.key == "," || event.keystroke.key_char.as_deref() == Some(",");
+            if event.keystroke.key == "escape" || comma {
+                self.close_settings(cx);
+                return;
+            }
+            match event.keystroke.key.as_str() {
+                "down" | "right" | "tab" => {
+                    self.settings_section = self.settings_section.next();
+                    cx.notify();
+                }
+                "up" | "left" => {
+                    self.settings_section = self.settings_section.prev();
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
         if self.edit_tool.is_some() || self.state.pending_crop_overlay.is_some() {
             if event.keystroke.key == "escape" {
                 self.cancel_edit_tool(cx);
@@ -1642,7 +1766,8 @@ impl ShellView {
                         },
                         Command::ToggleSidebar,
                         cx,
-                    )),
+                    ))
+                    .child(self.toolbar_button("open-settings", "设置", Command::OpenSettings, cx)),
             )
             .into_any_element()
     }
@@ -1677,42 +1802,590 @@ impl ShellView {
             .child(label)
     }
 
-    fn setting_row(
+    /// Settings dialog overlay above the whole shell (UX-02): dimmed backdrop plus a
+    /// 760×520 dialog with the navigation column and the active section page.
+    fn settings_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("settings-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0.0, 0.0, 0.0, 0.72))
+            .child(
+                div()
+                    .id("settings-dialog")
+                    .flex()
+                    .flex_row()
+                    .w(px(theme::SETTINGS_SIZE_W))
+                    .h(px(theme::SETTINGS_SIZE_H))
+                    .rounded(px(theme::RADIUS_2XL))
+                    .bg(rgb(theme::BG_APP))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_STRONG))
+                    .overflow_hidden()
+                    .on_mouse_down_out(cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
+                        this.close_settings(cx)
+                    }))
+                    .child(self.settings_nav(cx))
+                    .child(self.settings_page(cx)),
+            )
+            .into_any_element()
+    }
+
+    fn settings_nav(&self, cx: &mut Context<Self>) -> AnyElement {
+        let items = SettingsSection::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, section)| {
+                let section = *section;
+                let selected = self.settings_section == section;
+                let mut item = div()
+                    .id(("settings-nav", index))
+                    .flex()
+                    .items_center()
+                    .h(px(theme::CONTROL_XL))
+                    .px(px(theme::SPACE_3))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_size(px(theme::TYPE_BODY))
+                    .text_color(rgb(if selected {
+                        theme::TEXT_PRIMARY
+                    } else {
+                        theme::TEXT_SECONDARY
+                    }))
+                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                        this.select_settings_section(section, cx);
+                    }))
+                    .child(section.label());
+                if selected {
+                    item = item.bg(rgb(theme::BG_CONTROL_ACTIVE));
+                }
+                item
+            });
+        div()
+            .flex()
+            .flex_col()
+            .w(px(theme::SETTINGS_NAV_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .gap(px(theme::SPACE_0_5))
+            .p(px(theme::SPACE_3))
+            .bg(rgb(theme::BG_PANEL))
+            .border_r_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .child(
+                div()
+                    .px(px(theme::SPACE_2))
+                    .py(px(theme::SPACE_2))
+                    .text_size(px(theme::TYPE_HEADING))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child("设置"),
+            )
+            .children(items)
+            .into_any_element()
+    }
+
+    fn settings_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let body: Vec<AnyElement> = match self.settings_section {
+            SettingsSection::Interface => self.settings_interface(cx),
+            SettingsSection::Interaction => self.settings_interaction(cx),
+            SettingsSection::Browsing => self.settings_browsing(cx),
+            SettingsSection::Recent => self.settings_recent(cx),
+            SettingsSection::Associations => self.settings_associations(cx),
+            SettingsSection::About => self.settings_about(cx),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .h(px(theme::TITLEBAR_HEIGHT))
+                    .flex_shrink_0()
+                    .px(px(theme::SPACE_5))
+                    .border_b_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_HEADING))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(self.settings_section.title()),
+                    )
+                    .child(
+                        div()
+                            .id("settings-close")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(theme::CONTROL_MD))
+                            .px(px(theme::SPACE_2))
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                            .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                                this.close_settings(cx);
+                            }))
+                            .child("关闭 Esc"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-body")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .gap(px(theme::SPACE_4))
+                    .p(px(theme::SPACE_5))
+                    .overflow_y_scroll()
+                    .children(body),
+            )
+            .into_any_element()
+    }
+
+    fn settings_interface(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            self.settings_card(
+                "缩略图栏",
+                Some("浏览同文件夹图片的缩略图条。"),
+                vec![
+                    self.settings_toggle_row(
+                        "settings-strip-visible",
+                        "显示缩略图栏",
+                        "关闭后只保留画布，按 S 可随时切换",
+                        self.state.strip_visible(),
+                        cx,
+                        |this, window, cx| this.dispatch(Command::ToggleStrip, window, cx),
+                    ),
+                    self.settings_choice_group(
+                        "settings-strip-position",
+                        &settings::STRIP_POSITIONS,
+                        self.state.strip_position(),
+                        cx,
+                        |this, position, window, cx| {
+                            this.apply_strip_position(position, window, cx)
+                        },
+                    ),
+                ],
+            ),
+            self.settings_card(
+                "信息栏",
+                Some("右侧的信息、EXIF、直方图与编辑面板。"),
+                vec![self.settings_toggle_row(
+                    "settings-sidebar-visible",
+                    "显示信息栏",
+                    "关闭后画布占满窗口，按 Tab 可随时切换",
+                    self.state.sidebar_visible(),
+                    cx,
+                    |this, window, cx| this.dispatch(Command::ToggleSidebar, window, cx),
+                )],
+            ),
+            self.settings_card(
+                "沉浸全屏",
+                Some("隐藏标题栏和侧栏，只保留画布。"),
+                vec![self.settings_toggle_row(
+                    "settings-immersive",
+                    "沉浸式全屏",
+                    "进入后把指针移到窗口顶部可临时唤出工具栏",
+                    self.state.immersive(),
+                    cx,
+                    |this, window, cx| {
+                        this.settings_open = false;
+                        this.dispatch(Command::ToggleFullscreen, window, cx);
+                    },
+                )],
+            ),
+        ]
+    }
+
+    fn settings_interaction(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            self.settings_card(
+                "滚轮与触控板",
+                Some("选择滚轮 / 双指滚动在画布上的作用；按 W 可在三种模式间快速切换。"),
+                vec![self.settings_choice_group(
+                    "settings-scroll-mode",
+                    &settings::SCROLL_MODES,
+                    self.state.scroll_mode(),
+                    cx,
+                    |this, mode, window, cx| this.apply_scroll_mode(mode, window, cx),
+                )],
+            ),
+            self.settings_card(
+                "手势速查",
+                None,
+                vec![
+                    info_row("滚轮 / 双指滚动", "按上方所选模式".to_string()).into_any_element(),
+                    info_row("缩放", "+ / − 键，或按住修饰键滚动".to_string()).into_any_element(),
+                    info_row("平移", "拖拽画布，或按方向键".to_string()).into_any_element(),
+                    info_row("适应 / 1:1", "空格 / 1".to_string()).into_any_element(),
+                ],
+            ),
+        ]
+    }
+
+    fn settings_browsing(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            self.settings_card(
+                "扫描范围",
+                Some("决定缩略图栏列出哪些图片；更改后会重新扫描当前文件夹。"),
+                vec![self.settings_choice_group(
+                    "settings-scan-scope",
+                    &settings::SCAN_SCOPES,
+                    self.state.scan_scope(),
+                    cx,
+                    |this, scope, window, cx| this.apply_scan_scope(scope, window, cx),
+                )],
+            ),
+            self.settings_card(
+                "归类方式",
+                Some("缩略图栏中的排列方式。"),
+                vec![self.settings_choice_group(
+                    "settings-grouping",
+                    &settings::GROUPINGS,
+                    self.state.grouping(),
+                    cx,
+                    |this, grouping, window, cx| this.apply_grouping(grouping, window, cx),
+                )],
+            ),
+        ]
+    }
+
+    fn settings_recent(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let rows = self.recent_rows(cx, crate::prefs::MAX_RECENT);
+        let mut children: Vec<AnyElement> = Vec::new();
+        if rows.is_empty() {
+            children.push(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .child("还没有最近打开记录")
+                    .into_any_element(),
+            );
+        } else {
+            children.extend(rows);
+            children.push(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .child(self.sidebar_action(
+                        "settings-recent-clear",
+                        "清空最近记录",
+                        true,
+                        cx,
+                        |this, _window, cx| this.clear_recent(cx),
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if let Some(note) = &self.recent_note {
+            children.push(
+                div()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(note.clone())
+                    .into_any_element(),
+            );
+        }
+        vec![self.settings_card(
+            "最近打开",
+            Some("只保存在本机；点击条目可直接打开。"),
+            children,
+        )]
+    }
+
+    fn settings_associations(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![self.settings_card(
+            "默认查看器",
+            Some("不会在安装或启动时修改系统默认应用；需要时由系统设置处理。"),
+            vec![
+                div()
+                    .flex()
+                    .flex_row()
+                    .child(self.sidebar_action(
+                        "settings-default-viewer",
+                        "设为默认查看器…",
+                        true,
+                        cx,
+                        |_this, _window, _cx| {
+                            let _ = crate::assoc_handoff::open_default_apps_settings();
+                        },
+                    ))
+                    .into_any_element(),
+            ],
+        )]
+    }
+
+    fn settings_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let config_path = crate::prefs::preferences_path()
+            .map(|path| display_path_short(&path))
+            .unwrap_or_else(|err| format!("不可用：{err}"));
+        vec![
+            self.settings_card(
+                "秒看 Peekaboo",
+                None,
+                vec![
+                    info_row("版本", env!("CARGO_PKG_VERSION").to_string()).into_any_element(),
+                    info_row("偏好设置文件", config_path).into_any_element(),
+                    info_row("隐私", "只保存在本机 · 无遥测、无联网".to_string())
+                        .into_any_element(),
+                ],
+            ),
+            self.settings_card(
+                "恢复默认设置",
+                Some("恢复缩略图栏、信息栏、滚轮模式、扫描范围、归类方式和窗口位置；不会清除最近打开记录。"),
+                vec![
+                    div()
+                        .flex()
+                        .flex_row()
+                        .child(self.sidebar_action(
+                            "settings-reset",
+                            "恢复默认设置",
+                            true,
+                            cx,
+                            |this, _window, cx| this.reset_view_preferences(cx),
+                        ))
+                        .into_any_element(),
+                ],
+            ),
+        ]
+    }
+
+    /// A settings card: panel surface, hairline border, section title and optional hint.
+    fn settings_card(
+        &self,
+        title: &'static str,
+        detail: Option<&'static str>,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let mut header = div().flex().flex_col().gap(px(theme::SPACE_1)).child(
+            div()
+                .text_size(px(theme::TYPE_HEADING))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme::TEXT_PRIMARY))
+                .child(title),
+        );
+        if let Some(detail) = detail {
+            header = header.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .child(detail),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_3))
+            .p(px(theme::SPACE_4))
+            .rounded(px(theme::RADIUS_LG))
+            .bg(rgb(theme::BG_PANEL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .child(header)
+            .children(children)
+            .into_any_element()
+    }
+
+    fn settings_toggle_row(
         &self,
         id: &'static str,
         label: &'static str,
-        value: &'static str,
-        command: Command,
+        detail: &'static str,
+        on: bool,
         cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         div()
-            .id(id)
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .px(px(theme::SPACE_2))
-            .py(px(theme::SPACE_1_5))
-            .rounded_md()
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .gap(px(theme::SPACE_4))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_0_5))
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_BODY))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child(detail),
+                    ),
+            )
+            .child(self.settings_switch(id, on, cx, on_click))
+            .into_any_element()
+    }
+
+    fn settings_switch(
+        &self,
+        id: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .relative()
+            .w(px(theme::SWITCH_SIZE_W))
+            .h(px(theme::SWITCH_SIZE_H))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(rgb(if on { theme::ACCENT } else { theme::BG_TRACK }))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
-                this.dispatch(command, window, cx);
+                on_click(this, window, cx);
             }))
             .child(
                 div()
-                    .text_size(px(theme::TYPE_BODY))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
-                    .child(value),
+                    .absolute()
+                    .top(px(theme::SWITCH_INSET))
+                    .left(px(if on {
+                        theme::SWITCH_SIZE_W - theme::SWITCH_KNOB - theme::SWITCH_INSET
+                    } else {
+                        theme::SWITCH_INSET
+                    }))
+                    .size(px(theme::SWITCH_KNOB))
+                    .rounded_full()
+                    .bg(rgb(if on {
+                        theme::ON_ACCENT
+                    } else {
+                        theme::TEXT_SECONDARY
+                    })),
             )
             .into_any_element()
+    }
+
+    fn settings_choice_group<T: Copy + PartialEq + 'static>(
+        &self,
+        id_prefix: &'static str,
+        choices: &'static [settings::Choice<T>],
+        current: T,
+        cx: &mut Context<Self>,
+        on_pick: fn(&mut ShellView, T, &mut Window, &mut Context<ShellView>),
+    ) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .children(choices.iter().enumerate().map(|(index, choice)| {
+                let value = choice.value;
+                self.settings_choice_row(
+                    (id_prefix, index),
+                    choice.label,
+                    choice.detail,
+                    value == current,
+                    cx,
+                    move |this, window, cx| on_pick(this, value, window, cx),
+                )
+            }))
+            .into_any_element()
+    }
+
+    fn settings_choice_row(
+        &self,
+        id: (&'static str, usize),
+        label: &'static str,
+        detail: &'static str,
+        selected: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let mut row = div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_3))
+            .w_full()
+            .px(px(theme::SPACE_3))
+            .py(px(theme::SPACE_2_5))
+            .rounded(px(theme::RADIUS_LG))
+            .border_1()
+            .border_color(rgb(if selected {
+                theme::BORDER_STRONG
+            } else {
+                theme::BORDER_SUBTLE
+            }))
+            .bg(rgb(if selected {
+                theme::BG_CONTROL_ACTIVE
+            } else {
+                theme::BG_CONTROL
+            }))
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                on_click(this, window, cx);
+            }));
+        let mut ring = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(theme::ICON_SM))
+            .flex_shrink_0()
+            .rounded_full()
+            .border_1()
+            .border_color(rgb(if selected {
+                theme::ACCENT
+            } else {
+                theme::BORDER_STRONG
+            }));
+        if selected {
+            ring = ring.child(
+                div()
+                    .size(px(theme::STATUS_DOT))
+                    .rounded_full()
+                    .bg(rgb(theme::ACCENT)),
+            );
+        }
+        row = row.child(ring).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(theme::SPACE_0_5))
+                .flex_1()
+                .child(
+                    div()
+                        .text_size(px(theme::TYPE_BODY))
+                        .font_weight(if selected {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child(detail),
+                ),
+        );
+        row.into_any_element()
     }
 
     fn sidebar_action(
@@ -2170,6 +2843,7 @@ impl ShellView {
                     .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
                     .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
                     .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                        this.settings_open = false;
                         this.handle_open_paths(vec![path.clone()], cx);
                     }))
                     .child(
@@ -2872,88 +3546,28 @@ impl ShellView {
                 .child(keycap(shortcut.key))
         });
 
-        let view_settings = div()
+        let settings_body = div()
             .flex()
             .flex_col()
-            .gap(px(theme::SPACE_1))
-            .child(self.setting_row(
-                "setting-strip",
-                "缩略图栏",
-                if self.state.strip_visible() {
-                    "显示"
-                } else {
-                    "隐藏"
-                },
-                Command::ToggleStrip,
+            .gap(px(theme::SPACE_2))
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child("缩略图栏、信息栏、滚轮模式、扫描范围、文件关联和恢复默认都在设置里。"),
+            )
+            .child(self.sidebar_action(
+                "sidebar-open-settings",
+                "打开设置… ,",
+                true,
                 cx,
-            ))
-            .child(self.setting_row(
-                "setting-strip-position",
-                "缩略图位置",
-                self.state.strip_position().label(),
-                Command::CycleStripPosition,
-                cx,
-            ))
-            .child(self.setting_row(
-                "setting-wheel-mode",
-                "滚轮模式",
-                self.state.scroll_mode().short_label(),
-                Command::CycleScrollMode,
-                cx,
-            ))
-            .child(self.setting_row(
-                "setting-fullscreen",
-                "沉浸全屏",
-                if self.state.immersive() {
-                    "退出"
-                } else {
-                    "进入"
-                },
-                Command::ToggleFullscreen,
-                cx,
-            ))
-            .child(self.setting_row(
-                "setting-scan-scope",
-                "扫描范围",
-                self.state.scan_scope().label(),
-                Command::CycleScanScope,
-                cx,
-            ))
-            .child(self.setting_row(
-                "setting-grouping",
-                "归类方式",
-                self.state.grouping().label(),
-                Command::ToggleGrouping,
-                cx,
+                |this, _window, cx| this.toggle_settings(cx),
             ));
 
         let mut sections: Vec<AnyElement> = vec![
             section("编辑", self.edit_section_body(cx)).into_any_element(),
             section("最近打开", self.recent_section_body(cx)).into_any_element(),
-            section("视图与交互", view_settings).into_any_element(),
-            section(
-                "文件关联",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(theme::SPACE_2))
-                    .child(
-                        div()
-                            .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_TERTIARY))
-                            .child("不会在安装或启动时修改系统默认应用；需要时由系统设置处理。"),
-                    )
-                    .child(self.sidebar_action(
-                        "setting-default-viewer",
-                        "设为默认查看器…",
-                        true,
-                        cx,
-                        |_this, _window, _cx| {
-                            let _ = crate::assoc_handoff::open_default_apps_settings();
-                        },
-                    )),
-            )
-            .into_any_element(),
+            section("设置", settings_body).into_any_element(),
             section("图像信息", info_body).into_any_element(),
         ];
         if let Some(exif) = self.state.exif() {
@@ -3520,6 +4134,9 @@ impl Render for ShellView {
             .on_action::<MenuToggleStrip>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ToggleStrip, window, cx);
             }))
+            .on_action::<MenuOpenSettings>(cx.listener(|this, _, _window, cx| {
+                this.toggle_settings(cx);
+            }))
             .on_action::<MenuMinimize>(cx.listener(|_, _, window, _| window.minimize_window()))
             .on_action::<MenuFullscreen>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ToggleFullscreen, window, cx);
@@ -3542,6 +4159,9 @@ impl Render for ShellView {
             );
         if strip_visible && !strip_position.is_vertical() {
             root = root.child(self.thumbnail_strip(cx, win_w, win_h));
+        }
+        if self.settings_open {
+            root = root.child(self.settings_overlay(cx));
         }
         root
     }
@@ -3694,6 +4314,16 @@ fn keycap(key: &'static str) -> impl IntoElement {
         .child(key)
 }
 
+/// Shortens a path under `$HOME` to `~/…` for compact display in the settings dialog.
+fn display_path_short(path: &Path) -> String {
+    if let Some(home) = std::env::var_os("HOME")
+        && let Ok(rest) = path.strip_prefix(Path::new(&home))
+    {
+        return format!("~/{}", rest.display());
+    }
+    path.display().to_string()
+}
+
 fn file_name(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -3737,9 +4367,13 @@ mod tests {
         assert_eq!(menus[0].name.as_ref(), "Peekaboo");
         assert!(menus.iter().any(|m| m.name.as_ref() == "Window"));
         assert!(menus.iter().all(|m| !m.items.is_empty()));
+        assert!(menus[0].items.iter().any(|item| matches!(
+            item,
+            MenuItem::Action { name, .. } if name.as_ref() == "设置…"
+        )));
         let bindings = menu_key_bindings();
         // KeyBinding::new panics on malformed syntax, so reaching here validates them all.
-        assert!(bindings.len() >= 17);
+        assert!(bindings.len() >= 18);
         let action_count: usize = menus
             .iter()
             .flat_map(|menu| menu.items.iter())
@@ -3772,6 +4406,20 @@ mod tests {
         );
         assert_eq!(file_url_to_path("https://example.com/a.png"), None);
         assert_eq!(file_url_to_path("file://localhost"), None);
+    }
+
+    #[test]
+    fn display_path_short_abbreviates_home_and_keeps_other_paths() {
+        let home = std::env::var_os("HOME").unwrap_or_else(|| "/home/test".into());
+        let inside = Path::new(&home).join("Library").join("preferences.json");
+        assert_eq!(
+            display_path_short(&inside),
+            "~/Library/preferences.json".to_string()
+        );
+        assert_eq!(
+            display_path_short(Path::new("/opt/peekaboo/preferences.json")),
+            "/opt/peekaboo/preferences.json"
+        );
     }
 
     #[test]

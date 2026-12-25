@@ -61,6 +61,7 @@ pub enum Command {
     RedoEdit,
     ClearEdits,
     ExportEdited,
+    OpenSettings,
     Quit,
 }
 
@@ -77,7 +78,7 @@ pub enum ScanScope {
 }
 
 impl ScanScope {
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Folder => "当前文件夹",
             Self::Recursive => "递归子目录",
@@ -105,7 +106,7 @@ pub enum Grouping {
 }
 
 impl Grouping {
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Flat => "全部平铺",
             Self::ByFolder => "按文件夹归类",
@@ -126,7 +127,7 @@ pub enum ScrollMode {
 }
 
 impl ScrollMode {
-    pub fn short_label(self) -> &'static str {
+    pub const fn short_label(self) -> &'static str {
         match self {
             Self::Smart => "智能",
             Self::Zoom => "缩放",
@@ -153,7 +154,7 @@ pub enum StripPosition {
 }
 
 impl StripPosition {
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Bottom => "底部",
             Self::Left => "左侧",
@@ -232,6 +233,7 @@ impl Command {
             "Z" => Some(Command::RedoEdit),
             "x" => Some(Command::ClearEdits),
             "e" => Some(Command::ExportEdited),
+            "," => Some(Command::OpenSettings),
             "escape" => Some(Command::Quit),
             _ => None,
         }
@@ -425,6 +427,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::ExportEdited,
     },
     Shortcut {
+        key: ",",
+        label: "打开设置",
+        command: Command::OpenSettings,
+    },
+    Shortcut {
         key: "Esc",
         label: "关闭",
         command: Command::Quit,
@@ -440,6 +447,8 @@ pub struct ViewConfig {
     pub scan_scope: Option<ScanScope>,
     pub grouping: Option<Grouping>,
     pub immersive: bool,
+    /// Open the settings dialog on launch (`--settings`, UX-02); not persisted.
+    pub open_settings: bool,
 }
 
 /// Shell state: document metadata, the core viewport and the core framebuffer.
@@ -1164,7 +1173,7 @@ impl ShellState {
     /// when the view or the strip selection changed.
     pub fn apply(&mut self, command: Command) -> bool {
         match command {
-            Command::Quit => return false,
+            Command::Quit | Command::OpenSettings => return false,
             Command::ToggleSidebar => {
                 self.toggle_sidebar();
                 return true;
@@ -1291,6 +1300,7 @@ impl ShellState {
             | Command::RedoEdit
             | Command::ClearEdits
             | Command::ExportEdited
+            | Command::OpenSettings
             | Command::Quit => unreachable!("handled above"),
         }
         self.viewport.clamp_center(
@@ -1945,6 +1955,7 @@ mod tests {
             Command::RedoEdit,
             Command::ClearEdits,
             Command::ExportEdited,
+            Command::OpenSettings,
             Command::Quit,
         ] {
             assert!(
@@ -1965,6 +1976,7 @@ mod tests {
         assert_eq!(Command::from_key("["), Some(Command::PrevThumbnail));
         assert_eq!(Command::from_key("]"), Some(Command::NextThumbnail));
         assert_eq!(Command::from_key("tab"), Some(Command::ToggleSidebar));
+        assert_eq!(Command::from_key(","), Some(Command::OpenSettings));
         assert_eq!(Command::from_key("escape"), Some(Command::Quit));
         assert_eq!(Command::from_key("q"), None);
     }

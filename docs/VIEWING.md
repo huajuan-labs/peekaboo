@@ -38,6 +38,7 @@ Two rules cut across all five:
 | Pick a pixel | no | `pick-color --at X,Y` | `pick_color` |
 | Compare two images | no | `compare` | `compare_images` |
 | Region / ROI reads | no | `compare` / `pick-color` / `histogram` / `thumb` `--region X,Y,W,H` | `compare_images` / `pick_color` / `histogram` / `thumbnail` `region` |
+| Settings dialog (strip, sidebar, scroll mode, scan scope, grouping, recent, associations) | yes (设置 button, ⌘, or `,`) | launch overrides `--strip` / `--wheel` / `--scope` / `--grouping`; persisted in `preferences.json` | — |
 | OCR | no | `pack run ocr` | `ocr` (sidecar) |
 | Batch convert / rename / resize | no | `batch` (dry-run default) | opt-in `convert`, `rename`, `batch` (`--allow-writes`) |
 | Magnifier, pixel grid, minimap, channels | no | no | no |
@@ -185,7 +186,7 @@ Today: macOS declares a `Viewer` role for `public.image` plus common UTIs; Linux
 
 Convenience without bullying, implemented by `ASSOC-01`:
 
-- An explicit "set as default viewer" action in the Settings sidebar ("设为默认查看器…") hands off to the OS: Windows opens `ms-settings:defaultapps`, macOS opens System Settings, Linux runs `xdg-mime default peekaboo.desktop image/jpeg image/png`. Nothing happens at install time and the app never nags.
+- An explicit "set as default viewer" action in the Settings dialog ("设为默认查看器…") hands off to the OS: Windows opens `ms-settings:defaultapps`, macOS opens System Settings, Linux runs `xdg-mime default peekaboo.desktop image/jpeg image/png`. Nothing happens at install time and the app never nags.
 - Never write `UserChoice`; never install a shell extension or a permanent context-menu handler; never register autostart, a service or a scheduled task.
 - Registering an extension is a promise: formats come from `format_capabilities()`. Built-in JPEG/PNG are eligible; optional HEIC/AVIF/JPEG XL are associated only when the `codec` pack is installed and verified (RAW requires an installed `raw` pack). Uninstalled families are reported as skipped.
 - Everything is inspectable and reversible: `peekaboo assoc status` emits JSON (registered command, expected command, per-format availability/association), `assoc install`/`assoc remove` preview by default and require `--allow-writes` to act, and `remove` deletes only the ProgID tree, our `OpenWithProgids` values and parent keys that become empty (other viewers are preserved). `associate.ps1 [-DryRun] [-Remove]` is a thin wrapper around the same CLI.

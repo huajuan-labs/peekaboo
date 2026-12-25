@@ -1,0 +1,218 @@
+//! Settings dialog model: sections and plain-language option copy (UX-02).
+//!
+//! Pure data so the section list and every option table can be unit tested without
+//! a window. The GPUI shell renders these entries and applies the selected values
+//! through [`crate::state::ShellState`] and [`crate::prefs::Preferences`].
+
+use crate::state::{Grouping, ScanScope, ScrollMode, StripPosition};
+
+/// One navigation entry / page of the settings dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSection {
+    Interface,
+    Interaction,
+    Browsing,
+    Recent,
+    Associations,
+    About,
+}
+
+impl SettingsSection {
+    /// Navigation order shown in the dialog's left column.
+    pub const ALL: [SettingsSection; 6] = [
+        SettingsSection::Interface,
+        SettingsSection::Interaction,
+        SettingsSection::Browsing,
+        SettingsSection::Recent,
+        SettingsSection::Associations,
+        SettingsSection::About,
+    ];
+
+    /// Short label in the navigation column.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Interface => "界面",
+            Self::Interaction => "交互",
+            Self::Browsing => "浏览",
+            Self::Recent => "最近打开",
+            Self::Associations => "文件关联",
+            Self::About => "关于",
+        }
+    }
+
+    /// Heading shown at the top of the content column.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Interface => "界面",
+            Self::Interaction => "滚轮与触控板",
+            Self::Browsing => "浏览",
+            Self::Recent => "最近打开",
+            Self::Associations => "默认查看器",
+            Self::About => "关于秒看",
+        }
+    }
+
+    /// Next section in navigation order, wrapping around at the end.
+    pub fn next(self) -> Self {
+        let index = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    /// Previous section in navigation order, wrapping around at the start.
+    pub fn prev(self) -> Self {
+        let index = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+/// A selectable option with a short label and a one-line explanation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice<T> {
+    pub value: T,
+    pub label: &'static str,
+    pub detail: &'static str,
+}
+
+/// Dock edges for the thumbnail strip.
+pub const STRIP_POSITIONS: [Choice<StripPosition>; 3] = [
+    Choice {
+        value: StripPosition::Bottom,
+        label: StripPosition::Bottom.label(),
+        detail: "缩略图栏横排在画布下方",
+    },
+    Choice {
+        value: StripPosition::Left,
+        label: StripPosition::Left.label(),
+        detail: "缩略图栏竖排在画布左侧",
+    },
+    Choice {
+        value: StripPosition::Right,
+        label: StripPosition::Right.label(),
+        detail: "缩略图栏竖排在画布右侧",
+    },
+];
+
+/// How wheel and two-finger scroll gestures act on the canvas.
+pub const SCROLL_MODES: [Choice<ScrollMode>; 3] = [
+    Choice {
+        value: ScrollMode::Smart,
+        label: ScrollMode::Smart.short_label(),
+        detail: "滚轮 / 双指滚动切换图片；按住 ⌘ 滚动缩放",
+    },
+    Choice {
+        value: ScrollMode::Zoom,
+        label: ScrollMode::Zoom.short_label(),
+        detail: "滚轮 / 双指滚动直接缩放画布（以指针为中心）",
+    },
+    Choice {
+        value: ScrollMode::Navigate,
+        label: ScrollMode::Navigate.short_label(),
+        detail: "滚轮 / 双指滚动切换图片；按住 Ctrl 滚动缩放",
+    },
+];
+
+/// Which images the thumbnail strip lists.
+pub const SCAN_SCOPES: [Choice<ScanScope>; 3] = [
+    Choice {
+        value: ScanScope::Folder,
+        label: ScanScope::Folder.label(),
+        detail: "只列出图片所在文件夹里的图片",
+    },
+    Choice {
+        value: ScanScope::Recursive,
+        label: ScanScope::Recursive.label(),
+        detail: "包含图片所在文件夹的所有子文件夹",
+    },
+    Choice {
+        value: ScanScope::Library,
+        label: ScanScope::Library.label(),
+        detail: "通过系统索引列出整台电脑上的图片（目前仅 macOS）",
+    },
+];
+
+/// How the thumbnail strip arranges images.
+pub const GROUPINGS: [Choice<Grouping>; 2] = [
+    Choice {
+        value: Grouping::Flat,
+        label: Grouping::Flat.label(),
+        detail: "所有图片按顺序排成一条连续列表",
+    },
+    Choice {
+        value: Grouping::ByFolder,
+        label: Grouping::ByFolder.label(),
+        detail: "在缩略图之间显示文件夹分隔",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sections_are_unique_labelled_and_navigate_both_ways() {
+        let mut labels = std::collections::HashSet::new();
+        for section in SettingsSection::ALL {
+            assert!(!section.label().is_empty());
+            assert!(!section.title().is_empty());
+            assert!(
+                labels.insert(section.label()),
+                "duplicate {}",
+                section.label()
+            );
+        }
+        assert_eq!(SettingsSection::ALL.len(), 6);
+        for section in SettingsSection::ALL {
+            assert_eq!(section.next().prev(), section);
+            assert_eq!(section.prev().next(), section);
+        }
+        assert_eq!(SettingsSection::Interface.prev(), SettingsSection::About);
+        assert_eq!(SettingsSection::About.next(), SettingsSection::Interface);
+    }
+
+    #[test]
+    fn option_tables_cover_every_enum_variant_with_distinct_copy() {
+        let strip: Vec<_> = STRIP_POSITIONS.iter().map(|choice| choice.value).collect();
+        assert_eq!(
+            strip,
+            vec![
+                StripPosition::Bottom,
+                StripPosition::Left,
+                StripPosition::Right
+            ]
+        );
+
+        let modes: Vec<_> = SCROLL_MODES.iter().map(|choice| choice.value).collect();
+        assert_eq!(
+            modes,
+            vec![ScrollMode::Smart, ScrollMode::Zoom, ScrollMode::Navigate]
+        );
+
+        let scopes: Vec<_> = SCAN_SCOPES.iter().map(|choice| choice.value).collect();
+        assert_eq!(
+            scopes,
+            vec![ScanScope::Folder, ScanScope::Recursive, ScanScope::Library]
+        );
+
+        let groupings: Vec<_> = GROUPINGS.iter().map(|choice| choice.value).collect();
+        assert_eq!(groupings, vec![Grouping::Flat, Grouping::ByFolder]);
+
+        for (label, detail) in STRIP_POSITIONS
+            .iter()
+            .map(|choice| (choice.label, choice.detail))
+            .chain(
+                SCROLL_MODES
+                    .iter()
+                    .map(|choice| (choice.label, choice.detail)),
+            )
+            .chain(
+                SCAN_SCOPES
+                    .iter()
+                    .map(|choice| (choice.label, choice.detail)),
+            )
+            .chain(GROUPINGS.iter().map(|choice| (choice.label, choice.detail)))
+        {
+            assert!(!label.is_empty());
+            assert!(!detail.is_empty());
+        }
+    }
+}

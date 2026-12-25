@@ -154,6 +154,28 @@ impl Preferences {
         self.grouping = Some(grouping_token(grouping).to_string());
     }
 
+    /// Clears the persisted view preferences (strip visibility and position, wheel
+    /// mode, scan scope, grouping, sidebar visibility and window bounds) so the next
+    /// launch uses built-in defaults. The recent list is kept. Returns `true` when
+    /// anything was cleared.
+    pub fn reset_view_settings(&mut self) -> bool {
+        let changed = self.strip_visible.is_some()
+            || self.strip_position.is_some()
+            || self.scroll_mode.is_some()
+            || self.scan_scope.is_some()
+            || self.grouping.is_some()
+            || self.sidebar_visible.is_some()
+            || self.window_bounds.is_some();
+        self.strip_visible = None;
+        self.strip_position = None;
+        self.scroll_mode = None;
+        self.scan_scope = None;
+        self.grouping = None;
+        self.sidebar_visible = None;
+        self.window_bounds = None;
+        changed
+    }
+
     /// Moves `path` to the front of the recent list, deduplicating and bounding it.
     /// Returns `true` when the list changed.
     pub fn record_recent(&mut self, path: PathBuf) -> bool {
@@ -1058,6 +1080,27 @@ mod tests {
         assert_eq!(loaded.prefs.scan_scope(), Some(ScanScope::Recursive));
         assert_eq!(loaded.prefs.grouping(), Some(Grouping::ByFolder));
         assert_eq!(loaded.prefs.window_bounds, prefs.window_bounds);
+    }
+
+    #[test]
+    fn reset_view_settings_clears_view_fields_but_keeps_recent() {
+        let mut prefs = full_preferences();
+        let recent = prefs.recent.clone();
+        assert!(prefs.reset_view_settings());
+        assert!(!prefs.reset_view_settings());
+        assert_eq!(prefs.strip_visible, None);
+        assert_eq!(prefs.strip_position, None);
+        assert_eq!(prefs.scroll_mode, None);
+        assert_eq!(prefs.scan_scope, None);
+        assert_eq!(prefs.grouping, None);
+        assert_eq!(prefs.sidebar_visible, None);
+        assert_eq!(prefs.window_bounds, None);
+        assert_eq!(prefs.recent, recent);
+        assert!(!prefs.recent.is_empty());
+        assert_eq!(
+            prefs.resolve(&CliOverrides::default()),
+            ResolvedPreferences::default()
+        );
     }
 
     #[test]
