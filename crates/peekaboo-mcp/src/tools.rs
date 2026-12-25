@@ -101,6 +101,22 @@ pub fn catalogue() -> Vec<ToolSpec> {
             writes: false,
         },
         ToolSpec {
+            name: "histogram",
+            description: "Exact full-image 256-bin RGB + luma histogram by default (stride 1, approximate=false); optional --buckets/--stride/profile for subsampling (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Image file path" },
+                    "buckets": { "type": "integer", "minimum": 1, "maximum": 256, "description": "Aggregate 256 bins into N equal-width buckets" },
+                    "stride": { "type": "integer", "minimum": 1, "description": "Subsample every N-th pixel per axis (default 1 = exact)" },
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            writes: false,
+        },
+        ToolSpec {
             name: "ocr",
             description: "Run the optional peekaboo-ocr sidecar on an image and return its JSON result. Fails clearly when the sidecar is not installed.",
             input_schema: json!({
@@ -288,6 +304,55 @@ pub fn call(
                 Err(e) => ToolResult::error(e.to_string()),
             }
         }
+        "histogram" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let stride = match args.get("stride") {
+                None | Some(Value::Null) => 1_usize,
+                Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    Some(n) if n >= 1 => n,
+                    _ => return ToolResult::error("invalid integer argument 'stride' (>= 1)"),
+                },
+            };
+            let buckets = match args.get("buckets") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    Some(n) if (1..=peekaboo_core::HISTOGRAM_BINS).contains(&n) => Some(n),
+                    _ => return ToolResult::error("invalid integer argument 'buckets' (1..=256)"),
+                },
+            };
+            let profile_name = match args.get("profile") {
+                None | Some(Value::Null) => "default",
+                Some(Value::String(s)) => s.as_str(),
+                Some(_) => return ToolResult::error("invalid string argument 'profile'"),
+            };
+            let Some(profile) = peekaboo_core::Profile::parse(profile_name) else {
+                return ToolResult::error(format!(
+                    "unknown profile '{profile_name}' (expected lean, default or roomy)"
+                ));
+            };
+            match peekaboo_core::histogram_file_with_profile(Path::new(path), stride, profile) {
+                Ok(mut hist) => {
+                    if let Some(b) = buckets {
+                        let (red, green, blue, luma) = hist.buckets(b);
+                        hist = peekaboo_core::Histogram {
+                            bins: b,
+                            red,
+                            green,
+                            blue,
+                            luma,
+                            ..hist
+                        };
+                    }
+                    let mut value = serde_json::to_value(hist).unwrap();
+                    value["schema_version"] = json!(1);
+                    ToolResult::json(value)
+                }
+                Err(e) => ToolResult::error(e.to_string()),
+            }
+        }
         "ocr" => {
             let path = match arg_str(&args, "path") {
                 Ok(p) => p,
@@ -384,7 +449,7 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 9);
+        assert_eq!(specs.len(), 10);
         assert_eq!(specs.iter().filter(|s| s.writes).count(), 3);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
@@ -395,13 +460,14 @@ mod tests {
                 "budget",
                 "compare_images",
                 "pick_color",
+                "histogram",
                 "ocr"
             ]
         );
         let write_names: Vec<_> = specs.iter().filter(|s| s.writes).map(|s| s.name).collect();
         assert_eq!(write_names, vec!["thumbnail", "convert", "rename"]);
         let list = tools_list();
-        assert_eq!(list["tools"].as_array().unwrap().len(), 9);
+        assert_eq!(list["tools"].as_array().unwrap().len(), 10);
     }
 
     #[test]
@@ -457,6 +523,46 @@ mod tests {
         assert_eq!(v["b"], 50);
         assert_eq!(v["a"], 255);
         assert_eq!(v["hex"], "#c86432");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn histogram_returns_exact_census_by_default_and_flags_stride_sampling() {
+        let dir = temp_dir("histogram");
+        let png = dir.join("h.png");
+        let mut img = image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 200, 30, 255]));
+        img.put_pixel(0, 0, image::Rgba([250, 0, 100, 255]));
+        img.save(&png).unwrap();
+
+        let exact = read_only_call("histogram", Some(&json!({"path": png})));
+        assert!(!exact.is_error, "{}", exact.content[0].text);
+        let v: Value = serde_json::from_str(&exact.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["bins"], 256);
+        assert_eq!(v["approximate"], false);
+        assert_eq!(v["sampled_pixels"], 64);
+        assert_eq!(v["red"][10], 63);
+        assert_eq!(v["red"][250], 1);
+
+        let sub = read_only_call(
+            "histogram",
+            Some(&json!({"path": png, "stride": 2, "buckets": 4})),
+        );
+        assert!(!sub.is_error, "{}", sub.content[0].text);
+        let s: Value = serde_json::from_str(&sub.content[0].text).unwrap();
+        assert_eq!(s["bins"], 4);
+        assert_eq!(s["approximate"], true);
+        assert_eq!(s["sampled_pixels"], 16);
+        assert_eq!(
+            s["luma"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_u64)
+                .sum::<u64>(),
+            16
+        );
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -559,6 +665,13 @@ mod tests {
         assert!(read_only_call("pick_color", Some(&json!({"path": "x", "x": 1}))).is_error);
         assert!(
             read_only_call("pick_color", Some(&json!({"path": "x", "x": -1, "y": 0}))).is_error
+        );
+        assert!(read_only_call("histogram", None).is_error);
+        assert!(read_only_call("histogram", Some(&json!({"path": "x", "stride": 0}))).is_error);
+        assert!(read_only_call("histogram", Some(&json!({"path": "x", "buckets": 0}))).is_error);
+        assert!(read_only_call("histogram", Some(&json!({"path": "x", "buckets": 257}))).is_error);
+        assert!(
+            read_only_call("histogram", Some(&json!({"path": "x", "profile": "huge"}))).is_error
         );
         let ok = read_only_call("budget", Some(&json!({"profile": "lean"})));
         let v: Value = serde_json::from_str(&ok.content[0].text).unwrap();

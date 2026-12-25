@@ -1447,7 +1447,13 @@ title = "Bound histogram cost: lazy sampling instead of scanning every tile on o
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
+session = "root@wudingdeMacdeMacBook-Pro.local"
+claimed_at = "2026-12-25"
+verified_at = "2026-12-25"
+verified_head = "8af8aec"
+done_at = "2026-12-25"
+notes = "Lazy + sampled GUI histogram: update_histogram now runs only when sidebar is visible and immersive mode is off (histogram_sidebar_visible()), never on open or while preview-only. New core histogram_tiles_sampled reads <= GUI_HISTOGRAM_MAX_TILES (16) evenly spaced row-major stratified tiles at stride 4 (GUI_HISTOGRAM_STRIDE, <=262,144 pixels ~0.52% of 50 MP), releasing each mmap'd tile between reads; Histogram JSON gains approximate flag (true when tiles subset or stride>1, false for exact full census). GUI caption shows '抽样 N 像素' when approximate. Exact full census preserved on CLI histogram (default stride=1) and new read-only MCP histogram tool (buckets/stride/profile supported). Measured on macOS 27.0.1 M4 (5 runs, isolated prefs, kernel counters): idle steady 79 MB / peak 118 MB; 50 MP sidebar hidden 133 MB / 172 MB; 50 MP sidebar open (sampled histogram runs) 123 MB / 162 MB; 64x64 one-tile control 130 MB / 169 MB proving residual over empty idle is 3 full-canvas upload buffers (Framebuffer + staging + RenderImage ~3x18.8 MB, M1-22 scope), not histogram (histogram pass adds 0 MB measurable footprint). Full data in docs/benchmarks/m1-21-lazy-histogram.json. Windows delta not measured (no Windows host in this environment); recorded openly in docs/BENCHMARKS.md rather than estimated."
 source = "docs/DESIGN-REVIEW-2026-12-24.md §4; docs/BENCHMARKS.md 50 MP +81 MB"
 acceptance = [
   "Histogram is not computed until the sidebar needs it",
@@ -1471,6 +1477,7 @@ acceptance = [
   "Panning p95 remains within the ADR gate on macOS and Windows",
 ]
 verify = ["cargo test -p peekaboo-app", "python benches/check_ceilings.py --self-test"]
+notes = "Profiling note from M1-21 (2026-12-25, macOS M4 Retina, 1440x900 pt default window, ~18.8 MB per canvas buffer): even with histogram fully disabled, an open image (50 MP or even a 64x64 single-tile fixture) sits at ~133 MB steady / ~172 MB kernel phys_footprint_peak vs ~79 MB / 118 MB for the empty welcome screen. The delta is the three full-canvas CPU buffers allocated in the render/upload path: Framebuffer RGBA (~18.8 MB) + Shell::staging BGRA (~18.8 MB) + staging.clone() into GPUI RenderImage (~18.8 MB), plus a ~19 MB GPU texture; staging and its clone alone add ~37.6 MB of persistent anonymous memory over idle."
 
 [[requirement]]
 id = "M1-23"

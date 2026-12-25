@@ -21,12 +21,20 @@ use crate::streaming::RowStream;
 
 /// Number of bins per channel.
 pub const HISTOGRAM_BINS: usize = 256;
+/// Maximum number of evenly spaced tiles read by the GUI's approximate histogram
+/// ([`histogram_tiles_sampled`]). Keeps mmap page touches and I/O bounded on huge images.
+pub const GUI_HISTOGRAM_MAX_TILES: usize = 16;
+/// Pixel stride per axis inside each sampled tile for the GUI's approximate histogram.
+pub const GUI_HISTOGRAM_STRIDE: usize = 4;
 
 /// 256-bin RGB + luma histogram. Field names are part of the public JSON contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Histogram {
     pub bins: usize,
     pub sampled_pixels: u64,
+    /// `true` when not every tile or every `stride`-th pixel was visited (e.g. GUI
+    /// tile-sampled histogram, or an explicit `stride > 1`); `false` for a full census.
+    pub approximate: bool,
     pub red: Vec<u64>,
     pub green: Vec<u64>,
     pub blue: Vec<u64>,
@@ -41,6 +49,7 @@ impl Histogram {
         Self {
             bins: HISTOGRAM_BINS,
             sampled_pixels: 0,
+            approximate: false,
             red: vec![0; HISTOGRAM_BINS],
             green: vec![0; HISTOGRAM_BINS],
             blue: vec![0; HISTOGRAM_BINS],
@@ -136,6 +145,50 @@ pub fn histogram_from_tiles<D: TileDecoder>(
         }
     }
     hist.peak_bytes = cache.peak_bytes;
+    hist.approximate = stride > 1;
+    Ok(hist)
+}
+
+/// Computes a bounded, approximate histogram for GUI display from at most `max_tiles`
+/// evenly spaced tiles across the grid (row-major stratified indices `i * total / k`,
+/// `k = clamp(max_tiles, 1, total)`), subsampling pixels by `stride` within each tile.
+///
+/// Only the selected tiles are mmap'd and each is released before reading the next, so
+/// cache residency never exceeds one tile's bytes and untouched tiles never fault into
+/// `phys_footprint`. `approximate` is `true` unless all tiles were visited with `stride == 1`.
+pub fn histogram_tiles_sampled(
+    dir: &Path,
+    grid: TileGrid,
+    quota_bytes: usize,
+    max_tiles: usize,
+    stride: usize,
+) -> Result<Histogram, Box<dyn Error>> {
+    let mut cache = TileCache::new(grid, RawTileDecoder::new(dir), quota_bytes);
+    let nx = grid.tile_count_x() as usize;
+    let ny = grid.tile_count_y() as usize;
+    let total = nx.saturating_mul(ny);
+    if total == 0 {
+        return Err("tile grid has zero tiles".into());
+    }
+    let k = max_tiles.clamp(1, total);
+    let stride = stride.max(1);
+    let mut hist = Histogram::new();
+    for i in 0..k {
+        let index = i * total / k;
+        let tx = (index % nx) as u32;
+        let ty = (index / nx) as u32;
+        cache.with_tile(tx, ty, |tile| {
+            hist.accumulate(
+                tile.rgba.as_slice(),
+                tile.width as usize,
+                tile.height as usize,
+                stride,
+            );
+        })?;
+        cache.retain_tiles(|_, _| false);
+    }
+    hist.peak_bytes = cache.peak_bytes;
+    hist.approximate = k < total || stride > 1;
     Ok(hist)
 }
 
@@ -211,6 +264,7 @@ pub fn histogram_file_with_quota(
                 info.height
             ))));
         }
+        hist.approximate = stride > 1;
         return Ok(hist);
     }
 
@@ -342,7 +396,82 @@ mod tests {
         assert_eq!(sub.green[0], 8); // y = 0 across 8 sampled cols
         assert_eq!(sub.green[64], 8);
         assert_eq!(sub.blue[7], 32);
+        assert!(!full.approximate);
+        assert!(sub.approximate);
         assert!(sub.peak_bytes <= PROBE_TILE_SIZE as usize * PROBE_TILE_SIZE as usize * 4);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sampled_tiles_histogram_reads_only_bounded_spread_subset() {
+        let dir = temp_dir("sampled");
+        // 64x64 px in 8x8 tiles -> 8x8 = 64 tiles, each a distinct flat colour.
+        let grid = TileGrid::new(64, 64, 8);
+        for ty in 0..grid.tile_count_y() {
+            for tx in 0..grid.tile_count_x() {
+                let value = (ty * 8 + tx) as u8;
+                let tile = vec![value; 8 * 8 * 4];
+                std::fs::write(dir.join(format!("tile_{tx}_{ty}.rgba")), tile).unwrap();
+            }
+        }
+        let quota = 8 * 8 * 4; // one tile resident at a time
+
+        // k = 8 of 64 tiles, stride 2: keep ONLY the 8 expected tile files; if the sampler
+        // touches any other tile it must fail with a missing-file error.
+        let expected: Vec<usize> = (0..8).map(|i| i * 64 / 8).collect();
+        for ty in 0..8_u32 {
+            for tx in 0..8_u32 {
+                let idx = (ty * 8 + tx) as usize;
+                if !expected.contains(&idx) {
+                    std::fs::remove_file(dir.join(format!("tile_{tx}_{ty}.rgba"))).unwrap();
+                }
+            }
+        }
+        let hist = histogram_tiles_sampled(&dir, grid, quota, 8, 2).unwrap();
+        assert!(hist.approximate);
+        assert!(hist.peak_bytes <= quota);
+        // Each 8x8 tile sampled with stride 2 contributes 4x4 = 16 pixels.
+        assert_eq!(hist.sampled_pixels, 8 * 16);
+        assert_eq!(hist.red.iter().sum::<u64>(), hist.sampled_pixels);
+        assert_eq!(hist.luma.iter().sum::<u64>(), hist.sampled_pixels);
+        let red_sum: u64 = hist.red.iter().enumerate().map(|(v, n)| v as u64 * n).sum();
+        let expected_sum: u64 = expected.iter().map(|&i| i as u64 * 16).sum();
+        assert_eq!(
+            red_sum, expected_sum,
+            "stratified indices must be evenly spread"
+        );
+
+        // With all 64 tiles present, k >= total and stride = 1 is an exact full census.
+        for ty in 0..8_u32 {
+            for tx in 0..8_u32 {
+                let value = (ty * 8 + tx) as u8;
+                std::fs::write(dir.join(format!("tile_{tx}_{ty}.rgba")), vec![value; 256]).unwrap();
+            }
+        }
+        let exact = histogram_tiles_sampled(&dir, grid, quota, 64, 1).unwrap();
+        assert!(!exact.approximate);
+        assert_eq!(exact.sampled_pixels, 64 * 64);
+        assert_eq!(
+            exact,
+            histogram_from_tiles(
+                &mut TileCache::new(grid, RawTileDecoder::new(&dir), quota),
+                1,
+            )
+            .unwrap()
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn gui_sampled_defaults_stay_well_below_one_percent_of_50mp() {
+        // 8688x5792 in 512px tiles (17x12 = 204 tiles): 16 tiles at stride 4 sample ~262k px.
+        let grid = TileGrid::new(8688, 5792, 512);
+        assert_eq!(grid.tile_count(), 204);
+        let max_sampled = (GUI_HISTOGRAM_MAX_TILES as u64)
+            * (512_u64.div_ceil(GUI_HISTOGRAM_STRIDE as u64)).pow(2);
+        assert_eq!(max_sampled, 262_144);
+        let total_pixels = u64::from(grid.image_w) * u64::from(grid.image_h);
+        assert!(max_sampled < total_pixels / 100); // < 1% of 50 MP pixels
     }
 }

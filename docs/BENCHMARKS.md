@@ -123,9 +123,52 @@ Windows 11† build 26300, Intel i5-11400, x64, release build (`x86_64-pc-window
 
 No CLI/MCP numbers were re-measured on Windows in this refresh; the earlier Windows CLI rows below (commit `801a142`) remain the reference for the CLI. The window-visible runs were 257.6–330.5 ms (idle) and 249.1–285.7 ms (50 MP) with no ~4 s Huorong stall in this sample; the † caveat still applies to this machine.
 
+### M1-21 lazy sampled GUI histogram check (2026-12-25, macOS M4, macOS 27.0.1)
+
+Commit base `8af8aec` plus the M1-21 change; release build; 5 runs per scenario; each GUI process
+launched with a fresh isolated `PEEKABOO_CONFIG_DIR` so saved preferences cannot change whether
+the sidebar (and therefore the lazy histogram) runs. A single `footprint -p` snapshot is taken
+after 3.0 s and reports both steady `phys_footprint` and the kernel lifetime `phys_footprint_peak`
+counter (no repeated polling perturbation). Raw data: [benchmarks/m1-21-lazy-histogram.json](benchmarks/m1-21-lazy-histogram.json).
+
+What changed: the GUI histogram is no longer computed on open. It runs only when the info sidebar
+is visible and immersive mode is off, and reads at most 16 evenly spaced tiles with pixel stride 4
+(`histogram_tiles_sampled`, ≤ 262,144 sampled pixels ≈ 0.52 % of 50 MP), reporting
+`approximate: true` and `sampled_pixels`. CLI `histogram` (and the new MCP `histogram` read-only
+tool) stay exact full-image by default (`stride = 1`, `approximate = false`).
+
+| Scenario | Steady `phys_footprint` median (runs) | Kernel `phys_footprint_peak` median (runs) |
+| --- | --- | --- |
+| GUI idle (welcome, no image) | **79.0 MB** (67–83) | **118.0 MB** (all 5 runs 118.0) |
+| 50 MP prepared tiles, sidebar hidden (no histogram pass) | **133.0 MB** (121–133) | **172.0 MB** (171–172) |
+| 50 MP prepared tiles, sidebar open (sampled histogram runs) | **123.0 MB** (111–127) | **162.0 MB** (161–162) |
+| GUI window visible, idle / 50 MP (same isolated prefs, `measure_window_visible`) | **135.9 ms** median | **184.0 ms** median (PASS ≤ 200 / ≤ 230 ms) |
+
+Interpretation (recorded honestly, gates not moved):
+
+- **The histogram's own memory overhead is eliminated.** Opening the sidebar (which triggers the
+  sampled pass) adds **0 MB** relative to sidebar hidden — 123 MB vs 133 MB steady and 162 MB vs
+  172 MB kernel peak; the ~10 MB difference is canvas width, because the open sidebar narrows the
+  canvas and therefore shrinks the full-canvas framebuffer/staging/texture buffers.
+- **The 50 MP memory figure no longer depends on image size or tile count.** A 64×64 single-tile
+  prepared fixture measured **130 MB** steady / **169 MB** kernel peak, within 3 MB of the 50 MP
+  case (133 / 172 MB). Both are far below the historical `d551d65` 189.0 MB steady figure.
+- **Residual gap vs empty idle is canvas upload buffers, not histogram (M1-22 scope).** Idle here
+  is the welcome screen, which allocates none of the three full-canvas buffers (`Framebuffer` RGBA,
+  `staging` BGRA and `staging.clone()` for `RenderImage` at ~18.8 MB each at a 1440×900 pt Retina
+  canvas, plus a ~19 MB GPU texture). Hence an open image sits ~44 MB steady above the empty welcome
+  window even when it is 64×64. That remains a recorded **miss** on the stretch goal of 50 MP within
+  +5 MB of empty idle (≤ 5 MB working-set delta), and `phys_footprint_peak` 162 MB sits 2 MB above the
+  ≤ 160 MB ceiling if peak rather than steady is used. Steady 123–133 MB passes the ≤ 160 MB gate.
+- **Binary sizes measured here:** `peekaboo` **3.29 MiB** (misses ≤ 3.2 MiB by 0.09 MiB), `peekaboo-mcp`
+  **3.07 MiB** (pass), `peekaboo-gui` **5.17 MiB** (misses ≤ 4.0 MiB; tracked by M1-33).
+- **Windows delta was not measured** on this macOS-only host; run
+  `pwsh benches/gui.ps1 -Binary target/release/peekaboo-gui.exe` on a Windows machine (with isolated
+  prefs, both sidebar closed and open) to fill in that acceptance item. No Windows numbers are estimated.
+
 ### Regression gates (ceilings)
 
-These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. The current HEAD records a miss on the macOS GUI 50 MP `phys_footprint` ceiling (189.0 MB vs ≤ 160 MB) in [v0.1.0+post-M3](#v010post-m3--gui-baseline-refresh-on-current-head-m1-14-macos). The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.
+These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. On the macOS GUI 50 MP `phys_footprint` ceiling, the M3-03 histogram regression (189.0 MB vs ≤ 160 MB) is removed by M1-21: steady `phys_footprint` now measures 123.0 MB with the sidebar open and 133.0 MB hidden ([M1-21 check](#m1-21-lazy-sampled-gui-histogram-check-2026-12-25-macos-m4-macos-2701)); kernel lifetime `phys_footprint_peak` (162.0 MB sidebar open) and the remaining non-histogram canvas-buffer overhead over empty idle are still recorded honestly there. The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.
 
 | Surface | Metric | Gate |
 | --- | --- | --- |
@@ -171,6 +214,7 @@ Every version appends one row (or one row per change) with the same platform/com
 
 | Version | Date | Commit | Change | Metric before → after | Δ |
 | --- | --- | --- | --- | --- | --- |
+| v0.1.0 (post-tag) | 2026-12-25 | `8af8aec` + M1-21 | M1-21 GUI histogram made lazy (runs only when sidebar visible and not immersive) and tile-sampled (`histogram_tiles_sampled`: ≤ 16 evenly spaced tiles, stride 4, ≤ 262,144 pixels, `approximate: true`); exact CLI `histogram` unchanged (`approximate` field added, `true` when `stride > 1`); MCP read-only `histogram` tool added | macOS 5-run median 50 MP steady `phys_footprint` 173.0 MB (unisolated/perturbed loop) → **133.0 MB** sidebar hidden / **123.0 MB** sidebar open; kernel `phys_footprint_peak` **172 / 162 MB**; 50 MP window visible 219.6 ms (historical) → **184.0 ms** | Histogram pass removed from open path and adds **0 MB** measurable footprint when run (123 vs 133 MB is sidebar canvas-width effect); residual over empty idle is 3 full-canvas upload buffers (~3×18.8 MB, tracked by M1-22); Windows delta not measured on this host |
 | v0.1.0 (post-tag) | 2026-12-24 | `4fa5c42` baseline, M2-12 swap commit | M2-12 `decode_limited` JPEG branch switched to direct streaming `zune-jpeg` (1 MiB `StreamReader`) instead of `image` (which reads the whole file into `Vec`); PNG stays on `image`; shared `StreamReader` with `thumb.rs` | macOS 50 MP JPEG (22.57 MB file) full decode peak RSS **168.69 → 148.09 MB** (−20.60 MB, −12.2 %); warm decode median 514.7–520.9 → 517.7 ms | **Pass / swap adopted**: −12.2 % peak RSS at equal decode time, bit-identical RGB output (checksum `8768445219636598407`), zero new dependencies (`zune-jpeg` was already direct dep and `image`'s JPEG backend) |
 | v0.1.0 (post-tag) | 2026-12-23 | `cdb80f0` | M3-03 background histogram over all 204 mmap'd prepared tiles | macOS GUI idle `phys_footprint` 141.0 → **108.0 MB**; 50 MP `phys_footprint` 144.0 → **189.0 MB** (+3.0 → +81.0 MB over idle); 50 MP window visible 165.6 → **219.6 ms** | **Regression**: +45.0 MB 50 MP footprint (misses ≤ 160 MB gate), +54.0 ms 50 MP cold start; idle footprint −33.0 MB; targets recorded, not adjusted |
 | v0.1.0 | 2026-12-23 | `dcdbadb` | First frozen baseline (CLI + MCP + GPUI shell) | — → [v0.1.0 baseline](#v010--first-frozen-baseline) | — |

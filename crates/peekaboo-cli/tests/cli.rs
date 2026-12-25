@@ -684,6 +684,7 @@ fn histogram_emits_channels_buckets_stride_and_structured_errors() {
     assert_eq!(v["schema_version"], 1);
     assert_eq!(v["bins"], 256);
     assert_eq!(v["sampled_pixels"], 64);
+    assert_eq!(v["approximate"], false);
     assert_eq!(v["red"].as_array().unwrap().len(), 256);
     assert_eq!(v["red"][10], 63);
     assert_eq!(v["red"][250], 1);
@@ -737,6 +738,7 @@ fn histogram_emits_channels_buckets_stride_and_structured_errors() {
     assert!(sub.status.success(), "stderr: {:?}", sub.stderr);
     let s: Value = serde_json::from_slice(&sub.stdout).unwrap();
     assert_eq!(s["sampled_pixels"], 16);
+    assert_eq!(s["approximate"], true);
 
     assert_error_json(
         &Command::new(bin)

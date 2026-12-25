@@ -16,7 +16,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 | Surface | Status |
 | --- | --- |
 | CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `watch`, `batch`, `thumb`, `budget`, `pack`, `view`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2 — 3 read-only + 3 opt-in write tools; see below |
+| MCP server (`peekaboo-mcp`, stdio) | M2 — 7 read-only + 3 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | M1/M3 — macOS shell with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar |
 
 ## MCP tools (M2)
@@ -32,6 +32,7 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
 | `compare_images` | yes | metadata differences + pixel diff when dimensions match (`core::compare_images`) |
 | `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache (`core::pick_color`) |
+| `histogram` | yes | 256-bin RGB + luma histogram; exact full census by default (`stride: 1`, `approximate: false`), optional `buckets`/`stride`/`profile` (`core::histogram_file_with_profile`) |
 | `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision pack); fails clearly when it is not installed |
 | `thumbnail` | **no** | scaled JPEG decode; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |

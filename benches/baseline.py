@@ -13,8 +13,9 @@ Measures:
   `thumb --size 128` on a 50 MP JPEG
 - MCP stdio round-trip: initialize + tools/list (peak RSS + wall time)
 - macOS GUI (when target/release/peekaboo-gui exists): time to first visible
-  frame (spikes/m05-cpui/tools/measure_window_visible.swift) and steady
-  phys_footprint, idle and with the prepared 50 MP tile set.
+  frame (spikes/m05-cpui/tools/measure_window_visible.swift) and steady plus
+  sampled-peak phys_footprint (isolated prefs), idle, 50 MP tiles with sidebar
+  closed (lazy: no histogram), and 50 MP with sidebar open (sampled histogram).
 """
 import argparse
 import json
@@ -130,6 +131,7 @@ def compile_window_tool() -> Path:
     source = REPO / "spikes" / "m05-cpui" / "tools" / "measure_window_visible.swift"
     binary = FIXTURES / "measure_window_visible"
     if not binary.exists() or binary.stat().st_mtime < source.stat().st_mtime:
+        FIXTURES.mkdir(parents=True, exist_ok=True)
         subprocess.run(["swiftc", "-O", str(source), "-o", str(binary)], check=True)
     return binary
 
@@ -157,37 +159,55 @@ def measure_window_visible(tool: Path, gui: Path, args, runs: int):
     }
 
 
-def footprint_mb(gui: Path, args, settle_s: float = 3.0) -> float:
-    proc = subprocess.Popen(
-        [str(gui), *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-    )
-    try:
-        time.sleep(settle_s)
-        out = subprocess.run(
-            ["footprint", "-p", str(proc.pid)], capture_output=True, text=True
-        )
-        match = re.search(
-            r"phys_footprint:\s+([0-9.]+)\s+(KB|MB|GB)", out.stdout
-        )
-        if not match:
-            sys.exit(
-                f"could not parse footprint output for pid {proc.pid}:\n"
-                + out.stdout[-800:]
-                + out.stderr[-400:]
+def footprint_mb(gui: Path, args, settle_s: float = 3.0, sidebar_visible: bool = False):
+    """Return (steady, kernel_peak) phys_footprint in MB from one footprint snapshot.
+
+    Uses a fresh PEEKABOO_CONFIG_DIR per run so local user settings (such as an open
+    info sidebar) never leak into baseline numbers. sidebar_visible=True writes a
+    preferences.json that opens the sidebar on launch, exercising the GUI's lazy
+    histogram path (M1-21). phys_footprint_peak is the kernel lifetime peak counter.
+    """
+    with tempfile.TemporaryDirectory(prefix="peekaboo-gui-cfg-") as cfg:
+        if sidebar_visible:
+            Path(cfg, "preferences.json").write_text(
+                json.dumps({"sidebar_visible": True}), encoding="utf-8"
             )
-        value = float(match.group(1))
-        unit = match.group(2)
-        if unit == "KB":
-            value /= 1024.0
-        elif unit == "GB":
-            value *= 1024.0
-        return round(value, 2)
-    finally:
-        proc.terminate()
+        env = dict(os.environ, PEEKABOO_CONFIG_DIR=cfg)
+        proc = subprocess.Popen(
+            [str(gui), *args],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+            time.sleep(settle_s)
+            out = subprocess.run(
+                ["footprint", "-p", str(proc.pid)], capture_output=True, text=True
+            ).stdout
+
+            def parse(label):
+                match = re.search(
+                    label + r":\s+([0-9.]+)\s+(KB|MB|GB)", out
+                )
+                if not match:
+                    sys.exit(
+                        f"could not parse {label} for pid {proc.pid}:\n" + out[-800:]
+                    )
+                value = float(match.group(1))
+                unit = match.group(2)
+                if unit == "KB":
+                    value /= 1024.0
+                elif unit == "GB":
+                    value *= 1024.0
+                return round(value, 2)
+
+            return parse("phys_footprint"), parse("phys_footprint_peak")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
 
 def main():
@@ -262,14 +282,23 @@ def main():
         gui_metrics["window_visible_idle"] = measure_window_visible(
             tool, gui, [], args.runs
         )
-        gui_metrics["footprint_idle_mb"] = footprint_mb(gui, [])
+        idle_steady, idle_peak = footprint_mb(gui, [])
+        gui_metrics["footprint_idle_mb"] = idle_steady
+        gui_metrics["footprint_idle_peak_mb"] = idle_peak
         prepared = find_prepared_dir()
         if prepared is not None:
             cache_args = ["--cache-dir", str(prepared)]
             gui_metrics["window_visible_50mp"] = measure_window_visible(
                 tool, gui, cache_args, args.runs
             )
-            gui_metrics["footprint_50mp_mb"] = footprint_mb(gui, cache_args)
+            mp_steady, mp_peak = footprint_mb(gui, cache_args)
+            gui_metrics["footprint_50mp_mb"] = mp_steady
+            gui_metrics["footprint_50mp_peak_mb"] = mp_peak
+            side_steady, side_peak = footprint_mb(
+                gui, cache_args, sidebar_visible=True
+            )
+            gui_metrics["footprint_50mp_sidebar_mb"] = side_steady
+            gui_metrics["footprint_50mp_sidebar_peak_mb"] = side_peak
 
     report = {
         "label": args.label,

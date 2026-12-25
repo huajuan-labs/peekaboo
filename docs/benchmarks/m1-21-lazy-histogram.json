@@ -1,0 +1,129 @@
+{
+  "label": "M1-21 lazy sampled histogram",
+  "date_utc": "2026-12-25T07:21:56Z",
+  "head_base": "8af8aec",
+  "platform": "macOS 27.0.1 (arm64, Apple M4), Retina scale 2.0",
+  "cargo_profile": "release",
+  "runs_count": 5,
+  "method": "isolated PEEKABOO_CONFIG_DIR per run; single footprint snapshot after 3.0 s settle; phys_footprint and kernel phys_footprint_peak parsed from Auxiliary data",
+  "binaries_mib": {
+    "peekaboo": 3.29,
+    "peekaboo-mcp": 3.07,
+    "peekaboo-gui": 5.17
+  },
+  "window_visible_idle": {
+    "runs_count": 5,
+    "visible_ms_median": 135.9,
+    "visible_ms_min": 134.5,
+    "visible_ms_runs": [
+      138.3,
+      135.5,
+      134.5,
+      135.9,
+      136.7
+    ],
+    "window_area_pt2": 1104582
+  },
+  "window_visible_50mp": {
+    "runs_count": 5,
+    "visible_ms_median": 184.0,
+    "visible_ms_min": 180.9,
+    "visible_ms_runs": [
+      187.2,
+      180.9,
+      181.6,
+      184.0,
+      184.5
+    ],
+    "window_area_pt2": 1104582
+  },
+  "footprint_runs_mb": {
+    "idle": [
+      [
+        83.0,
+        118.0
+      ],
+      [
+        83.0,
+        118.0
+      ],
+      [
+        79.0,
+        118.0
+      ],
+      [
+        79.0,
+        118.0
+      ],
+      [
+        79.0,
+        118.0
+      ]
+    ],
+    "50mp_sidebar_hidden_lazy_no_histogram": [
+      [
+        133.0,
+        172.0
+      ],
+      [
+        133.0,
+        171.0
+      ],
+      [
+        133.0,
+        172.0
+      ],
+      [
+        121.0,
+        172.0
+      ],
+      [
+        133.0,
+        172.0
+      ]
+    ],
+    "50mp_sidebar_visible_sampled_histogram": [
+      [
+        123.0,
+        162.0
+      ],
+      [
+        123.0,
+        162.0
+      ],
+      [
+        123.0,
+        162.0
+      ],
+      [
+        123.0,
+        162.0
+      ],
+      [
+        123.0,
+        162.0
+      ]
+    ]
+  },
+  "footprint_medians_mb": {
+    "idle": {
+      "steady": 79.0,
+      "kernel_peak": 118.0
+    },
+    "50mp_sidebar_hidden_lazy_no_histogram": {
+      "steady": 133.0,
+      "kernel_peak": 172.0
+    },
+    "50mp_sidebar_visible_sampled_histogram": {
+      "steady": 123.0,
+      "kernel_peak": 162.0
+    }
+  },
+  "diagnostic_control_64x64_one_tile": {
+    "steady_median_mb": 130.0,
+    "kernel_peak_median_mb": 169.0,
+    "runs": 3,
+    "note": "A 64x64 single-tile prepared fixture has essentially the same footprint as the 50 MP set; the residual above empty idle is full-canvas Framebuffer + staging + RenderImage buffers (~3 x 18.8 MB), tracked by M1-22, not histogram."
+  },
+  "windows_delta": "not measured (no Windows host available in this environment)"
+}

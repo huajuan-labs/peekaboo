@@ -81,7 +81,7 @@ Full evidence, consequences and recommendations: [docs/DESIGN-REVIEW-2026-12-24.
 - [x] Open arbitrary image files in the GUI through a bounded image-to-tile ingest pipeline (M1-18, P0)
 - [ ] Streaming tile decode for agent commands and real `QuotaManager` enforcement (M1-19, P0)
 - [ ] Normalise EXIF orientation across viewer, thumbnails and write paths (M1-20, P0)
-- [ ] Bound histogram cost: lazy sampling instead of scanning every tile on open (M1-21, P1)
+- [x] Bound histogram cost: lazy sampling instead of scanning every tile on open (M1-21, P1)
 - [ ] Reduce GPU upload churn: partial texture update or frame coalescing (M1-22, P1)
 - [ ] Create the window first, load image/EXIF/histogram asynchronously; amend per-platform targets (M1-23, P1)
 - [ ] MCP parity: `exif`, `histogram`, `formats` read tools, opt-in `batch`, tool annotations (M2-14, P1)

@@ -598,6 +598,12 @@ impl ShellState {
         self.sidebar_visible = visible;
     }
 
+    /// True only when the histogram section can actually be seen by the user (M1-21):
+    /// sidebar open and immersive chrome hidden. Gates the lazy background histogram.
+    pub fn histogram_sidebar_visible(&self) -> bool {
+        self.sidebar_visible && !self.immersive
+    }
+
     pub fn strip_visible(&self) -> bool {
         self.strip_visible
     }
@@ -2380,6 +2386,43 @@ mod tests {
         // Reopening clears the previous image's histogram until the new pass finishes.
         state.open_prepared(&dir).unwrap();
         assert!(state.histogram.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lazy_histogram_runs_only_for_visible_sidebar_and_samples_bounded_tiles() {
+        use peekaboo_core::{
+            GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, histogram_tiles_sampled,
+        };
+
+        let dir = prepared_fixture("lazy-histogram");
+        let mut state = ShellState::new(Profile::Lean);
+        state.open_prepared(&dir).unwrap();
+        // Sidebar closed by default: no histogram pass should run.
+        assert!(!state.sidebar_visible());
+        assert!(!state.histogram_sidebar_visible());
+        state.set_sidebar_visible(true);
+        assert!(state.histogram_sidebar_visible());
+        state.set_immersive(true);
+        assert!(!state.histogram_sidebar_visible());
+        state.set_immersive(false);
+
+        let (tiles, grid, quota) = state.histogram_source().unwrap();
+        let hist = histogram_tiles_sampled(
+            &tiles,
+            grid,
+            quota,
+            GUI_HISTOGRAM_MAX_TILES,
+            GUI_HISTOGRAM_STRIDE,
+        )
+        .unwrap();
+        assert!(hist.approximate);
+        // Fixture is 4 tiles (2x2), fewer than GUI_HISTOGRAM_MAX_TILES: all 4 tiles visited
+        // at stride 4 -> 4 * 128 * 128 = 65,536 sampled pixels, peak <= 1 tile.
+        assert_eq!(hist.sampled_pixels, 4 * 128 * 128);
+        assert!(hist.peak_bytes <= 512 * 512 * 4);
+        state.set_histogram(hist);
+        assert!(state.histogram.as_ref().unwrap().approximate);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

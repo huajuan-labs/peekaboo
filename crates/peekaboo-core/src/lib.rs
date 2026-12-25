@@ -40,8 +40,9 @@ pub use formats::{
     FormatCapability, OptionalFormat, format_capabilities, sniff_format, sniff_path,
 };
 pub use histogram::{
-    HISTOGRAM_BINS, Histogram, histogram_file, histogram_file_with_profile,
-    histogram_file_with_quota, histogram_file_with_stride, histogram_from_tiles, histogram_tiles,
+    GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, HISTOGRAM_BINS, Histogram, histogram_file,
+    histogram_file_with_profile, histogram_file_with_quota, histogram_file_with_stride,
+    histogram_from_tiles, histogram_tiles, histogram_tiles_sampled,
 };
 pub use ingest::{
     CacheEviction, DEFAULT_CACHE_MAX_BYTES, INGEST_TILE_SIZE, IngestCache, IngestFirstFrame,

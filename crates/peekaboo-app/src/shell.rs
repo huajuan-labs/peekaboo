@@ -20,9 +20,9 @@ use gpui::{
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
-    DecodeLimits, EditRect, Histogram, IngestCache, IngestFirstFrame, PixelRect, Profile,
-    RedactColor, StripScan, ThumbnailStrip, histogram_tiles, ingest_first_frame,
-    is_supported_image_name, read_exif,
+    DecodeLimits, EditRect, GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, IngestCache,
+    IngestFirstFrame, PixelRect, Profile, RedactColor, StripScan, ThumbnailStrip,
+    histogram_tiles_sampled, ingest_first_frame, is_supported_image_name, read_exif,
 };
 
 use crate::codec_bridge;
@@ -1247,8 +1247,10 @@ impl ShellView {
         }
     }
 
-    /// Computes the histogram from prepared tiles on the background executor so a large
-    /// image never delays its first frame. Stale results are discarded via `histogram_epoch`.
+    /// Lazily computes an approximate, tile-sampled histogram on the background executor
+    /// only when the histogram section is actually visible (sidebar open, non-immersive).
+    /// Never delays the first frame or touches tiles for a hidden sidebar (M1-21).
+    /// Stale results are discarded via `histogram_epoch`.
     fn update_histogram(&mut self, cx: &mut Context<Self>) {
         let Some((dir, grid, quota)) = self.state.histogram_source() else {
             if self.histogram_requested.is_some() {
@@ -1257,6 +1259,9 @@ impl ShellView {
             }
             return;
         };
+        if !self.state.histogram_sidebar_visible() {
+            return;
+        }
         if self.histogram_requested.as_deref() == Some(dir.as_path())
             && (self.state.histogram.is_some() || self.state.histogram_error().is_some())
         {
@@ -1271,9 +1276,16 @@ impl ShellView {
         let task = cx.spawn(async move |this, cx| {
             let computed = cx
                 .background_executor()
-                .spawn(
-                    async move { histogram_tiles(&dir, grid, quota, 1).map_err(|e| e.to_string()) },
-                )
+                .spawn(async move {
+                    histogram_tiles_sampled(
+                        &dir,
+                        grid,
+                        quota,
+                        GUI_HISTOGRAM_MAX_TILES,
+                        GUI_HISTOGRAM_STRIDE,
+                    )
+                    .map_err(|e| e.to_string())
+                })
                 .await;
             this.update(cx, |view, cx| {
                 if view.histogram_epoch != epoch {
@@ -3628,11 +3640,19 @@ fn histogram_body(hist: &Histogram) -> impl IntoElement {
                 .text_size(px(theme::TYPE_CAPTION))
                 .font_family(theme::FONT_MONO)
                 .text_color(rgb(theme::TEXT_TERTIARY))
-                .child(format!(
-                    "{} 像素 · 峰值 {:.1} MB",
-                    hist.sampled_pixels,
-                    hist.peak_bytes as f64 / (1024.0 * 1024.0)
-                )),
+                .child(if hist.approximate {
+                    format!(
+                        "抽样 {} 像素 · 峰值 {:.1} MB",
+                        hist.sampled_pixels,
+                        hist.peak_bytes as f64 / (1024.0 * 1024.0)
+                    )
+                } else {
+                    format!(
+                        "{} 像素 · 峰值 {:.1} MB",
+                        hist.sampled_pixels,
+                        hist.peak_bytes as f64 / (1024.0 * 1024.0)
+                    )
+                }),
         )
 }
 
