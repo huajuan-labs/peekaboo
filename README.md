@@ -8,8 +8,11 @@
 
 **A tiny, clean, agent-native image viewer written in Rust.**
 
-> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today, and the GPUI viewer shell builds on macOS and Windows (Linux is still a stub, M1-17). `peekaboo-gui <image.jpg>` opens JPEG/PNG files directly through a bounded image-to-tile ingest pipeline (M1-18), while `--cache-dir` remains the explicit path for a prepared tile directory. Known alpha limitations are tracked in [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md): EXIF orientation (1–8) is normalised across inspect, decode, viewer tiles, thumbnails, `pick-color`, `histogram` and `convert`/`batch` (M1-20), with write paths clearing the Orientation tag. Pixel commands (`pick-color`, `histogram`, `compare`, `convert` / `batch`) stream non-interlaced PNG and baseline JPEG without a full frame and honour `--profile` / `PEEKABOO_PROFILE` (M1-19). All numbers below are measured baselines; target misses are recorded explicitly rather than adjusted.
->
+> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS and Windows (Linux is still a stub, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. Open work is tracked in [ROADMAP.md](ROADMAP.md); the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All numbers below are measured baselines; target misses are recorded explicitly rather than adjusted.
+
+<details>
+<summary>Measured baselines and gate results (macOS M4 and Windows, December 2026)</summary>
+
 > 2026-12-23 (M0.5b GPUI gate re-run): frame time p95 **4.14 ms** (PASS ≤ 16 ms), image working set **12 MB** over the same-build baseline (PASS ≤ 60 MB), 50 MP 1:1 total **251 MB peak / 240 MB steady**, window visible **183 ms** (**FAIL** ≤ 150 ms; bare GPUI window 140.7 ms). [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) is amended to a baseline-relative criterion (image working set ≤ 60 MB; total ≤ 299 MB peak / ≤ 275 MB steady on this Mac). Our software renderer cleared the frame-time gate at 3.83 ms p95 (CPUI) and 4.14 ms p95 (GPUI). See [the M0.5 report](docs/spikes/m0.5-report.md) and [the M0.5b report](docs/spikes/m0.5b-report.md).
 >
 > 2026-12-23 (**v0.1.0 baseline**, commit `dcdbadb`, release): GUI window visible **140.2 ms** (now PASS ≤ 150 ms; 50 MP **165.6 ms**), idle `phys_footprint` **141.0 MB**, 50 MP **144.0 MB** (**+3.0 MB over idle**), binaries 2.87 / 2.84 / 3.47 MiB; CLI `info` **2.91 MB / 4.56 ms**, `thumb` 50 MP **31.95 MB / 283.3 ms**, MCP round-trip **2.59 MB / 5.02 ms**. Frozen data: [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json); regression gates, stretch targets and the per-version optimization log live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). The v0.1.0 baseline milestone also included `aa72859`, which streams JPEG thumbnails through a 1 MiB window and cuts 50 MP `thumb` peak RSS to **11.62 MB** (−63.6 %) at the same wall time.
@@ -17,6 +20,8 @@
 > 2026-12-23 (**post-M3 baseline, commit `d551d65`**, macOS M4, release): GUI window visible **164.2 ms** idle / **219.6 ms** 50 MP, `phys_footprint` **108.0 MB** idle / **189.0 MB** 50 MP, binaries 3.08 / 2.92 / 3.61 MiB; CLI `info` **3.06 MB / 6.00 ms**. **Target misses (recorded, not adjusted):** idle window ≤ 40 MB (GPUI Retina baseline cost, see [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)), 50 MP peak ≤ 150 MB / ≤ 160 MB gate (+81 MB over idle after the M3-03 background histogram pass), and 50 MP cold start < 200 ms. Data: [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json); full target-by-target table in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 >
 > 2026-12-24 (**Windows GUI baseline**, Windows reference machine, Windows 11 build 26300, i5-11400, commit `67b6946`, release): `peekaboo-gui` **4.58 MiB**, GUI window visible **284.5 ms** idle / **253.2 ms** 50 MP prepared tiles, peak working set **68.03 MB** idle / **88.23 MB** 50 MP (+20.2 MB). **Target misses (recorded, not adjusted):** idle working set ≤ 40 MB, idle/50 MP window visible (< 200 ms / ≤ 230 ms gate), and `peekaboo-gui` ≤ 4.0 MiB. Data: [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json).
+
+</details>
 
 ## Why
 
@@ -30,7 +35,7 @@ Most image viewers trade your RAM and patience for features you never asked for:
 
 ## Stack (shell confirmed: GPUI)
 
-- **UI shell:** **GPUI** (Zed) — the confirmed shell per [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md), after the CPUI 0.4.3 gate failed on macOS Retina and the M0.5b GPUI spike (baseline, full-display footprint, canvas port, gate re-run) completed. Open gaps: window visible 183 ms vs ≤ 150 ms; macOS and Windows shells are built (M1-16), Linux is still a stub (M1-17)
+- **UI shell:** **GPUI** (Zed) — the confirmed shell per [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md), after the CPUI 0.4.3 gate failed on macOS Retina and the M0.5b GPUI spike (baseline, full-display footprint, canvas port, gate re-run) completed. The window-visible target was met on the v0.1.0 baseline (140.2 ms ≤ 150 ms) and is missed after M3 (164.2 ms idle / 219.6 ms at 50 MP); macOS and Windows shells are built (M1-16), Linux is still a stub (M1-17)
 - **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable (3.83 ms p95 while panning a 50 MP image at 300 % on Retina)
 - **Evaluated and gated out:** CPUI 0.4.x — CPU-rendered, immediate mode; its own Retina full-screen window costs 66 MB of IOSurfaces and 160–222 ms to appear
 - **CLI / MCP:** pure Rust, JSON, no UI dependency

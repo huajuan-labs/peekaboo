@@ -8,8 +8,11 @@
 
 **极省资源、零广告零弹窗、为 AI agent 时代而生的 Rust 看图工具。**
 
-> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在已可用，GPUI 查看器外壳可在 macOS 和 Windows 上构建（Linux 仍是占位 stub，M1-17）。`peekaboo-gui <image.jpg>` 已可通过有界的图片转瓦片导入管线直接打开 JPEG/PNG 原图（M1-18），`--cache-dir` 仍保留为打开预切瓦片目录的显式入口。当前已知的 alpha 限制记录在 [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md)：EXIF 显示方向（1–8）已在查看器瓦片、缩略图、取色、直方图与 convert/batch 中统一（M1-20）。像素命令（`pick-color`、`histogram`、`compare`、`convert` / `batch`）已对流式非隔行 PNG 和 baseline JPEG 按条带解码、不再分配全帧缓冲，并支持 `--profile` / `PEEKABOO_PROFILE`（M1-19）。下列数字全部为实测基线，未达到目标的项目均如实记录，不作调低处理。
->
+> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS 与 Windows 上构建运行（Linux 仍为占位 stub，M1-17），可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。待办进展见[路线图](ROADMAP.md)；带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。下列数字全部为实测基线，未达标项如实记录、不调低目标。
+
+<details>
+<summary>实测基线与门槛结果（macOS M4 与 Windows，2026 年 12 月）</summary>
+
 > 2026-12-23（M0.5b GPUI 门槛重测）：帧时间 p95 **4.14 ms**（通过，≤ 16 ms），图像工作集比同构建基线增加 **12 MB**（通过，≤ 60 MB），50 MP 1:1 总内存 **峰值 251 MB / 稳态 240 MB**，窗口可见时间 **183 ms**（**未通过**，目标 ≤ 150 ms；纯 GPUI 窗口为 140.7 ms）。[ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) 已修订为相对基线的标准（图像工作集 ≤ 60 MB；本机总内存 ≤ 299 MB 峰值 / ≤ 275 MB 稳态）。自研软件渲染器的帧时间门槛已通过：3.83 ms p95（CPUI）与 4.14 ms p95（GPUI）。详见 [M0.5 报告](docs/spikes/m0.5-report.md) 与 [M0.5b 报告](docs/spikes/m0.5b-report.md)。
 >
 > 2026-12-23（**v0.1.0 基线**，提交 `dcdbadb`，release 构建）：GUI 窗口可见时间 **140.2 ms**（现已通过 ≤ 150 ms；50 MP 为 **165.6 ms**），空闲 `phys_footprint` **141.0 MB**，50 MP **144.0 MB**（**比空闲增加 3.0 MB**），二进制大小 2.87 / 2.84 / 3.47 MiB；CLI `info` **2.91 MB / 4.56 ms**，50 MP `thumb` **31.95 MB / 283.3 ms**，MCP 单次往返 **2.59 MB / 5.02 ms**。冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json)；回归门槛、冲刺目标与逐版本优化记录见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。该里程碑还包含提交 `aa72859`：JPEG 缩略图通过 1 MiB 流式窗口解码，在墙钟耗时不变的情况下把 50 MP `thumb` 峰值 RSS 降至 **11.62 MB**（降低 63.6%）。
@@ -17,6 +20,8 @@
 > 2026-12-23（**M3 后基线，提交 `d551d65`**，macOS M4，release 构建）：GUI 窗口可见时间 **164.2 ms**（空闲）/ **219.6 ms**（50 MP），`phys_footprint` **108.0 MB**（空闲）/ **189.0 MB**（50 MP），二进制大小 3.08 / 2.92 / 3.61 MiB；CLI `info` **3.06 MB / 6.00 ms**。**未达标项（如实记录、未调低目标）：** 空闲窗口 ≤ 40 MB（GPUI Retina 基线本身的开销，见 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)）、50 MP 峰值 ≤ 150 MB / ≤ 160 MB 门槛（M3-03 后台直方图扫描后比空闲多出 81 MB）、50 MP 冷启动 < 200 ms。数据见 [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)；逐项目标对照表见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 >
 > 2026-12-24（**Windows GUI 基线**，Windows 参考机，Windows 11 build 26300，i5-11400，提交 `67b6946`，release 构建）：`peekaboo-gui` **4.58 MiB**，窗口可见时间 **284.5 ms**（空闲）/ **253.2 ms**（50 MP 预切瓦片），峰值工作集 **68.03 MB**（空闲）/ **88.23 MB**（50 MP，+20.2 MB）。**未达标项（如实记录、未调低目标）：** 空闲工作集 ≤ 40 MB、窗口可见时间（目标 < 200 ms / ≤ 230 ms 门槛）以及 `peekaboo-gui` ≤ 4.0 MiB。数据见 [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json)。
+
+</details>
 
 ## 为什么做 Peekaboo
 
@@ -30,7 +35,7 @@
 
 ## 技术栈（外壳已选定 GPUI）
 
-- **UI 外壳：GPUI（Zed）** —— 按 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) 确认的选型；此前 CPUI 0.4.3 在 macOS Retina 上未通过门槛，M0.5b GPUI 验证（基线、整屏内存、画布移植、重跑门槛）已完成。当前未收敛的差距：窗口可见时间 183 ms 对比 ≤ 150 ms；macOS 与 Windows 外壳已可用（M1-16），Linux 仍是占位 stub（M1-17）。
+- **UI 外壳：GPUI（Zed）** —— 按 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) 确认的选型；此前 CPUI 0.4.3 在 macOS Retina 上未通过门槛，M0.5b GPUI 验证（基线、整屏内存、画布移植、重跑门槛）已完成。窗口可见时间在 v0.1.0 基线上达标（140.2 ms ≤ 150 ms），M3 后未达标（空闲 164.2 ms / 50 MP 219.6 ms）；macOS 与 Windows 外壳已可用（M1-16），Linux 仍是占位 stub（M1-17）。
 - **图像画布：** 在 `core` 内自研软件渲染器，让 UI 外壳保持可替换（Retina 下 300% 缩放平移 50 MP 图像时渲染 p95 为 3.83 ms）。
 - **已评估并淘汰：** CPUI 0.4.x —— CPU 即时模式渲染；仅一个 Retina 全屏窗口本身就要 66 MB 的 IOSurface，出现耗时 160–222 ms。
 - **CLI / MCP：** 纯 Rust、JSON 输出，不依赖任何 UI 库。
