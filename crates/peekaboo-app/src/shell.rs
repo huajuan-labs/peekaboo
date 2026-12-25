@@ -4510,10 +4510,11 @@ fn keycap(key: &'static str) -> impl IntoElement {
 
 /// Shortens a path under `$HOME` to `~/…` for compact display in the settings dialog.
 fn display_path_short(path: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME")
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(home) = home
         && let Ok(rest) = path.strip_prefix(Path::new(&home))
     {
-        return format!("~/{}", rest.display());
+        return format!("~/{}", rest.to_string_lossy().replace('\\', "/"));
     }
     path.display().to_string()
 }
@@ -4631,7 +4632,9 @@ mod tests {
 
     #[test]
     fn display_path_short_abbreviates_home_and_keeps_other_paths() {
-        let home = std::env::var_os("HOME").unwrap_or_else(|| "/home/test".into());
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .unwrap_or_else(|| "/home/test".into());
         let inside = Path::new(&home).join("Library").join("preferences.json");
         assert_eq!(
             display_path_short(&inside),
