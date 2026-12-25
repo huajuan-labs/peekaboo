@@ -90,14 +90,17 @@ Enumerates a directory and prints header-only metadata for each readable image a
 }
 ```
 
-### `peekaboo compare <A> <B> [--profile lean|default|roomy]`
+### `peekaboo compare <A> <B> [--region X,Y,W,H] [--profile lean|default|roomy]`
 
 Read-only comparison: header metadata differences plus a structural pixel diff (`PixelDiff`: `total_pixels`, `changed_pixels`, `changed_ratio`, `max_channel_delta`, `mean_abs_delta`) when both images have the same dimensions. Pixel diffing streams both files band-by-band via `RowStream` (two band buffers in `decode_buffers`, never two full frames); interlaced PNG / progressive JPEG fall back to `decode_limited`.
+
+`--region X,Y,W,H` (integers in display-oriented source pixels after EXIF orientation normalisation, `w,h ≥ 1`) restricts the pixel diff to that rectangle: streaming skips rows outside the region, compares only the covering columns, and stops after the region's last row. The region is validated against both images; a non-positive or out-of-bounds region returns a structured `invalid_argument` error and is never clamped. With a region, `pixels.total_pixels` is the region area and `identical` means every pixel inside the region is equal. `region` in the result is the region actually used (the whole image when `--region` is omitted; `null` only when dimensions differ and no region was requested).
 
 ```json
 {
   "a": { "...": "ImageInfo for A" },
   "b": { "...": "ImageInfo for B" },
+  "region": { "x": 0, "y": 0, "w": 32, "h": 24 },
   "same_format": true,
   "same_dimensions": true,
   "same_color_type": true,
@@ -109,16 +112,19 @@ Read-only comparison: header metadata differences plus a structural pixel diff (
 }
 ```
 
-`pixels` is `null` when dimensions differ; `identical` is true only for equal dimensions and identical RGBA pixels.
+`pixels` is `null` when dimensions differ; `identical` is true only for equal dimensions and identical RGBA pixels in the compared region.
 
-### `peekaboo pick-color <PATH> --at X,Y [--profile lean|default|roomy]`
+### `peekaboo pick-color <PATH> --at X,Y [--region X,Y,W,H] [--profile lean|default|roomy]`
 
-Samples one pixel by streaming forward through `RowStream` up to the band containing row `y` and stopping immediately after that band (no full-frame allocation on non-interlaced PNG or baseline JPEG; bands before the target band are discarded). Out-of-bounds `X,Y` is checked against header dimensions before any band is decoded and returns machine code `error` naming the profile when selected via `--profile`. Interlaced PNG / progressive JPEG fall back to `decode_limited`. `--at` takes 0-based `X,Y` coordinates.
+Samples one pixel by streaming forward through `RowStream` up to the band containing row `y` and stopping immediately after that band (no full-frame allocation on non-interlaced PNG or baseline JPEG; bands before the target band are discarded). Out-of-bounds `X,Y` is checked against header dimensions before any band is decoded and returns machine code `error` naming the profile when selected via `--profile`. Interlaced PNG / progressive JPEG fall back to `decode_limited`. `--at` takes 0-based `X,Y` coordinates in display-oriented source pixels.
+
+`--region X,Y,W,H` constrains the read to a source-pixel rectangle (`w,h ≥ 1` after EXIF orientation normalisation): `--at` remains in absolute display coordinates and must lie inside the region. A point outside the region, or a non-positive / out-of-bounds region, returns a structured `invalid_argument` error and is never clamped. The result reports the region actually used (`region`, the whole image when `--region` is omitted).
 
 ```json
 {
   "x": 5,
   "y": 7,
+  "region": { "x": 0, "y": 0, "w": 32, "h": 24 },
   "r": 10,
   "g": 20,
   "b": 30,
@@ -128,12 +134,13 @@ Samples one pixel by streaming forward through `RowStream` up to the band contai
 }
 ```
 
-### `peekaboo thumb <PATH> [--size N] [--out PATH] [--profile lean|default|roomy] --allow-writes`
+### `peekaboo thumb <PATH> [--size N] [--out PATH] [--region X,Y,W,H] [--profile lean|default|roomy] --allow-writes`
 
 Writes a downscaled PNG thumbnail and prints its path as JSON.
 
 - `--size` — longest edge in pixels, default `128`
 - `--out` — output path, default `<input stem>_thumb.png` next to the input
+- `--region X,Y,W,H` — crop to this source-pixel rectangle (display-oriented, `w,h ≥ 1`) before scaling; target dimensions derive from the region. PNG and baseline JPEG stream bands and accumulate only covering rows/columns; other inputs crop after `decode_limited`. Non-positive or out-of-bounds regions return a structured `invalid_argument` error before anything is written.
 - `--allow-writes` — explicit opt-in required; without it `thumb` exits 1 with a `write_denied` structured error on stderr and writes nothing. The input file is never overwritten (including via `--out` or a symlink).
 
 JPEG inputs are streamed through a 1 MiB window and decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) — the most reduced scale whose frame still covers `--size` — then downscaled, so a 50 MP JPEG is never decoded at full resolution and never loaded as one buffer (peak RSS 11.6 MB vs 168.5 MB for a full decode, see [BENCHMARKS.md](BENCHMARKS.md)). Non-interlaced PNG inputs stream through `RowStream` and downscale with a two-pass box filter whose f32 accumulators (`th*tw*4` sums plus one `tw*4` row) are reserved in `decode_buffers`, so 50 MP PNG thumbnails do not allocate a full RGBA frame either; Adam7 interlaced PNG falls back to `decode_limited`.
@@ -141,9 +148,12 @@ JPEG inputs are streamed through a 1 MiB window and decoded at a native reduced 
 ```json
 {
   "path": "photo_thumb.png",
+  "region": { "x": 0, "y": 0, "w": 64, "h": 48 },
   "schema_version": 1
 }
 ```
+
+`region` reports the region actually used (the whole image when `--region` is omitted).
 
 ### `peekaboo watch <DIR> [--interval MS] [--once] [--max-events N] [--timeout MS]`
 
@@ -209,19 +219,27 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
 
 Reads EXIF metadata from a JPEG's APP1 header without decoding any pixel data, using a bounded pure-stdlib TIFF/EXIF parser in `peekaboo-core::exif` (no new dependency; IFD0, ExifIFD and GPSIFD, capped at 256 KiB and 256 entries per directory). Result: `{"entries": [{"tag": 271, "name": "Make", "value": "…"}, …], "schema_version": 1}`, sorted by tag; `entries` is empty for non-JPEG files, JPEGs without EXIF, or malformed EXIF. Exposure time, aperture and focal length are formatted as `1/250 s`, `f/2.8`, `50 mm`. Exit codes: `0` success (including no EXIF), `1` `io_error` if the file cannot be read, `2` usage error.
 
-### `peekaboo histogram <PATH> [--buckets N] [--stride N] [--profile lean|default|roomy]`
+### `peekaboo histogram <PATH> [--buckets N] [--stride N] [--region X,Y,W,H] [--profile lean|default|roomy]`
 
 Computes a 256-bin RGB + luma histogram through `peekaboo-core::histogram`. Non-interlaced PNG and
 baseline JPEG stream via `RowStream` bands accumulated by global row index, without a full frame;
 interlaced PNG / progressive JPEG fall back to `decode_limited` + a one-tile `TileCache` (512×512
 RGBA tile = 1 MiB). Header and decode honour `DecodeLimits`. `peak_bytes` reports the peak RGBA band
 byte length on the streaming path or peak tile-cache bytes on the fallback path. Result:
-`{"bins": 256, "sampled_pixels": 64000000, "approximate": false, "red": [u64; 256], "green": [...], "blue": [...], "luma": [...], "peak_bytes": 3571200, "schema_version": 1}`. `approximate` is `false` for a full `stride = 1` census and `true` when `stride > 1`..
+`{"bins": 256, "region": {"x": 0, "y": 0, "w": 6400, "h": 4800}, "sampled_pixels": 30720000, "approximate": false, "red": [u64; 256], "green": [...], "blue": [...], "luma": [...], "peak_bytes": 3571200, "schema_version": 1}`. `approximate` is `false` for a full `stride = 1` census and `true` when `stride > 1`.
 - `--buckets N` (`1..=256`) sums the 256 bins into `N` equal-width buckets, conserving
   `sampled_pixels` in every channel; the response then carries `"bins": N`.
 - `--stride N` (default `1`, minimum `1`) subsamples every `N`-th pixel per axis (stride `2` samples
   1/4 of the pixels); sampling is anchored to global image row/column indices so band boundaries
-  never shift which pixels are sampled.
+  never shift which pixels are sampled (inside a `--region` it is anchored to the region's top-left).
+- `--region X,Y,W,H` restricts the histogram to a source-pixel rectangle (display-oriented after
+  EXIF orientation normalisation, `w,h ≥ 1`): streaming skips rows before the region, stops after
+  its last row, and accumulates only the region's columns; `sampled_pixels` counts region pixels.
+  The result reports the region actually used (whole image when omitted). Non-positive or
+  out-of-bounds regions return a structured `invalid_argument` error and are never clamped. The
+  core tile path (`histogram_tiles_region` / `histogram_from_tiles_region`) maps only the covering
+  tiles and stays inside the tile-cache quota; `read_region_tiles` reads a region's RGBA the same
+  way, and `read_region_rgba` streams a raw file region within the profile.
 Exit codes: `0` success, `1` `invalid_argument` for out-of-range options or `io_error` /
 `limit_error` / `decode_error` for the input, `2` usage error.
 

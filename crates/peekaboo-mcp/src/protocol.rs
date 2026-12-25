@@ -95,6 +95,21 @@ impl ToolResult {
             is_error: true,
         }
     }
+
+    /// Structured tool failure: JSON `{"error":{"code":...,"message":...},"schema_version":1}`.
+    pub fn structured_error(code: &str, message: impl Into<String>) -> Self {
+        let payload = serde_json::json!({
+            "error": { "code": code, "message": message.into() },
+            "schema_version": 1,
+        });
+        Self {
+            content: vec![Content {
+                kind: "text",
+                text: payload.to_string(),
+            }],
+            is_error: true,
+        }
+    }
 }
 
 #[cfg(test)]

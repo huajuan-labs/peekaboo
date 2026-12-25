@@ -17,6 +17,7 @@ use crate::analysis::PROBE_TILE_SIZE;
 use crate::cache::{RawTileDecoder, RegionDecoder, TileCache, TileDecoder, TileGrid};
 use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 use crate::quota::QuotaManager;
+use crate::region::Region;
 use crate::streaming::RowStream;
 
 /// Number of bins per channel.
@@ -31,6 +32,8 @@ pub const GUI_HISTOGRAM_STRIDE: usize = 4;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Histogram {
     pub bins: usize,
+    /// Region actually sampled, in display-oriented source pixels (whole image by default).
+    pub region: Region,
     pub sampled_pixels: u64,
     /// `true` when not every tile or every `stride`-th pixel was visited (e.g. GUI
     /// tile-sampled histogram, or an explicit `stride > 1`); `false` for a full census.
@@ -45,9 +48,10 @@ pub struct Histogram {
 }
 
 impl Histogram {
-    fn new() -> Self {
+    fn new(region: Region) -> Self {
         Self {
             bins: HISTOGRAM_BINS,
+            region,
             sampled_pixels: 0,
             approximate: false,
             red: vec![0; HISTOGRAM_BINS],
@@ -58,19 +62,82 @@ impl Histogram {
         }
     }
 
-    /// Accumulates an RGBA band starting at `global_row_start`, sampling global rows and
-    /// columns divisible by `stride`.
-    fn accumulate_band(&mut self, rgba: &[u8], width: usize, global_row_start: u32, stride: usize) {
+    /// Accumulates the pixels of an RGBA band starting at `global_row_start` that fall inside
+    /// `region`. `stride` subsamples region-local rows and columns (origin at the region's
+    /// top-left corner). Returns how many rows of the band lie inside the region.
+    fn accumulate_region_band(
+        &mut self,
+        rgba: &[u8],
+        width: usize,
+        global_row_start: u32,
+        stride: usize,
+        region: Region,
+    ) -> u32 {
         let stride = stride.max(1);
-        let band_rows = rgba.len() / (width.max(1) * 4);
+        let width = width.max(1);
+        let band_rows = rgba.len() / (width * 4);
+        let region_bottom = u64::from(region.y) + u64::from(region.h);
+        let mut rows_in_region = 0_u32;
         for row in 0..band_rows {
-            let gy = global_row_start as usize + row;
-            if !gy.is_multiple_of(stride) {
+            let gy = u64::from(global_row_start) + row as u64;
+            if gy < u64::from(region.y) || gy >= region_bottom {
+                continue;
+            }
+            rows_in_region += 1;
+            let local_row = (gy - u64::from(region.y)) as usize;
+            if !local_row.is_multiple_of(stride) {
                 continue;
             }
             let row_slice = &rgba[row * width * 4..(row + 1) * width * 4];
-            for pixel in row_slice.chunks_exact(4).step_by(stride) {
-                self.push_pixel(pixel);
+            for local_col in (0..region.w as usize).step_by(stride) {
+                let gx = region.x as usize + local_col;
+                let i = gx * 4;
+                if let Some(pixel) = row_slice.get(i..i + 4) {
+                    self.push_pixel(pixel);
+                }
+            }
+        }
+        rows_in_region
+    }
+
+    /// Accumulates the part of a decoded tile that intersects `region`, sampling region-local
+    /// rows and columns by `stride`.
+    fn accumulate_tile_region(
+        &mut self,
+        tile: &crate::cache::TileData,
+        stride: usize,
+        region: Region,
+    ) {
+        let stride = stride.max(1);
+        let rgba = tile.rgba.as_slice();
+        let region_right = u64::from(region.x) + u64::from(region.w);
+        let region_bottom = u64::from(region.y) + u64::from(region.h);
+        let x0 = region.x.max(tile.x);
+        let y0 = region.y.max(tile.y);
+        let x1 = region_right
+            .min(u64::from(tile.x) + u64::from(tile.width))
+            .min(u64::from(u32::MAX)) as u32;
+        let y1 = region_bottom
+            .min(u64::from(tile.y) + u64::from(tile.height))
+            .min(u64::from(u32::MAX)) as u32;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let tile_w = tile.width as usize;
+        for gy in y0..y1 {
+            let local_row = (gy - region.y) as usize;
+            if !local_row.is_multiple_of(stride) {
+                continue;
+            }
+            for gx in x0..x1 {
+                let local_col = (gx - region.x) as usize;
+                if !local_col.is_multiple_of(stride) {
+                    continue;
+                }
+                let i = ((gy - tile.y) as usize * tile_w + (gx - tile.x) as usize) * 4;
+                if let Some(pixel) = rgba.get(i..i + 4) {
+                    self.push_pixel(pixel);
+                }
             }
         }
     }
@@ -129,17 +196,27 @@ pub fn histogram_from_tiles<D: TileDecoder>(
     cache: &mut TileCache<D>,
     stride: usize,
 ) -> Result<Histogram, Box<dyn Error>> {
-    let mut hist = Histogram::new();
-    let (nx, ny) = (cache.grid().tile_count_x(), cache.grid().tile_count_y());
-    for ty in 0..ny {
-        for tx in 0..nx {
+    let grid = cache.grid();
+    histogram_from_tiles_region(cache, stride, Region::full(grid.image_w, grid.image_h))
+}
+
+/// Accumulates a histogram over only the tiles intersecting `region`, clipping each tile's
+/// contribution to the region rectangle. Untouched tiles are never decoded and each covering
+/// tile is released before the next, so residency stays within the cache quota.
+pub fn histogram_from_tiles_region<D: TileDecoder>(
+    cache: &mut TileCache<D>,
+    stride: usize,
+    region: Region,
+) -> Result<Histogram, Box<dyn Error>> {
+    let grid = cache.grid();
+    region.validate(grid.image_w, grid.image_h)?;
+    let stride = stride.max(1);
+    let mut hist = Histogram::new(region);
+    let (tx0, ty0, tx1, ty1) = region.covering_tiles(&grid);
+    for ty in ty0..=ty1 {
+        for tx in tx0..=tx1 {
             cache.with_tile(tx, ty, |tile| {
-                hist.accumulate(
-                    tile.rgba.as_slice(),
-                    tile.width as usize,
-                    tile.height as usize,
-                    stride,
-                );
+                hist.accumulate_tile_region(tile, stride, region);
             })?;
             cache.retain_tiles(|_, _| false);
         }
@@ -172,7 +249,7 @@ pub fn histogram_tiles_sampled(
     }
     let k = max_tiles.clamp(1, total);
     let stride = stride.max(1);
-    let mut hist = Histogram::new();
+    let mut hist = Histogram::new(Region::full(grid.image_w, grid.image_h));
     for i in 0..k {
         let index = i * total / k;
         let tx = (index % nx) as u32;
@@ -209,6 +286,18 @@ pub fn histogram_tiles(
     histogram_from_tiles(&mut cache, stride)
 }
 
+/// [`histogram_tiles`] restricted to `region`: only the covering tiles are mapped and read.
+pub fn histogram_tiles_region(
+    dir: &Path,
+    grid: TileGrid,
+    quota_bytes: usize,
+    stride: usize,
+    region: Region,
+) -> Result<Histogram, Box<dyn Error>> {
+    let mut cache = TileCache::new(grid, RawTileDecoder::new(dir), quota_bytes);
+    histogram_from_tiles_region(&mut cache, stride, region)
+}
+
 /// Computes a full-resolution histogram of a PNG/JPEG file under the default profile.
 /// Streams bands without full-frame allocation for non-interlaced PNG and baseline JPEG.
 pub fn histogram_file(path: &Path) -> Result<Histogram, Box<dyn Error>> {
@@ -231,9 +320,22 @@ pub fn histogram_file_with_profile(
     stride: usize,
     profile: Profile,
 ) -> Result<Histogram, Box<dyn Error>> {
-    histogram_file_with_quota(
+    histogram_file_region_with_profile(path, stride, None, profile)
+}
+
+/// [`histogram_file_with_profile`] restricted to `region` (whole image when `None`).
+/// The region is validated against display dimensions; out-of-bounds regions fail with a
+/// structured `invalid_argument` [`crate::RegionError`] and are never clamped.
+pub fn histogram_file_region_with_profile(
+    path: &Path,
+    stride: usize,
+    region: Option<Region>,
+    profile: Profile,
+) -> Result<Histogram, Box<dyn Error>> {
+    histogram_file_region_with_quota(
         path,
         stride,
+        region,
         DecodeLimits::for_profile(profile),
         &QuotaManager::new(profile),
     )
@@ -247,21 +349,45 @@ pub fn histogram_file_with_quota(
     limits: DecodeLimits,
     quota: &QuotaManager,
 ) -> Result<Histogram, Box<dyn Error>> {
+    histogram_file_region_with_quota(path, stride, None, limits, quota)
+}
+
+/// [`histogram_file_with_quota`] restricted to `region` (whole image when `None`).
+///
+/// Streaming reads skip rows before the region and stop after its last row; only the region's
+/// columns are accumulated. `stride` subsamples region-local rows and columns.
+pub fn histogram_file_region_with_quota(
+    path: &Path,
+    stride: usize,
+    region: Option<Region>,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+) -> Result<Histogram, Box<dyn Error>> {
     let stride = stride.max(1);
     let info: ImageInfo = inspect_limited(path, limits)?;
+    let eff = region.unwrap_or_else(|| Region::full(info.width, info.height));
+    eff.validate(info.width, info.height)?;
     if let Some(mut stream) = RowStream::open(path, limits, quota)? {
-        let mut hist = Histogram::new();
+        let mut hist = Histogram::new(eff);
         let width = info.width as usize;
+        let row_bytes = width * 4;
+        let region_bottom = u64::from(eff.y) + u64::from(eff.h);
         let mut next_row = 0_u32;
+        let mut region_rows = 0_u64;
         while let Some(band) = stream.next_band()? {
-            hist.accumulate_band(band, width, next_row, stride);
-            next_row += (band.len() / (width * 4)) as u32;
+            let band_rows = band.len() / row_bytes;
+            region_rows +=
+                u64::from(hist.accumulate_region_band(band, width, next_row, stride, eff));
             hist.peak_bytes = hist.peak_bytes.max(band.len());
+            next_row += band_rows as u32;
+            if u64::from(next_row) >= region_bottom {
+                break;
+            }
         }
-        if next_row != info.height {
+        if region_rows != u64::from(eff.h) {
             return Err(Box::new(DecodeError::Stream(format!(
-                "streamed {next_row} rows but header declared {}",
-                info.height
+                "streamed {region_rows} rows of the region but expected {}",
+                eff.h
             ))));
         }
         hist.approximate = stride > 1;
@@ -274,7 +400,7 @@ pub fn histogram_file_with_quota(
     let decoder = RegionDecoder::new(info.width, info.height, rgba.into_raw())?;
     let tile_quota = PROBE_TILE_SIZE as usize * PROBE_TILE_SIZE as usize * 4;
     let mut cache = TileCache::new(grid, decoder, tile_quota);
-    histogram_from_tiles(&mut cache, stride)
+    histogram_from_tiles_region(&mut cache, stride, eff)
 }
 
 #[cfg(test)]
@@ -473,5 +599,152 @@ mod tests {
         assert_eq!(max_sampled, 262_144);
         let total_pixels = u64::from(grid.image_w) * u64::from(grid.image_h);
         assert!(max_sampled < total_pixels / 100); // < 1% of 50 MP pixels
+    }
+
+    #[test]
+    fn region_histogram_limits_counts_reports_region_and_rejects_bad_bounds() {
+        let dir = temp_dir("region");
+        let png = dir.join("gradient.png");
+        let mut img = image::RgbaImage::new(16, 8);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = image::Rgba([x as u8 * 10, y as u8 * 20, 7, 255]);
+        }
+        img.save(&png).unwrap();
+
+        let region = Region {
+            x: 4,
+            y: 2,
+            w: 6,
+            h: 3,
+        };
+        let hist =
+            histogram_file_region_with_profile(&png, 1, Some(region), crate::Profile::Default)
+                .unwrap();
+        assert_eq!(hist.region, region);
+        assert_eq!(hist.sampled_pixels, 18);
+        assert!(!hist.approximate);
+        assert_eq!(hist.red.iter().sum::<u64>(), 18);
+        assert_eq!(hist.green.iter().sum::<u64>(), 18);
+        assert_eq!(hist.blue[7], 18);
+        // Rows 2..5, columns 4..10: each sampled column value appears in all 3 rows.
+        assert_eq!(hist.red[40], 3);
+        assert_eq!(hist.red[50], 3);
+        assert_eq!(hist.red[60], 3);
+        assert_eq!(hist.red[90], 3);
+        assert_eq!(hist.red[30], 0);
+        assert_eq!(hist.green[40], 6); // y=2 -> 2*20
+        assert_eq!(hist.green[60], 6); // y=3
+        assert_eq!(hist.green[80], 6); // y=4
+
+        // Stride is region-local: rows 0 and 2 of the region, columns 0, 2, 4 -> 6 pixels.
+        let sub =
+            histogram_file_region_with_profile(&png, 2, Some(region), crate::Profile::Default)
+                .unwrap();
+        assert!(sub.approximate);
+        assert_eq!(sub.sampled_pixels, 6);
+        assert_eq!(sub.red.iter().sum::<u64>(), 6);
+        assert_eq!(sub.red[40], 2); // local col 0 -> x=4, rows y=2 and y=4
+        assert_eq!(sub.red[60], 2); // local col 2 -> x=6
+        assert_eq!(sub.red[80], 2); // local col 4 -> x=8
+
+        // Missing region means the whole image is reported as the region used.
+        let full =
+            histogram_file_region_with_profile(&png, 1, None, crate::Profile::Default).unwrap();
+        assert_eq!(full.region, Region::full(16, 8));
+        assert_eq!(full.sampled_pixels, 128);
+
+        // Out-of-bounds and non-positive regions are structured invalid_argument errors.
+        let oob = Region {
+            x: 12,
+            y: 0,
+            w: 5,
+            h: 4,
+        };
+        let err = histogram_file_region_with_profile(&png, 1, Some(oob), crate::Profile::Default)
+            .unwrap_err();
+        assert_eq!(
+            crate::region_error_of(err.as_ref()).unwrap().code(),
+            "invalid_argument"
+        );
+        let zero = Region {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 4,
+        };
+        let err = histogram_file_region_with_profile(&png, 1, Some(zero), crate::Profile::Default)
+            .unwrap_err();
+        assert_eq!(
+            crate::region_error_of(err.as_ref()).unwrap().code(),
+            "invalid_argument"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn region_tile_histogram_reads_only_covering_tiles_and_stays_within_profile_on_50mp() {
+        use crate::cache::{TileData, TileDecoder, TilePixels};
+        use std::cell::RefCell;
+        use std::io;
+        use std::rc::Rc;
+
+        #[derive(Clone)]
+        struct CountingDecoder {
+            requests: Rc<RefCell<Vec<(u32, u32)>>>,
+        }
+
+        impl TileDecoder for CountingDecoder {
+            fn decode_tile(&mut self, grid: &TileGrid, tx: u32, ty: u32) -> io::Result<TileData> {
+                self.requests.borrow_mut().push((tx, ty));
+                let (x, y) = grid.tile_origin(tx, ty);
+                let (w, h) = grid.tile_dims(tx, ty);
+                Ok(TileData {
+                    x,
+                    y,
+                    width: w,
+                    height: h,
+                    rgba: TilePixels::Owned(vec![120; w as usize * h as usize * 4]),
+                })
+            }
+        }
+
+        let grid = TileGrid::new(8688, 5792, 512); // 50 MP, 17 x 12 = 204 tiles
+        assert_eq!(grid.tile_count(), 204);
+        let region = Region {
+            x: 7000,
+            y: 4000,
+            w: 1000,
+            h: 800,
+        };
+        let quota = 512 * 512 * 4; // exactly one full tile (1 MiB)
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let decoder = CountingDecoder {
+            requests: Rc::clone(&requests),
+        };
+        let qm = QuotaManager::new(crate::Profile::Lean);
+        let mut cache = TileCache::new_with_quota(grid, decoder, quota, &qm).unwrap();
+        let hist = histogram_from_tiles_region(&mut cache, 1, region).unwrap();
+        let mut touched = requests.borrow().clone();
+        touched.sort_unstable();
+        let expected: Vec<(u32, u32)> = (13..=15)
+            .flat_map(|tx| (7..=9).map(move |ty| (tx, ty)))
+            .collect();
+        let mut expected_sorted = expected.clone();
+        expected_sorted.sort_unstable();
+        assert_eq!(
+            touched, expected_sorted,
+            "only covering tiles may be decoded"
+        );
+        assert_eq!(hist.region, region);
+        assert_eq!(hist.sampled_pixels, 1000 * 800);
+        assert_eq!(hist.red[120], 1000 * 800);
+        assert!(!hist.approximate);
+        assert!(hist.peak_bytes <= quota);
+        assert!(cache.peak_bytes <= quota);
+        assert!(
+            qm.used_bytes(crate::Category::TileCache) <= qm.cap_bytes(crate::Category::TileCache)
+        );
+        drop(cache);
+        assert_eq!(qm.used_bytes(crate::Category::TileCache), 0);
     }
 }

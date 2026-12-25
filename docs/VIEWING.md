@@ -17,8 +17,8 @@ Meanwhile multimodal models can look at an image and describe it. That is a diff
 | **Fast** | window visible fast, first frame before metadata, directional prefetch, strip that scrolls without stalls | header-only triage (`info` ≈ 3 MB / 6 ms) before any pixel is decoded | partly: lazy first frame, dirty-rect repaint, virtualised strip | window-before-load (M1-23), background prefetch (M1-30) |
 | **Clear** | true 1:1, magnifier with pixel grid, correct HiDPI mapping, ICC / HDR | ROI handed over at native resolution, no silent downscaling | no: PNG/JPEG only, no colour management | M3-04 (ICC/HDR), M3-05 (HEIC/AVIF/JXL/RAW), `VIEW-02` |
 | **Exact** | colour picker, ruler, channel view, histogram, A/B and slider comparison | the same numbers as assertable JSON with `schema_version` | partly: `pick-color`, `histogram`, `compare`, `exif` exist on the CLI; GUI has histogram and EXIF rows only | `VIEW-02`, `VIEW-03`, `VIEW-06` |
-| **Complete** | every common format, huge / panoramic / tall images, folder-level browsing | directory listing, region reads, batch operations | partly: folder strip exists; the GUI cannot open an arbitrary file yet | **M1-18 (P0)**, M3-05 |
-| **Frugal** | hard memory quota, small binary, low CPU, no background process | fewer tokens (ROI / stride / size budgets), nothing leaves the machine | partly: quota profiles, streaming band decode for `pick-color`/`histogram`/`compare`/`convert` (M1-19) and lazy sampled GUI histogram (M1-21) exist; ROI parameters still pending | M1-21, VIEW-04, M1-22, M1-33 |
+| **Complete** | every common format, huge / panoramic / tall images, folder-level browsing | directory listing, region reads, batch operations | partly: folder strip exists; region reads landed (VIEW-04); extra formats via packs only | M3-05 |
+| **Frugal** | hard memory quota, small binary, low CPU, no background process | fewer tokens (ROI / stride / size budgets), nothing leaves the machine | partly: quota profiles, streaming band decode (M1-19), lazy sampled GUI histogram (M1-21) and ROI parameters on CLI/MCP reads (VIEW-04) exist | M1-22, M1-33 |
 
 Two rules cut across all five:
 
@@ -37,7 +37,7 @@ Two rules cut across all five:
 | Histogram | lazy sampled sidebar histogram (4 × 32 buckets, `approximate` caption), exact via CLI/MCP | `histogram` (exact default) | `histogram` (exact default) |
 | Pick a pixel | no | `pick-color --at X,Y` | `pick_color` |
 | Compare two images | no | `compare` | `compare_images` |
-| Region / ROI reads | no | no | no |
+| Region / ROI reads | no | `compare` / `pick-color` / `histogram` / `thumb` `--region X,Y,W,H` | `compare_images` / `pick_color` / `histogram` / `thumbnail` `region` |
 | OCR | no | `pack run ocr` | `ocr` (sidecar) |
 | Batch convert / rename / resize | no | `batch` (dry-run default) | opt-in `convert`, `rename`, `batch` (`--allow-writes`) |
 | Magnifier, pixel grid, minimap, channels | no | no | no |
@@ -91,6 +91,7 @@ Recommendation: **A**, with B as a later convenience. It keeps "no daemon, no ne
 - The human drags a selection; the agent reads exact source-pixel coordinates instead of guessing from a screenshot.
 - The agent says "look here"; the window actually scrolls there and highlights it.
 - The same `pick-color`, `histogram`, `compare` and ROI reads work on the selection, whether a person or an agent made it.
+- **VIEW-04 status:** the CLI commands `pick-color`, `histogram`, `compare`, `thumb` and the MCP tools `pick_color`, `histogram`, `compare_images`, `thumbnail` already accept this `region` shape in source pixels (after EXIF orientation normalisation), validate it against display dimensions with a structured `invalid_argument` error (never clamped), report the region actually used, and read only covering tiles / streaming bands within the active memory profile. Wiring the GUI selection into these reads is `VIEW-05`.
 - Screenshot-driven test pipelines (for example mobile UI automation) can assert on pixels and coordinates instead of asking a model to eyeball a full-screen capture.
 
 ## 5. Requirements registered from this document

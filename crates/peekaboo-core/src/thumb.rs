@@ -10,9 +10,12 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use crate::Profile;
-use crate::decode::{DecodeError, DecodeLimits, ProfileError, StreamReader, decode_limited};
+use crate::decode::{
+    DecodeError, DecodeLimits, ProfileError, StreamReader, decode_limited, inspect_limited,
+};
 use crate::exif::read_orientation;
 use crate::quota::{Category, QuotaManager};
+use crate::region::Region;
 use crate::streaming::RowStream;
 use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
 use zune_jpeg::zune_core::options::DecoderOptions;
@@ -34,6 +37,13 @@ impl ThumbnailImage {
     pub fn bytes(&self) -> usize {
         self.rgba.len()
     }
+}
+
+/// Result of a region-aware thumbnail write: the output path and the region actually used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThumbnailOutcome {
+    pub path: PathBuf,
+    pub region: Region,
 }
 
 /// Default thumbnail destination: `<stem>_thumb.png` next to the input file.
@@ -80,10 +90,28 @@ pub fn write_thumbnail_with_profile(
     out: Option<&Path>,
     profile: Profile,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    write_thumbnail_with_quota(
+    write_thumbnail_region_with_profile(input, size, out, None, profile).map(|o| o.path)
+}
+
+/// [`write_thumbnail_with_profile`] cropped to `region` (whole image when `None`).
+///
+/// The region is validated against display-oriented source dimensions before any pixel is
+/// decoded; non-positive or out-of-bounds regions fail with a structured `invalid_argument`
+/// [`RegionError`] and are never clamped. The returned [`ThumbnailOutcome`] reports the region
+/// actually used. Cropped reads stream covering bands/rows only (PNG and baseline JPEG) or
+/// fall back to `decode_limited`, staying within the selected profile.
+pub fn write_thumbnail_region_with_profile(
+    input: &Path,
+    size: u32,
+    out: Option<&Path>,
+    region: Option<Region>,
+    profile: Profile,
+) -> Result<ThumbnailOutcome, Box<dyn Error>> {
+    write_thumbnail_region_with_quota(
         input,
         size,
         out,
+        region,
         DecodeLimits::for_profile(profile),
         &QuotaManager::new(profile),
     )
@@ -97,14 +125,31 @@ fn write_thumbnail_with_quota(
     limits: DecodeLimits,
     quota: &QuotaManager,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    let thumb = scaled_thumbnail(input, size, limits, quota)?;
+    write_thumbnail_region_with_quota(input, size, out, None, limits, quota).map(|o| o.path)
+}
+
+fn write_thumbnail_region_with_quota(
+    input: &Path,
+    size: u32,
+    out: Option<&Path>,
+    region: Option<Region>,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+) -> Result<ThumbnailOutcome, Box<dyn Error>> {
+    let info = inspect_limited(input, limits)?;
+    let eff = region.unwrap_or_else(|| Region::full(info.width, info.height));
+    eff.validate(info.width, info.height)?;
+    let thumb = scaled_thumbnail(input, size, limits, quota, region)?;
     let out = out.map_or_else(|| default_thumb_path(input), Path::to_path_buf);
     // Never overwrite the source image, even if --out points at it (directly or via a symlink).
     if same_file(input, &out)? {
         return Err(format!("refusing to overwrite the input file '{}'", input.display()).into());
     }
     thumb.save(&out)?;
-    Ok(out)
+    Ok(ThumbnailOutcome {
+        path: out,
+        region: eff,
+    })
 }
 
 /// Decodes a thumbnail as RGBA pixels without touching the filesystem for output.
@@ -122,6 +167,7 @@ pub fn thumbnail_rgba(
         size,
         limits,
         &QuotaManager::new(Profile::for_decode_limits(limits)),
+        None,
     )?
     .to_rgba8();
     let (width, height) = image.dimensions();
@@ -134,12 +180,24 @@ pub fn thumbnail_rgba(
 
 /// Shared decode path: scaled JPEG decode when a reduced scale covers `size`, streaming
 /// box-filter downscale for non-interlaced PNG, and `decode_limited` for the rest.
+///
+/// With `region` set, only that display-oriented rectangle is thumbnailed: PNG and baseline
+/// JPEG stream bands and accumulate only covering rows/columns; other inputs (or interlaced /
+/// progressive files) fall back to `decode_limited` followed by a crop.
 fn scaled_thumbnail(
     input: &Path,
     size: u32,
     limits: DecodeLimits,
     quota: &QuotaManager,
+    region: Option<Region>,
 ) -> Result<DynamicImage, Box<dyn Error>> {
+    if let Some(region) = region {
+        if let Some(thumb) = streaming_band_thumbnail(input, size, limits, quota, Some(region))? {
+            return Ok(fit_thumbnail(thumb, size));
+        }
+        let image = decode_limited(input, limits)?;
+        return Ok(fit_thumbnail(crop_region(image, region)?, size));
+    }
     let format = image::ImageReader::open(input)?
         .with_guessed_format()?
         .format();
@@ -155,7 +213,7 @@ fn scaled_thumbnail(
             }
         }
         Some(ImageFormat::Png) => {
-            if let Some(thumb) = streaming_png_thumbnail(input, size, limits, quota)? {
+            if let Some(thumb) = streaming_band_thumbnail(input, size, limits, quota, None)? {
                 Ok(fit_thumbnail(thumb, size))
             } else {
                 Ok(fit_thumbnail(decode_limited(input, limits)?, size))
@@ -163,6 +221,12 @@ fn scaled_thumbnail(
         }
         _ => Ok(fit_thumbnail(decode_limited(input, limits)?, size)),
     }
+}
+
+/// Crops a display-oriented image to `region`, refusing out-of-bounds rectangles.
+fn crop_region(image: DynamicImage, region: Region) -> Result<DynamicImage, Box<dyn Error>> {
+    region.validate(image.width(), image.height())?;
+    Ok(image.crop_imm(region.x, region.y, region.w, region.h))
 }
 
 /// Downscales to fit `size` on the longest edge without ever upscaling small images.
@@ -186,19 +250,25 @@ fn thumbnail_target_dims(width: u32, height: u32, size: u32) -> (u32, u32) {
     (tw, th)
 }
 
-/// Box-filter downscale of a non-interlaced PNG streamed in bands, holding only target-sized
-/// accumulators in memory. Returns `None` for interlaced PNG (caller falls back to `decode_limited`).
-fn streaming_png_thumbnail(
+/// Box-filter downscale of a non-interlaced PNG or baseline JPEG streamed in bands, holding
+/// only target-sized accumulators in memory. With `region` set, only rows/columns inside that
+/// display-oriented rectangle contribute and the target size is derived from the region's
+/// dimensions. Returns `None` for interlaced PNG / progressive JPEG (caller falls back to
+/// `decode_limited`).
+fn streaming_band_thumbnail(
     input: &Path,
     size: u32,
     limits: DecodeLimits,
     quota: &QuotaManager,
+    region: Option<Region>,
 ) -> Result<Option<DynamicImage>, Box<dyn Error>> {
     let Some(mut stream) = RowStream::open(input, limits, quota)? else {
         return Ok(None);
     };
     let (width, height) = (stream.width(), stream.height());
-    let (tw, th) = thumbnail_target_dims(width, height, size);
+    let eff = region.unwrap_or_else(|| Region::full(width, height));
+    eff.validate(width, height)?;
+    let (tw, th) = thumbnail_target_dims(eff.w, eff.h, size);
     limits.check_alloc(u64::from(tw) * u64::from(th) * 4)?;
 
     // Accumulators: th rows x tw columns x RGBA f32 sums. Plus one horizontally reduced row.
@@ -210,8 +280,8 @@ fn streaming_png_thumbnail(
     let mut acc = vec![0_f32; acc_elems];
     let mut row_horiz = vec![0_f32; tw as usize * 4];
 
-    let wf = width as f32;
-    let hf = height as f32;
+    let wf = eff.w as f32;
+    let hf = eff.h as f32;
     let twf = tw as f32;
     let thf = th as f32;
 
@@ -221,15 +291,21 @@ fn streaming_png_thumbnail(
         let x0 = tx as f32 * wf / twf;
         let x1 = (tx + 1) as f32 * wf / twf;
         let s_start = x0.floor() as usize;
-        let s_end = (x1.ceil() as usize).min(width as usize);
+        let s_end = (x1.ceil() as usize).min(eff.w as usize);
         x_spans.push((s_start, s_end));
     }
 
+    let region_top = eff.y as usize;
+    let region_bottom = region_top + eff.h as usize;
     let mut row_index = 0_usize;
     while let Some(band) = stream.next_band()? {
         let band_rows = band.len() / (width as usize * 4);
         for r in 0..band_rows {
-            let sy = row_index + r;
+            let gy = row_index + r;
+            if gy < region_top || gy >= region_bottom {
+                continue;
+            }
+            let sy = gy - region_top;
             let sy0 = sy as f32;
             let sy1 = sy0 + 1.0;
             // Accumulate horizontally averaged source row into overlapping target rows.
@@ -246,7 +322,8 @@ fn streaming_png_thumbnail(
                     if wx <= 0.0 {
                         continue;
                     }
-                    let px = &row_slice[sx * 4..sx * 4 + 4];
+                    let gx = eff.x as usize + sx;
+                    let px = &row_slice[gx * 4..gx * 4 + 4];
                     c[0] += wx * f32::from(px[0]);
                     c[1] += wx * f32::from(px[1]);
                     c[2] += wx * f32::from(px[2]);
@@ -273,6 +350,14 @@ fn streaming_png_thumbnail(
             }
         }
         row_index += band_rows;
+        if row_index >= region_bottom {
+            break;
+        }
+    }
+    if row_index < region_bottom {
+        return Err(Box::new(DecodeError::Stream(format!(
+            "stream ended after {row_index} rows before region bottom {region_bottom}"
+        ))));
     }
 
     let inv_y_span = thf / hf; // 1 / (H / th)
@@ -610,6 +695,142 @@ mod tests {
             assert!(
                 crate::exif::read_exif(&out).unwrap().is_none(),
                 "written PNG must not carry an EXIF orientation tag"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn region_thumbnails_crop_in_display_coordinates_and_report_the_region() {
+        let dir = temp_dir("region");
+        // 64x48 PNG: left half red, right half blue.
+        let png = dir.join("half.png");
+        image::RgbImage::from_fn(64, 48, |x, _| {
+            image::Rgb(if x < 32 { [220, 30, 30] } else { [30, 30, 220] })
+        })
+        .save(&png)
+        .unwrap();
+
+        let region = Region {
+            x: 32,
+            y: 0,
+            w: 32,
+            h: 48,
+        };
+        let out = dir.join("right_thumb.png");
+        let outcome = write_thumbnail_region_with_profile(
+            &png,
+            16,
+            Some(&out),
+            Some(region),
+            Profile::Default,
+        )
+        .unwrap();
+        assert_eq!(outcome.path, out);
+        assert_eq!(outcome.region, region);
+        let thumb = image::open(&out).unwrap().to_rgb8();
+        // 32x48 cropped region scaled to fit 16 -> 11x16.
+        assert_eq!(thumb.dimensions(), thumbnail_target_dims(32, 48, 16));
+        assert!(
+            thumb.pixels().all(|p| p[2] > 170 && p[0] < 90),
+            "cropped thumbnail must contain only the blue half"
+        );
+
+        // A vertical band crops in y too: bottom half of the left (red) half.
+        let band = Region {
+            x: 0,
+            y: 24,
+            w: 32,
+            h: 24,
+        };
+        let out_band = dir.join("band_thumb.png");
+        let outcome = write_thumbnail_region_with_profile(
+            &png,
+            32,
+            Some(&out_band),
+            Some(band),
+            Profile::Default,
+        )
+        .unwrap();
+        assert_eq!(outcome.region, band);
+        let thumb = image::open(&out_band).unwrap().to_rgb8();
+        assert_eq!(thumb.dimensions(), thumbnail_target_dims(32, 24, 32));
+        assert!(thumb.pixels().all(|p| p[0] > 170 && p[2] < 90));
+
+        // Missing region reports the whole image as the region used.
+        let full = write_thumbnail_region_with_profile(
+            &png,
+            32,
+            Some(&dir.join("full_thumb.png")),
+            None,
+            Profile::Default,
+        )
+        .unwrap();
+        assert_eq!(full.region, Region::full(64, 48));
+
+        // Out-of-bounds region is a structured invalid_argument error and writes nothing.
+        let oob = Region {
+            x: 40,
+            y: 0,
+            w: 32,
+            h: 48,
+        };
+        let oob_out = dir.join("oob_thumb.png");
+        let err = write_thumbnail_region_with_profile(
+            &png,
+            16,
+            Some(&oob_out),
+            Some(oob),
+            Profile::Default,
+        )
+        .unwrap_err();
+        assert_eq!(
+            crate::region_error_of(err.as_ref()).unwrap().code(),
+            "invalid_argument"
+        );
+        assert!(!oob_out.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn region_thumbnail_uses_display_coordinates_for_oriented_jpeg_and_matches_full_decode() {
+        let dir = temp_dir("region-orient");
+        for value in 2..=8_u8 {
+            let jpeg = dir.join(format!("o{value}.jpg"));
+            crate::test_support::write_oriented_jpeg(&jpeg, 64, 48, value);
+            let (ew, eh) = crate::test_support::oriented_dims(64, 48, value);
+            let expected = crate::test_support::expected_quadrants(value);
+            // Top-left display quadrant (all one colour after orientation).
+            let region = Region {
+                x: 0,
+                y: 0,
+                w: ew / 2,
+                h: eh / 2,
+            };
+            let out = dir.join(format!("o{value}_q.png"));
+            let outcome = write_thumbnail_region_with_profile(
+                &jpeg,
+                16,
+                Some(&out),
+                Some(region),
+                Profile::Default,
+            )
+            .unwrap();
+            assert_eq!(outcome.region, region, "orientation {value}");
+            let thumb = image::open(&out).unwrap().to_rgb8();
+            assert_eq!(
+                thumb.dimensions(),
+                thumbnail_target_dims(region.w, region.h, 16),
+                "orientation {value}"
+            );
+            let want = expected.get_pixel(0, 0).0;
+            let mid = thumb.get_pixel(thumb.width() / 2, thumb.height() / 2).0;
+            assert!(
+                mid.iter()
+                    .zip(want.iter())
+                    .all(|(a, b)| a.abs_diff(*b) <= 45),
+                "orientation {value}: got {mid:?}, want {want:?}"
             );
         }
         std::fs::remove_dir_all(&dir).unwrap();

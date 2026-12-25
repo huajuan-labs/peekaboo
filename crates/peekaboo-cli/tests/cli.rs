@@ -1485,3 +1485,292 @@ mod windows_assoc {
         assert!(!reg_ok(&["query", &format!(r"{}\.heic", root.key)]));
     }
 }
+
+#[test]
+fn region_roi_contract_covers_in_bounds_out_of_bounds_and_missing_region() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-region-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.png");
+    let b = dir.join("b.png");
+    // 16x8: left half red, right half blue.
+    image::RgbImage::from_fn(16, 8, |x, _| {
+        image::Rgb(if x < 8 { [220, 30, 30] } else { [30, 30, 220] })
+    })
+    .save(&a)
+    .unwrap();
+    let mut b_img = image::RgbImage::from_pixel(16, 8, image::Rgb([0, 0, 0]));
+    for (x, _y, px) in b_img.enumerate_pixels_mut() {
+        *px = if x < 8 {
+            image::Rgb([220, 30, 30])
+        } else {
+            image::Rgb([30, 30, 220])
+        };
+    }
+    b_img.put_pixel(2, 2, image::Rgb([30, 200, 30])); // inside left region
+    b_img.put_pixel(12, 2, image::Rgb([230, 210, 30])); // inside right region
+    b_img.save(&b).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    // histogram: region restricts counts and reports the region used.
+    let hist = Command::new(bin)
+        .args(["histogram", a.to_str().unwrap(), "--region", "0,0,8,8"])
+        .output()
+        .unwrap();
+    assert!(hist.status.success(), "{:?}", hist.stderr);
+    let v: Value = serde_json::from_slice(&hist.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 8, "h": 8}));
+    assert_eq!(v["sampled_pixels"], 64);
+    assert_eq!(v["red"][220], 64);
+    assert_eq!(v["blue"][220], 0);
+
+    // Missing region reports the whole image and covers every pixel.
+    let full_hist = Command::new(bin)
+        .args(["histogram", a.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(full_hist.status.success(), "{:?}", full_hist.stderr);
+    let v: Value = serde_json::from_slice(&full_hist.stdout).unwrap();
+    assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 16, "h": 8}));
+    assert_eq!(v["sampled_pixels"], 128);
+    assert_eq!(v["red"][220], 64);
+    assert_eq!(v["blue"][220], 64);
+
+    // Stride is region-local inside a region.
+    let strided = Command::new(bin)
+        .args([
+            "histogram",
+            a.to_str().unwrap(),
+            "--region",
+            "0,0,8,4",
+            "--stride",
+            "2",
+        ])
+        .output()
+        .unwrap();
+    assert!(strided.status.success(), "{:?}", strided.stderr);
+    let v: Value = serde_json::from_slice(&strided.stdout).unwrap();
+    assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 8, "h": 4}));
+    assert_eq!(v["sampled_pixels"], 8);
+    assert_eq!(v["approximate"], true);
+
+    // Out-of-bounds, non-positive and malformed regions are structured invalid_argument.
+    for bad in ["12,0,8,8", "0,0,0,4", "0,0,8", "0,0,-2,4"] {
+        let out = Command::new(bin)
+            .args(["histogram", a.to_str().unwrap(), "--region", bad])
+            .output()
+            .unwrap();
+        let e = assert_error_json(&out, "invalid_argument");
+        assert!(e["error"]["message"].as_str().unwrap().contains("region"));
+    }
+
+    // pick-color: point must lie inside the region; region is reported.
+    let pick = Command::new(bin)
+        .args([
+            "pick-color",
+            a.to_str().unwrap(),
+            "--at",
+            "2,2",
+            "--region",
+            "0,0,8,8",
+        ])
+        .output()
+        .unwrap();
+    assert!(pick.status.success(), "{:?}", pick.stderr);
+    let v: Value = serde_json::from_slice(&pick.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 8, "h": 8}));
+    assert_eq!(v["r"], 220);
+    assert_eq!(v["b"], 30);
+
+    let pick_full = Command::new(bin)
+        .args(["pick-color", a.to_str().unwrap(), "--at", "2,2"])
+        .output()
+        .unwrap();
+    assert!(pick_full.status.success(), "{:?}", pick_full.stderr);
+    let v: Value = serde_json::from_slice(&pick_full.stdout).unwrap();
+    assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 16, "h": 8}));
+
+    let outside_point = Command::new(bin)
+        .args([
+            "pick-color",
+            a.to_str().unwrap(),
+            "--at",
+            "12,2",
+            "--region",
+            "0,0,8,8",
+        ])
+        .output()
+        .unwrap();
+    assert_error_json(&outside_point, "invalid_argument");
+    let oob_region = Command::new(bin)
+        .args([
+            "pick-color",
+            a.to_str().unwrap(),
+            "--at",
+            "12,2",
+            "--region",
+            "10,0,8,8",
+        ])
+        .output()
+        .unwrap();
+    assert_error_json(&oob_region, "invalid_argument");
+
+    // compare: pixel diff is restricted to the region and reports it.
+    let cmp = Command::new(bin)
+        .args([
+            "compare",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "--region",
+            "0,0,8,8",
+        ])
+        .output()
+        .unwrap();
+    assert!(cmp.status.success(), "{:?}", cmp.stderr);
+    let v: Value = serde_json::from_slice(&cmp.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 8, "h": 8}));
+    assert_eq!(v["pixels"]["total_pixels"], 64);
+    assert_eq!(v["pixels"]["changed_pixels"], 1);
+    assert_eq!(v["identical"], false);
+
+    let cmp_right = Command::new(bin)
+        .args([
+            "compare",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "--region",
+            "8,0,8,8",
+        ])
+        .output()
+        .unwrap();
+    assert!(cmp_right.status.success(), "{:?}", cmp_right.stderr);
+    let v: Value = serde_json::from_slice(&cmp_right.stdout).unwrap();
+    assert_eq!(v["region"], json!({"x": 8, "y": 0, "w": 8, "h": 8}));
+    assert_eq!(v["pixels"]["changed_pixels"], 1);
+
+    let cmp_full = Command::new(bin)
+        .args(["compare", a.to_str().unwrap(), b.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(cmp_full.status.success(), "{:?}", cmp_full.stderr);
+    let v: Value = serde_json::from_slice(&cmp_full.stdout).unwrap();
+    assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 16, "h": 8}));
+    assert_eq!(v["pixels"]["changed_pixels"], 2);
+
+    let cmp_oob = Command::new(bin)
+        .args([
+            "compare",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "--region",
+            "10,0,8,8",
+        ])
+        .output()
+        .unwrap();
+    assert_error_json(&cmp_oob, "invalid_argument");
+
+    // thumb: crops to the region, reports it, and rejects bad regions before writing.
+    let thumb_out = dir.join("right_thumb.png");
+    let thumb = Command::new(bin)
+        .args([
+            "thumb",
+            a.to_str().unwrap(),
+            "--size",
+            "8",
+            "--region",
+            "8,0,8,8",
+            "--out",
+            thumb_out.to_str().unwrap(),
+            "--allow-writes",
+        ])
+        .output()
+        .unwrap();
+    assert!(thumb.status.success(), "{:?}", thumb.stderr);
+    let v: Value = serde_json::from_slice(&thumb.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["region"], json!({"x": 8, "y": 0, "w": 8, "h": 8}));
+    let written = image::open(&thumb_out).unwrap().to_rgb8();
+    assert_eq!(written.dimensions(), (8, 8));
+    assert!(
+        written.pixels().all(|p| p[2] > 170 && p[0] < 90),
+        "cropped thumbnail must contain only the blue right half"
+    );
+
+    let thumb_full = Command::new(bin)
+        .args([
+            "thumb",
+            a.to_str().unwrap(),
+            "--size",
+            "8",
+            "--out",
+            dir.join("full_thumb.png").to_str().unwrap(),
+            "--allow-writes",
+        ])
+        .output()
+        .unwrap();
+    assert!(thumb_full.status.success(), "{:?}", thumb_full.stderr);
+    let v: Value = serde_json::from_slice(&thumb_full.stdout).unwrap();
+    assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 16, "h": 8}));
+
+    for bad in ["0,0,0,8", "10,0,8,8"] {
+        let bad_out = dir.join(format!("bad_{}.png", bad.replace(',', "_")));
+        let out = Command::new(bin)
+            .args([
+                "thumb",
+                a.to_str().unwrap(),
+                "--size",
+                "8",
+                "--region",
+                bad,
+                "--out",
+                bad_out.to_str().unwrap(),
+                "--allow-writes",
+            ])
+            .output()
+            .unwrap();
+        assert_error_json(&out, "invalid_argument");
+        assert!(
+            !bad_out.exists(),
+            "invalid region must not write a thumbnail"
+        );
+    }
+
+    // Oriented JPEG: region coordinates are display-oriented (orientation 6 swaps axes).
+    let oriented = dir.join("oriented.jpg");
+    write_oriented_jpeg(&oriented, 6);
+    let (ew, eh) = (48_u32, 64_u32); // 64x48 raw rotated 90 degrees
+    let pick_oriented = Command::new(bin)
+        .args([
+            "pick-color",
+            oriented.to_str().unwrap(),
+            "--at",
+            "12,16",
+            "--region",
+            &format!("0,0,{},{}", ew / 2, eh / 2),
+        ])
+        .output()
+        .unwrap();
+    assert!(pick_oriented.status.success(), "{:?}", pick_oriented.stderr);
+    let v: Value = serde_json::from_slice(&pick_oriented.stdout).unwrap();
+    assert_eq!(
+        v["region"],
+        json!({"x": 0, "y": 0, "w": ew / 2, "h": eh / 2})
+    );
+    // Display top-left quadrant is the raw bottom-left quadrant (30, 30, 220) for orientation 6.
+    let got = [
+        v["r"].as_u64().unwrap() as u8,
+        v["g"].as_u64().unwrap() as u8,
+        v["b"].as_u64().unwrap() as u8,
+    ];
+    assert!(
+        got.iter()
+            .zip([30_u8, 30, 220].iter())
+            .all(|(a, b)| a.abs_diff(*b) <= 45),
+        "orientation 6 display-quadrant sample: {got:?}"
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}

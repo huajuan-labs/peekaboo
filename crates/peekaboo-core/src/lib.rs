@@ -12,6 +12,7 @@ pub mod ingest;
 pub mod ops;
 pub mod prepared;
 pub mod quota;
+pub mod region;
 pub mod render;
 pub mod stream;
 pub mod streaming;
@@ -23,8 +24,9 @@ pub mod viewport;
 pub(crate) mod test_support;
 
 pub use analysis::{
-    ColorSample, CompareResult, PixelDiff, compare_images, compare_images_with_profile,
-    compare_images_with_quota, pick_color, pick_color_with_profile, pick_color_with_quota,
+    ColorSample, CompareResult, PixelDiff, compare_images, compare_images_region_with_profile,
+    compare_images_with_profile, compare_images_with_quota, pick_color,
+    pick_color_region_with_profile, pick_color_with_profile, pick_color_with_quota,
 };
 pub use cache::{
     DEFAULT_CACHE_QUOTA_BYTES, RawTileDecoder, RegionDecoder, TileCache, TileData, TileDecoder,
@@ -42,8 +44,9 @@ pub use formats::{
 };
 pub use histogram::{
     GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, HISTOGRAM_BINS, Histogram, histogram_file,
-    histogram_file_with_profile, histogram_file_with_quota, histogram_file_with_stride,
-    histogram_from_tiles, histogram_tiles, histogram_tiles_sampled,
+    histogram_file_region_with_profile, histogram_file_with_profile, histogram_file_with_quota,
+    histogram_file_with_stride, histogram_from_tiles, histogram_from_tiles_region, histogram_tiles,
+    histogram_tiles_region, histogram_tiles_sampled,
 };
 pub use ingest::{
     CacheEviction, DEFAULT_CACHE_MAX_BYTES, INGEST_TILE_SIZE, IngestCache, IngestFirstFrame,
@@ -52,6 +55,11 @@ pub use ingest::{
 pub use ops::{convert_image, convert_image_with_profile, convert_image_with_quota, rename_image};
 pub use prepared::PreparedImage;
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};
+pub use region::{
+    REGION_ERROR_CODE, Region, RegionError, RegionPixels, read_region_rgba,
+    read_region_rgba_with_profile, read_region_tiles, read_region_tiles_with_quota,
+    region_error_of,
+};
 pub use render::{BACKGROUND_RGB, Framebuffer, StagingFrame, TileRef, blit_overview, blit_tile};
 pub use stream::{
     NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, PLACEHOLDER_RGB, RenderReport, StreamRenderer,
@@ -63,8 +71,8 @@ pub use strip::{
     is_supported_image_name,
 };
 pub use thumb::{
-    ThumbnailImage, default_thumb_path, thumbnail_rgba, write_thumbnail,
-    write_thumbnail_with_profile,
+    ThumbnailImage, ThumbnailOutcome, default_thumb_path, thumbnail_rgba, write_thumbnail,
+    write_thumbnail_region_with_profile, write_thumbnail_with_profile,
 };
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport};
 

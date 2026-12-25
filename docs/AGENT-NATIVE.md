@@ -31,12 +31,12 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `list_images` | yes | directory enumeration with header metadata, unreadable entries skipped |
 | `formats` | yes | built-in and optional format capability report for the host platform (`core::format_capabilities`) |
 | `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
-| `compare_images` | yes | metadata differences + pixel diff when dimensions match (`core::compare_images`) |
-| `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache (`core::pick_color`) |
+| `compare_images` | yes | metadata differences + pixel diff when dimensions match; optional `region` (`{x,y,w,h}`) scopes the diff and `profile` picks limits (`core::compare_images_region_with_profile`) |
+| `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache; optional `region` must contain the point, `profile` optional (`core::pick_color_region_with_profile`) |
 | `exif` | yes | EXIF entries from JPEG APP1 header without pixel decode; empty `entries` when absent/non-JPEG (`core::read_exif`) |
-| `histogram` | yes | 256-bin RGB + luma histogram; exact full census by default (`stride: 1`, `approximate: false`), optional `buckets`/`stride`/`profile` (`core::histogram_file_with_profile`) |
+| `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile` (`core::histogram_file_region_with_profile`) |
 | `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision pack); fails clearly when it is not installed |
-| `thumbnail` | **no** | scaled JPEG decode; disabled unless the host passes `--allow-writes` |
+| `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
 | `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
 | `batch` | **no** | runs a `convert`/`rename`/`resize` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
@@ -44,11 +44,21 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 All write tools are off by default; a denied write returns a structured `is_error: true` tool
 result, never a silent no-op.
 
+**Region (ROI) parameter (VIEW-04).** `compare_images`, `pick_color`, `histogram` and `thumbnail`
+accept the same optional `region` argument: an object `{"x": int, "y": int, "w": int, "h": int}`
+in display-oriented source pixels after EXIF orientation normalisation (`w,h ≥ 1`; the CLI
+spelling `"X,Y,W,H"` is also accepted). Omitting it uses the whole image. A non-positive,
+malformed or out-of-bounds region returns `is_error: true` with structured JSON
+`{"error":{"code":"invalid_argument","message":"…"},"schema_version":1}` and is never silently
+clamped. Every result reports the `region` actually used and carries `schema_version: 1`
+(including `compare_images`, `pick_color` and `thumbnail`, which previously omitted it).
+
 Every `tools/list` entry carries MCP `annotations` (`readOnlyHint` = true for read-only tools,
 false for write tools; `destructiveHint` = true for write tools that can overwrite or move
-files, false otherwise). MCP `exif`, `formats`, `histogram` and `batch` return JSON with
-`schema_version: 1` (`batch` failures return `is_error: true` with a JSON body carrying
-`error` and per-item `results`). Unlike CLI `batch`, MCP `batch` has no dry-run mode without
+files, false otherwise). Every MCP tool result returns JSON with `schema_version: 1`
+(`batch` failures return `is_error: true` with a JSON body carrying `error` and per-item
+`results`; region validation failures return `is_error: true` with `error.code =
+"invalid_argument"`). Unlike CLI `batch`, MCP `batch` has no dry-run mode without
 `--allow-writes`: permission comes from the host, never from tool arguments.
 
 `ocr` is the only tool that spawns a process: it runs the optional `peekaboo-ocr` sidecar

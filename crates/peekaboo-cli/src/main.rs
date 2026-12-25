@@ -29,6 +29,8 @@ struct Cli {
 #[derive(Serialize)]
 struct ThumbOutput {
     path: String,
+    /// Region actually thumbnailed: the requested region, or the whole image.
+    region: peekaboo_core::Region,
 }
 
 /// Structured error payload emitted on stderr for runtime failures.
@@ -83,6 +85,9 @@ fn classify(err: &(dyn Error + 'static)) -> (&'static str, String, Option<&'stat
     }
     if let Some(cli) = err.downcast_ref::<CliError>() {
         return (cli.code, cli.message.clone(), None);
+    }
+    if let Some(region) = peekaboo_core::region_error_of(err) {
+        return (region.code(), region.to_string(), None);
     }
     let mut format = None;
     let code = match err.downcast_ref::<peekaboo_core::DecodeError>() {
@@ -142,6 +147,12 @@ pub(crate) fn emit<T: Serialize>(value: &T, pretty: bool) {
     println!("{text}");
 }
 
+fn parse_region_flag(raw: Option<String>) -> Result<Option<peekaboo_core::Region>, Box<dyn Error>> {
+    raw.map(|s| peekaboo_core::Region::parse(&s))
+        .transpose()
+        .map_err(Into::into)
+}
+
 fn parse_at(s: &str) -> Result<(u32, u32), String> {
     let (x, y) = s
         .split_once(',')
@@ -179,6 +190,9 @@ enum Command {
     Compare {
         a: PathBuf,
         b: PathBuf,
+        /// Region of interest X,Y,W,H in display-oriented source pixels
+        #[arg(long)]
+        region: Option<String>,
         /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
         #[arg(long)]
         profile: Option<String>,
@@ -189,6 +203,9 @@ enum Command {
         /// Pixel coordinates in image space, X,Y (0-based)
         #[arg(long)]
         at: String,
+        /// Region of interest X,Y,W,H in display-oriented source pixels; --at must lie inside
+        #[arg(long)]
+        region: Option<String>,
         /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
         #[arg(long)]
         profile: Option<String>,
@@ -230,6 +247,9 @@ enum Command {
         /// Output path (defaults to <input>_thumb.png)
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Region of interest X,Y,W,H in display-oriented source pixels to crop before scaling
+        #[arg(long)]
+        region: Option<String>,
         /// Explicit opt-in: permit writing a thumbnail file
         #[arg(long)]
         allow_writes: bool,
@@ -248,6 +268,9 @@ enum Command {
         /// Subsample every N-th pixel per axis (default 1)
         #[arg(long, default_value_t = 1)]
         stride: usize,
+        /// Region of interest X,Y,W,H in display-oriented source pixels
+        #[arg(long)]
+        region: Option<String>,
         /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
         #[arg(long)]
         profile: Option<String>,
@@ -325,15 +348,29 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             let images = collect_images(&dir)?;
             emit(&json!({ "images": images }), !compact);
         }
-        Command::Compare { a, b, profile } => {
+        Command::Compare {
+            a,
+            b,
+            region,
+            profile,
+        } => {
+            let region = parse_region_flag(region)?;
             let profile = resolve_profile(profile)?;
-            let result = peekaboo_core::compare_images_with_profile(&a, &b, profile)?;
+            let result =
+                peekaboo_core::compare_images_region_with_profile(&a, &b, region, profile)?;
             emit(&result, !compact);
         }
-        Command::PickColor { path, at, profile } => {
+        Command::PickColor {
+            path,
+            at,
+            region,
+            profile,
+        } => {
             let (x, y) = parse_at(&at).map_err(|e| CliError::boxed("invalid_argument", e))?;
+            let region = parse_region_flag(region)?;
             let profile = resolve_profile(profile)?;
-            let sample = peekaboo_core::pick_color_with_profile(&path, x, y, profile)?;
+            let sample =
+                peekaboo_core::pick_color_region_with_profile(&path, x, y, region, profile)?;
             emit(&sample, !compact);
         }
         Command::Batch {
@@ -366,6 +403,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             path,
             size,
             out,
+            region,
             allow_writes,
             profile,
         } => {
@@ -375,12 +413,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     "write operations require --allow-writes",
                 ));
             }
+            let region = parse_region_flag(region)?;
             let profile = resolve_profile(profile)?;
-            let out =
-                peekaboo_core::write_thumbnail_with_profile(&path, size, out.as_deref(), profile)?;
+            let outcome = peekaboo_core::write_thumbnail_region_with_profile(
+                &path,
+                size,
+                out.as_deref(),
+                region,
+                profile,
+            )?;
             emit(
                 &ThumbOutput {
-                    path: out.display().to_string(),
+                    path: outcome.path.display().to_string(),
+                    region: outcome.region,
                 },
                 false,
             );
@@ -393,6 +438,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             path,
             buckets,
             stride,
+            region,
             profile,
         } => {
             if stride == 0 {
@@ -409,8 +455,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     "--buckets must be between 1 and 256",
                 ));
             }
+            let region = parse_region_flag(region)?;
             let profile = resolve_profile(profile)?;
-            let mut hist = peekaboo_core::histogram_file_with_profile(&path, stride, profile)?;
+            let mut hist =
+                peekaboo_core::histogram_file_region_with_profile(&path, stride, region, profile)?;
             if let Some(b) = buckets {
                 let (red, green, blue, luma) = hist.buckets(b);
                 hist = peekaboo_core::Histogram {

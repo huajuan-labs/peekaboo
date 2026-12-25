@@ -15,7 +15,7 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
   Header-only; safe on thousands of files, including 50 MP images. `peekaboo exif <PATH>` adds
   JPEG EXIF tags (camera, exposure, ISO, GPS) as JSON, also header-only.
 - **Directory inventory** — `peekaboo list <DIR>` / MCP `list_images`, header-only metadata.
-- **Compare / sample a pixel** — `peekaboo compare <A> <B>` and `peekaboo pick-color <PATH> --at X,Y`
+- **Compare / sample a pixel** — `peekaboo compare <A> <B>` and `peekaboo pick-color <PATH> --at X,Y`; add `--region X,Y,W,H` (or MCP `region: {"x","y","w","h"}`) on `compare`, `pick-color`, `histogram` and `thumb` to scope a read to a source-pixel ROI (display-oriented, `w,h ≥ 1`). Results report `region`; bad regions fail with `invalid_argument`.
   (or MCP `compare_images` / `pick_color`).
 - **RGB / luma distribution** — `peekaboo histogram <PATH> [--buckets 32] [--stride N]` returns
   256-bin (or aggregated) channel counts computed through a one-tile bounded cache; use
@@ -70,7 +70,10 @@ MCP `ocr` tool then auto-discovers it from the pack store (or set `PEEKABOO_OCR_
 See `docs/PACKS.md`.
 
 - `thumb` options: `--size N` (longest edge, default 128), `--out PATH` (default
-  `<stem>_thumb.png`), `--allow-writes` (required).
+  `<stem>_thumb.png`), `--region X,Y,W,H` (crop before scaling), `--allow-writes` (required).
+- `--region` on `compare`/`pick-color`/`histogram`/`thumb` takes `X,Y,W,H` integers in
+  display-oriented source pixels; MCP tools take `region` as `{"x","y","w","h"}` (string form
+  also accepted). Out-of-bounds or non-positive regions return `invalid_argument`.
 - Exit codes: `0` success, `1` error.
 
 ## MCP stdio server
@@ -95,7 +98,7 @@ carry no `id` and get no response. Tool results are JSON text in `content[0].tex
 | `image_info` | yes | `path` | `ImageInfo` JSON |
 | `list_images` | yes | `dir` | `{"images": [ImageInfo, …]}` |
 | `budget` | yes | `profile?` (`lean`, `default`, `roomy`) | `Budget` JSON |
-| `thumbnail` | no | `path`, `size?`, `out?` | `{"path": "<out>"}` |
+| `thumbnail` | no | `path`, `size?`, `out?`, `region?`, `profile?` | `{"path": "<out>", "region": {...}, "schema_version": 1}` |
 | `convert` | no | `path`, `out` (`.png` / `.jpg`) | `{"path": out, "format": "Png" \| "Jpeg"}` |
 | `rename` | no | `from`, `to` (must not exist) | `{"from": from, "to": to}` |
 

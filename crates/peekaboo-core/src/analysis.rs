@@ -16,6 +16,7 @@ use crate::ImageInfo;
 use crate::Profile;
 use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 use crate::quota::QuotaManager;
+use crate::region::{Region, RegionError};
 use crate::streaming::RowStream;
 
 #[derive(Debug)]
@@ -47,6 +48,9 @@ pub struct PixelDiff {
 pub struct CompareResult {
     pub a: ImageInfo,
     pub b: ImageInfo,
+    /// Region actually compared, in display-oriented source pixels. `None` only when the
+    /// images have different dimensions and no region was requested (no pixel diff exists).
+    pub region: Option<Region>,
     pub same_format: bool,
     pub same_dimensions: bool,
     pub same_color_type: bool,
@@ -63,6 +67,8 @@ pub struct CompareResult {
 pub struct ColorSample {
     pub x: u32,
     pub y: u32,
+    /// Region actually sampled: the requested region, or the whole image when none was given.
+    pub region: Region,
     pub r: u8,
     pub g: u8,
     pub b: u8,
@@ -96,6 +102,7 @@ fn accumulate_rgba_diff(
 fn build_compare_result(
     a_info: ImageInfo,
     b_info: ImageInfo,
+    region: Option<Region>,
     pixel_stats: Option<(u64, u8, u128)>,
 ) -> CompareResult {
     let same_format = a_info.format == b_info.format;
@@ -105,7 +112,10 @@ fn build_compare_result(
     let metadata_equal = same_format && same_dimensions && same_color_type && same_bytes;
     let (pixels, identical) = match pixel_stats {
         Some((changed_pixels, max_channel_delta, delta_sum)) => {
-            let total_pixels = u64::from(a_info.width) * u64::from(a_info.height);
+            let total_pixels = region.map_or_else(
+                || u64::from(a_info.width) * u64::from(a_info.height),
+                |r| r.area(),
+            );
             let changed_ratio = if total_pixels == 0 {
                 0.0
             } else {
@@ -132,6 +142,7 @@ fn build_compare_result(
     CompareResult {
         a: a_info,
         b: b_info,
+        region,
         same_format,
         same_dimensions,
         same_color_type,
@@ -171,25 +182,65 @@ pub fn compare_images_with_quota(
     limits: DecodeLimits,
     quota: &QuotaManager,
 ) -> Result<CompareResult, Box<dyn Error>> {
+    compare_images_region_with_quota(a, b, None, limits, quota)
+}
+
+/// [`compare_images`] restricted to `region` (whole image when `None`) under an explicit
+/// memory profile; errors name `profile`. Both images must contain the region (validated
+/// against display dimensions; out-of-bounds is a structured `invalid_argument` error).
+pub fn compare_images_region_with_profile(
+    a: &Path,
+    b: &Path,
+    region: Option<Region>,
+    profile: Profile,
+) -> Result<CompareResult, Box<dyn Error>> {
+    let limits = DecodeLimits::for_profile(profile);
+    let qm = QuotaManager::new(profile);
+    compare_images_region_with_quota(a, b, region, limits, &qm)
+        .map_err(|e| ProfileError::wrap(profile, e))
+}
+
+/// [`compare_images_region_with_profile`] sharing a caller-supplied [`QuotaManager`].
+///
+/// When both images have the same display dimensions the pixel diff covers only `region`
+/// (or the whole image when `None`); `pixels.total_pixels` is the region's pixel count and
+/// `identical` means every pixel inside the compared region is equal. Streaming skips rows
+/// outside the region, compares only the covering columns, and stops after the region's
+/// last row.
+pub fn compare_images_region_with_quota(
+    a: &Path,
+    b: &Path,
+    region: Option<Region>,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+) -> Result<CompareResult, Box<dyn Error>> {
     let a_info = inspect_limited(a, limits)?;
     let b_info = inspect_limited(b, limits)?;
-    if a_info.width != b_info.width || a_info.height != b_info.height {
-        return Ok(build_compare_result(a_info, b_info, None));
+    if let Some(r) = region {
+        r.validate(a_info.width, a_info.height)?;
+        r.validate(b_info.width, b_info.height)?;
     }
+    if a_info.width != b_info.width || a_info.height != b_info.height {
+        return Ok(build_compare_result(a_info, b_info, region, None));
+    }
+    let eff = region.unwrap_or_else(|| Region::full(a_info.width, a_info.height));
 
     let stream_a = RowStream::open(a, limits, quota)?;
     let stream_b = RowStream::open(b, limits, quota)?;
     let mut changed_pixels = 0_u64;
     let mut max_channel_delta = 0_u8;
     let mut delta_sum = 0_u128;
+    let width = a_info.width as usize;
+    let row_bytes = width * 4;
+    let region_bottom = u64::from(eff.y) + u64::from(eff.h);
+    let col_start = eff.x as usize * 4;
+    let col_len = eff.w as usize * 4;
 
     match (stream_a, stream_b) {
         (Some(mut sa), Some(mut sb)) => {
-            let width = a_info.width;
-            let height = a_info.height;
-            let row_bytes = width as usize * 4;
             let mut y = 0_u32;
-            while y < height {
+            let mut region_rows = 0_u64;
+            while y < a_info.height {
                 let ba = sa.next_band()?.ok_or_else(|| {
                     Box::new(DecodeError::Stream("stream A ended early".into())) as Box<dyn Error>
                 })?;
@@ -202,15 +253,31 @@ pub fn compare_images_with_quota(
                         "image stream returned zero rows".into(),
                     )));
                 }
-                let common = common_rows * row_bytes;
-                accumulate_rgba_diff(
-                    &ba[..common],
-                    &bb[..common],
-                    &mut changed_pixels,
-                    &mut max_channel_delta,
-                    &mut delta_sum,
-                );
+                for r in 0..common_rows {
+                    let gy = u64::from(y) + r as u64;
+                    if gy < u64::from(eff.y) || gy >= region_bottom {
+                        continue;
+                    }
+                    let start = r * row_bytes + col_start;
+                    accumulate_rgba_diff(
+                        &ba[start..start + col_len],
+                        &bb[start..start + col_len],
+                        &mut changed_pixels,
+                        &mut max_channel_delta,
+                        &mut delta_sum,
+                    );
+                    region_rows += 1;
+                }
                 y += common_rows as u32;
+                if u64::from(y) >= region_bottom {
+                    break;
+                }
+            }
+            if region_rows != u64::from(eff.h) {
+                return Err(Box::new(DecodeError::Stream(format!(
+                    "compared {region_rows} rows of the region but expected {}",
+                    eff.h
+                ))));
             }
         }
         (sa, sb) => {
@@ -218,19 +285,25 @@ pub fn compare_images_with_quota(
             drop(sb);
             let a_rgba = decode_limited(a, limits)?.to_rgba8();
             let b_rgba = decode_limited(b, limits)?.to_rgba8();
-            accumulate_rgba_diff(
-                a_rgba.as_raw(),
-                b_rgba.as_raw(),
-                &mut changed_pixels,
-                &mut max_channel_delta,
-                &mut delta_sum,
-            );
+            let a_raw = a_rgba.as_raw();
+            let b_raw = b_rgba.as_raw();
+            for gy in eff.y..eff.y + eff.h {
+                let start = (gy as usize * width + eff.x as usize) * 4;
+                accumulate_rgba_diff(
+                    &a_raw[start..start + col_len],
+                    &b_raw[start..start + col_len],
+                    &mut changed_pixels,
+                    &mut max_channel_delta,
+                    &mut delta_sum,
+                );
+            }
         }
     }
 
     Ok(build_compare_result(
         a_info,
         b_info,
+        Some(eff),
         Some((changed_pixels, max_channel_delta, delta_sum)),
     ))
 }
@@ -264,11 +337,12 @@ pub fn pick_color_with_profile(
     .map_err(|e| ProfileError::wrap(profile, e))
 }
 
-fn sample_from_rgba_pixel(px: &[u8], x: u32, y: u32) -> ColorSample {
+fn sample_from_rgba_pixel(px: &[u8], x: u32, y: u32, region: Region) -> ColorSample {
     let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
     ColorSample {
         x,
         y,
+        region,
         r,
         g,
         b,
@@ -285,11 +359,56 @@ pub fn pick_color_with_quota(
     limits: DecodeLimits,
     quota: &QuotaManager,
 ) -> Result<ColorSample, Box<dyn Error>> {
+    pick_color_region_with_quota(path, x, y, None, limits, quota)
+}
+
+/// [`pick_color`] constrained to `region` (whole image when `None`) under an explicit memory
+/// profile; errors name `profile`.
+///
+/// The sample point stays in absolute display-oriented source pixels and must lie inside the
+/// region; a point outside the region or an out-of-bounds/non-positive region is a structured
+/// `invalid_argument` error. The result reports the region actually used.
+pub fn pick_color_region_with_profile(
+    path: &Path,
+    x: u32,
+    y: u32,
+    region: Option<Region>,
+    profile: Profile,
+) -> Result<ColorSample, Box<dyn Error>> {
+    pick_color_region_with_quota(
+        path,
+        x,
+        y,
+        region,
+        DecodeLimits::for_profile(profile),
+        &QuotaManager::new(profile),
+    )
+    .map_err(|e| ProfileError::wrap(profile, e))
+}
+
+/// [`pick_color_region_with_profile`] sharing a caller-supplied [`QuotaManager`].
+pub fn pick_color_region_with_quota(
+    path: &Path,
+    x: u32,
+    y: u32,
+    region: Option<Region>,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+) -> Result<ColorSample, Box<dyn Error>> {
     let info = inspect_limited(path, limits)?;
+    let eff = region.unwrap_or_else(|| Region::full(info.width, info.height));
+    eff.validate(info.width, info.height)?;
     if x >= info.width || y >= info.height {
         return Err(OutOfBoundsError(format!(
             "pixel ({x}, {y}) is outside the {}x{} image",
             info.width, info.height
+        ))
+        .into());
+    }
+    if !eff.contains(x, y) {
+        return Err(RegionError::new(format!(
+            "pixel ({x}, {y}) is outside region ({}, {}, {}, {})",
+            eff.x, eff.y, eff.w, eff.h
         ))
         .into());
     }
@@ -313,7 +432,7 @@ pub fn pick_color_with_quota(
         })?;
         let local_row = (y - current_row) as usize;
         let start = local_row * row_bytes + x as usize * 4;
-        return Ok(sample_from_rgba_pixel(&band[start..start + 4], x, y));
+        return Ok(sample_from_rgba_pixel(&band[start..start + 4], x, y, eff));
     }
 
     // Interlaced PNG / progressive JPEG fallback: still bounded by DecodeLimits.
@@ -323,6 +442,7 @@ pub fn pick_color_with_quota(
         &rgba.as_raw()[start..start + 4],
         x,
         y,
+        eff,
     ))
 }
 
@@ -455,6 +575,106 @@ mod tests {
             );
             assert_eq!(hist.red.iter().sum::<u64>(), u64::from(ew * eh));
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn region_pick_color_and_compare_scope_and_report_the_region() {
+        let dir = temp_dir("region");
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        image::RgbaImage::from_pixel(20, 10, image::Rgba([10, 20, 30, 255]))
+            .save(&a)
+            .unwrap();
+        let mut changed = image::RgbaImage::from_pixel(20, 10, image::Rgba([10, 20, 30, 255]));
+        changed.put_pixel(4, 5, image::Rgba([200, 100, 50, 255])); // inside region below
+        changed.put_pixel(15, 5, image::Rgba([0, 0, 0, 255])); // outside region
+        changed.save(&b).unwrap();
+
+        let region = Region {
+            x: 2,
+            y: 2,
+            w: 8,
+            h: 6,
+        };
+        let sample =
+            pick_color_region_with_profile(&a, 4, 5, Some(region), Profile::Default).unwrap();
+        assert_eq!(sample.region, region);
+        assert_eq!((sample.x, sample.y), (4, 5));
+        assert_eq!((sample.r, sample.g, sample.b), (10, 20, 30));
+
+        // Missing region reports the whole image as the region used.
+        let full_sample = pick_color_with_profile(&a, 4, 5, Profile::Default).unwrap();
+        assert_eq!(full_sample.region, Region::full(20, 10));
+
+        // Sample point outside the region is a structured invalid_argument error.
+        let err =
+            pick_color_region_with_profile(&a, 1, 5, Some(region), Profile::Default).unwrap_err();
+        let re = crate::region_error_of(err.as_ref()).unwrap();
+        assert_eq!(re.code(), "invalid_argument");
+        assert!(re.to_string().contains("outside region"), "{re}");
+        // Out-of-bounds region is invalid_argument (never clamped).
+        let oob = Region {
+            x: 18,
+            y: 0,
+            w: 5,
+            h: 4,
+        };
+        let err =
+            pick_color_region_with_profile(&a, 18, 1, Some(oob), Profile::Default).unwrap_err();
+        assert_eq!(
+            crate::region_error_of(err.as_ref()).unwrap().code(),
+            "invalid_argument"
+        );
+
+        // Compare restricted to a region: only changes inside the region count.
+        let cmp =
+            compare_images_region_with_profile(&a, &b, Some(region), Profile::Default).unwrap();
+        assert_eq!(cmp.region, Some(region));
+        assert!(!cmp.identical);
+        let diff = cmp.pixels.unwrap();
+        assert_eq!(diff.total_pixels, 8 * 6);
+        assert_eq!(diff.changed_pixels, 1);
+        assert_eq!(diff.max_channel_delta, 190);
+        assert!((diff.changed_ratio - 1.0 / 48.0).abs() < 1e-9);
+        assert!((diff.mean_abs_delta - 290.0 / (48.0 * 4.0)).abs() < 1e-9);
+
+        // A region that excludes both changed pixels reports identical.
+        let clean = Region {
+            x: 10,
+            y: 0,
+            w: 5,
+            h: 10,
+        };
+        let cmp_clean =
+            compare_images_region_with_profile(&a, &b, Some(clean), Profile::Default).unwrap();
+        assert_eq!(cmp_clean.region, Some(clean));
+        assert!(cmp_clean.identical);
+        assert_eq!(cmp_clean.pixels.unwrap().changed_pixels, 0);
+
+        // Missing region compares the full image and reports the full-image region.
+        let cmp_full = compare_images_with_profile(&a, &b, Profile::Default).unwrap();
+        assert_eq!(cmp_full.region, Some(Region::full(20, 10)));
+        let diff_full = cmp_full.pixels.unwrap();
+        assert_eq!(diff_full.total_pixels, 200);
+        assert_eq!(diff_full.changed_pixels, 2);
+
+        // Region is validated against both images.
+        let small = dir.join("small.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 0, 255]))
+            .save(&small)
+            .unwrap();
+        let err = compare_images_region_with_profile(&a, &small, Some(clean), Profile::Default)
+            .unwrap_err();
+        assert_eq!(
+            crate::region_error_of(err.as_ref()).unwrap().code(),
+            "invalid_argument"
+        );
+        // Mismatched dimensions without a region: no pixel diff, region null.
+        let cmp_small = compare_images_with_profile(&a, &small, Profile::Default).unwrap();
+        assert!(cmp_small.pixels.is_none());
+        assert_eq!(cmp_small.region, None);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

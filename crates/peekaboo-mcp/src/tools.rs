@@ -39,6 +39,22 @@ pub struct ToolSpec {
     pub destructive: bool,
 }
 
+/// JSON schema for the shared `region` (ROI) parameter on read/thumbnail tools.
+fn region_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "Region of interest in display-oriented source pixels after EXIF orientation normalisation (x, y, w, h integers, w,h >= 1). Out-of-bounds or non-positive regions return a structured invalid_argument error and are never clamped. Omit for the whole image.",
+        "properties": {
+            "x": { "type": "integer", "minimum": 0 },
+            "y": { "type": "integer", "minimum": 0 },
+            "w": { "type": "integer", "minimum": 1 },
+            "h": { "type": "integer", "minimum": 1 }
+        },
+        "required": ["x", "y", "w", "h"],
+        "additionalProperties": false
+    })
+}
+
 pub fn catalogue() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
@@ -89,12 +105,14 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "compare_images",
-            description: "Compare two images: metadata differences and a pixel diff when dimensions match (read-only).",
+            description: "Compare two images: metadata differences and a pixel diff when dimensions match; optional region restricts the pixel diff (read-only).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "a": { "type": "string", "description": "First image path" },
-                    "b": { "type": "string", "description": "Second image path" }
+                    "b": { "type": "string", "description": "Second image path" },
+                    "region": region_schema(),
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
                 },
                 "required": ["a", "b"],
                 "additionalProperties": false
@@ -104,13 +122,15 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "pick_color",
-            description: "Sample one pixel as RGBA and #rrggbb through the tile cache pipeline (read-only).",
+            description: "Sample one pixel as RGBA and #rrggbb through the tile cache pipeline; optional region requires the point to lie inside the ROI (read-only).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Image file path" },
                     "x": { "type": "integer", "minimum": 0, "description": "Pixel column" },
-                    "y": { "type": "integer", "minimum": 0, "description": "Pixel row" }
+                    "y": { "type": "integer", "minimum": 0, "description": "Pixel row" },
+                    "region": region_schema(),
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
                 },
                 "required": ["path", "x", "y"],
                 "additionalProperties": false
@@ -132,13 +152,14 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "histogram",
-            description: "Exact full-image 256-bin RGB + luma histogram by default (stride 1, approximate=false); optional --buckets/--stride/profile for subsampling (read-only).",
+            description: "Exact 256-bin RGB + luma histogram by default (stride 1, approximate=false); optional region/buckets/stride/profile for ROI reads and subsampling (read-only).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Image file path" },
                     "buckets": { "type": "integer", "minimum": 1, "maximum": 256, "description": "Aggregate 256 bins into N equal-width buckets" },
                     "stride": { "type": "integer", "minimum": 1, "description": "Subsample every N-th pixel per axis (default 1 = exact)" },
+                    "region": region_schema(),
                     "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
                 },
                 "required": ["path"],
@@ -161,13 +182,15 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "thumbnail",
-            description: "Write a downscaled PNG thumbnail (JPEG uses reduced IDCT scale). Requires --allow-writes.",
+            description: "Write a downscaled PNG thumbnail (JPEG uses reduced IDCT scale); optional region crops the source ROI first. Requires --allow-writes.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Image file path" },
                     "size": { "type": "integer", "minimum": 1, "description": "Longest edge in pixels (default 128)" },
-                    "out": { "type": "string", "description": "Output path (default <stem>_thumb.png)" }
+                    "out": { "type": "string", "description": "Output path (default <stem>_thumb.png)" },
+                    "region": region_schema(),
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
                 },
                 "required": ["path"],
                 "additionalProperties": false
@@ -257,6 +280,57 @@ fn arg_u32(args: &Value, key: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("missing or invalid integer argument '{key}'"))
 }
 
+/// Parses the optional `region` argument: `{x, y, w, h}` object or `"X,Y,W,H"` string.
+fn parse_region_arg(
+    args: &Value,
+) -> Result<Option<peekaboo_core::Region>, peekaboo_core::RegionError> {
+    use peekaboo_core::RegionError;
+    match args.get("region") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => peekaboo_core::Region::parse(s).map(Some),
+        Some(Value::Object(map)) => {
+            let field = |key: &str| -> Result<i64, RegionError> {
+                map.get(key).and_then(Value::as_i64).ok_or_else(|| {
+                    RegionError::new(format!("region requires integer field '{key}'"))
+                })
+            };
+            peekaboo_core::Region::new(field("x")?, field("y")?, field("w")?, field("h")?).map(Some)
+        }
+        Some(_) => Err(RegionError::new(
+            "invalid region argument (expected {x,y,w,h} object or 'X,Y,W,H' string)",
+        )),
+    }
+}
+
+fn parse_profile_arg(args: &Value) -> Result<peekaboo_core::Profile, String> {
+    let name = match args.get("profile") {
+        None | Some(Value::Null) => "default",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err("invalid string argument 'profile'".into()),
+    };
+    peekaboo_core::Profile::parse(name)
+        .ok_or_else(|| format!("unknown profile '{name}' (expected lean, default or roomy)"))
+}
+
+fn region_argument_error(err: &peekaboo_core::RegionError) -> ToolResult {
+    ToolResult::structured_error(err.code(), err.to_string())
+}
+
+/// Maps a core error to a tool result: region errors keep the structured
+/// `invalid_argument` code, everything else stays a plain error message.
+fn core_error(err: &(dyn std::error::Error + 'static)) -> ToolResult {
+    if let Some(region) = peekaboo_core::region_error_of(err) {
+        ToolResult::structured_error(region.code(), region.to_string())
+    } else {
+        ToolResult::error(err.to_string())
+    }
+}
+
+fn with_schema_version(mut value: Value) -> Value {
+    value["schema_version"] = json!(1);
+    value
+}
+
 /// Dispatch a `tools/call` to a core function. Unknown tools and argument errors fail fast.
 pub fn call(
     name: &str,
@@ -333,13 +407,24 @@ pub fn call(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
-            match peekaboo_core::compare_images(
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::compare_images_region_with_profile(
                 Path::new(a),
                 Path::new(b),
-                peekaboo_core::DecodeLimits::default(),
+                region,
+                profile,
             ) {
-                Ok(result) => ToolResult::json(serde_json::to_value(result).unwrap()),
-                Err(e) => ToolResult::error(e.to_string()),
+                Ok(result) => {
+                    ToolResult::json(with_schema_version(serde_json::to_value(result).unwrap()))
+                }
+                Err(e) => core_error(e.as_ref()),
             }
         }
         "pick_color" => {
@@ -355,9 +440,25 @@ pub fn call(
                 Ok(v) => v,
                 Err(e) => return ToolResult::error(e),
             };
-            match peekaboo_core::pick_color(Path::new(path), x, y) {
-                Ok(sample) => ToolResult::json(serde_json::to_value(sample).unwrap()),
-                Err(e) => ToolResult::error(e.to_string()),
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::pick_color_region_with_profile(
+                Path::new(path),
+                x,
+                y,
+                region,
+                profile,
+            ) {
+                Ok(sample) => {
+                    ToolResult::json(with_schema_version(serde_json::to_value(sample).unwrap()))
+                }
+                Err(e) => core_error(e.as_ref()),
             }
         }
         "formats" => ToolResult::json(json!({
@@ -398,17 +499,20 @@ pub fn call(
                     _ => return ToolResult::error("invalid integer argument 'buckets' (1..=256)"),
                 },
             };
-            let profile_name = match args.get("profile") {
-                None | Some(Value::Null) => "default",
-                Some(Value::String(s)) => s.as_str(),
-                Some(_) => return ToolResult::error("invalid string argument 'profile'"),
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
             };
-            let Some(profile) = peekaboo_core::Profile::parse(profile_name) else {
-                return ToolResult::error(format!(
-                    "unknown profile '{profile_name}' (expected lean, default or roomy)"
-                ));
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
             };
-            match peekaboo_core::histogram_file_with_profile(Path::new(path), stride, profile) {
+            match peekaboo_core::histogram_file_region_with_profile(
+                Path::new(path),
+                stride,
+                region,
+                profile,
+            ) {
                 Ok(mut hist) => {
                     if let Some(b) = buckets {
                         let (red, green, blue, luma) = hist.buckets(b);
@@ -421,11 +525,9 @@ pub fn call(
                             ..hist
                         };
                     }
-                    let mut value = serde_json::to_value(hist).unwrap();
-                    value["schema_version"] = json!(1);
-                    ToolResult::json(value)
+                    ToolResult::json(with_schema_version(serde_json::to_value(hist).unwrap()))
                 }
-                Err(e) => ToolResult::error(e.to_string()),
+                Err(e) => core_error(e.as_ref()),
             }
         }
         "ocr" => {
@@ -459,9 +561,27 @@ pub fn call(
                 Some(Value::String(s)) if !s.is_empty() => Some(Path::new(s)),
                 Some(_) => return ToolResult::error("invalid string argument 'out'"),
             };
-            match peekaboo_core::write_thumbnail(Path::new(path), size, out) {
-                Ok(out) => ToolResult::json(json!({ "path": out.display().to_string() })),
-                Err(e) => ToolResult::error(e.to_string()),
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::write_thumbnail_region_with_profile(
+                Path::new(path),
+                size,
+                out,
+                region,
+                profile,
+            ) {
+                Ok(outcome) => ToolResult::json(json!({
+                    "path": outcome.path.display().to_string(),
+                    "region": outcome.region,
+                    "schema_version": 1,
+                })),
+                Err(e) => core_error(e.as_ref()),
             }
         }
         "convert" => {
@@ -966,5 +1086,206 @@ mod tests {
         let ok = read_only_call("budget", Some(&json!({"profile": "lean"})));
         let v: Value = serde_json::from_str(&ok.content[0].text).unwrap();
         assert_eq!(v["total_mb"], 96);
+    }
+
+    fn structured_error_code(result: &ToolResult) -> String {
+        let v: Value = serde_json::from_str(&result.content[0].text).unwrap_or_else(|e| {
+            panic!(
+                "error text must be structured JSON: {e}: {}",
+                result.content[0].text
+            )
+        });
+        v["schema_version"].as_u64().unwrap();
+        v["error"]["code"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn region_parameter_contract_covers_in_bounds_out_of_bounds_and_missing_region() {
+        let dir = temp_dir("region");
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        image::RgbImage::from_fn(16, 8, |x, _| {
+            image::Rgb(if x < 8 { [220, 30, 30] } else { [30, 30, 220] })
+        })
+        .save(&a)
+        .unwrap();
+        let mut b_img = image::RgbImage::from_pixel(16, 8, image::Rgb([0, 0, 0]));
+        for (x, _y, px) in b_img.enumerate_pixels_mut() {
+            *px = if x < 8 {
+                image::Rgb([220, 30, 30])
+            } else {
+                image::Rgb([30, 30, 220])
+            };
+        }
+        b_img.put_pixel(2, 2, image::Rgb([30, 200, 30]));
+        b_img.put_pixel(12, 2, image::Rgb([230, 210, 30]));
+        b_img.save(&b).unwrap();
+
+        // Every matching tool exposes the same `region` parameter in its schema.
+        let list = tools_list();
+        let tools = list["tools"].as_array().unwrap();
+        for name in ["compare_images", "pick_color", "histogram", "thumbnail"] {
+            let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+            assert!(
+                tool["inputSchema"]["properties"]["region"].is_object(),
+                "{name} must expose a region parameter"
+            );
+            assert_eq!(
+                tool["inputSchema"]["properties"]["region"]["required"],
+                json!(["x", "y", "w", "h"])
+            );
+        }
+
+        let region = json!({"x": 0, "y": 0, "w": 8, "h": 8});
+
+        // compare_images: in-bounds region, missing region, out-of-bounds region.
+        let cmp = read_only_call(
+            "compare_images",
+            Some(&json!({"a": a, "b": b, "region": region})),
+        );
+        assert!(!cmp.is_error, "{}", cmp.content[0].text);
+        let v: Value = serde_json::from_str(&cmp.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["region"], region);
+        assert_eq!(v["pixels"]["total_pixels"], 64);
+        assert_eq!(v["pixels"]["changed_pixels"], 1);
+
+        let cmp_missing = read_only_call("compare_images", Some(&json!({"a": a, "b": b})));
+        assert!(!cmp_missing.is_error, "{}", cmp_missing.content[0].text);
+        let v: Value = serde_json::from_str(&cmp_missing.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 16, "h": 8}));
+        assert_eq!(v["pixels"]["changed_pixels"], 2);
+
+        let cmp_oob = read_only_call(
+            "compare_images",
+            Some(&json!({"a": a, "b": b, "region": {"x": 10, "y": 0, "w": 8, "h": 8}})),
+        );
+        assert!(cmp_oob.is_error);
+        assert_eq!(structured_error_code(&cmp_oob), "invalid_argument");
+
+        // pick_color: in-bounds region, point outside region, out-of-bounds, missing region.
+        let pick = read_only_call(
+            "pick_color",
+            Some(&json!({"path": a, "x": 2, "y": 2, "region": region})),
+        );
+        assert!(!pick.is_error, "{}", pick.content[0].text);
+        let v: Value = serde_json::from_str(&pick.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["region"], region);
+        assert_eq!(v["r"], 220);
+
+        let pick_missing = read_only_call("pick_color", Some(&json!({"path": a, "x": 12, "y": 2})));
+        assert!(!pick_missing.is_error, "{}", pick_missing.content[0].text);
+        let v: Value = serde_json::from_str(&pick_missing.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 16, "h": 8}));
+
+        let pick_outside = read_only_call(
+            "pick_color",
+            Some(&json!({"path": a, "x": 12, "y": 2, "region": region})),
+        );
+        assert!(pick_outside.is_error);
+        assert_eq!(structured_error_code(&pick_outside), "invalid_argument");
+
+        let pick_oob = read_only_call(
+            "pick_color",
+            Some(&json!({"path": a, "x": 12, "y": 2, "region": {"x": 10, "y": 0, "w": 8, "h": 8}})),
+        );
+        assert!(pick_oob.is_error);
+        assert_eq!(structured_error_code(&pick_oob), "invalid_argument");
+
+        // histogram: in-bounds region, missing region, out-of-bounds/non-positive/malformed.
+        let hist = read_only_call("histogram", Some(&json!({"path": a, "region": region})));
+        assert!(!hist.is_error, "{}", hist.content[0].text);
+        let v: Value = serde_json::from_str(&hist.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["region"], region);
+        assert_eq!(v["sampled_pixels"], 64);
+        assert_eq!(v["red"][220], 64);
+
+        let hist_missing = read_only_call("histogram", Some(&json!({"path": a})));
+        assert!(!hist_missing.is_error, "{}", hist_missing.content[0].text);
+        let v: Value = serde_json::from_str(&hist_missing.content[0].text).unwrap();
+        assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 16, "h": 8}));
+        assert_eq!(v["sampled_pixels"], 128);
+
+        for bad in [
+            json!({"x": 10, "y": 0, "w": 8, "h": 8}),
+            json!({"x": 0, "y": 0, "w": 0, "h": 8}),
+            json!({"x": 0, "y": 0, "w": 8}),
+            json!({"x": -1, "y": 0, "w": 8, "h": 8}),
+            json!("0,0,8"),
+            json!(42),
+        ] {
+            let out = read_only_call("histogram", Some(&json!({"path": a, "region": bad})));
+            assert!(out.is_error, "bad region {bad} must fail");
+            assert_eq!(
+                structured_error_code(&out),
+                "invalid_argument",
+                "bad region {bad}"
+            );
+        }
+
+        // String form is accepted too (same spelling as the CLI flag).
+        let hist_str = read_only_call("histogram", Some(&json!({"path": a, "region": "8,0,8,8"})));
+        assert!(!hist_str.is_error, "{}", hist_str.content[0].text);
+        let v: Value = serde_json::from_str(&hist_str.content[0].text).unwrap();
+        assert_eq!(v["region"], json!({"x": 8, "y": 0, "w": 8, "h": 8}));
+        assert_eq!(v["blue"][220], 64);
+
+        // thumbnail (write tool): in-bounds region, missing region, out-of-bounds region.
+        let perms = Permissions::new(true);
+        let out_path = dir.join("right_thumb.png");
+        let thumb = call(
+            "thumbnail",
+            Some(&json!({
+                "path": a,
+                "size": 8,
+                "out": out_path,
+                "region": {"x": 8, "y": 0, "w": 8, "h": 8}
+            })),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!thumb.is_error, "{}", thumb.content[0].text);
+        let v: Value = serde_json::from_str(&thumb.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["region"], json!({"x": 8, "y": 0, "w": 8, "h": 8}));
+        let written = image::open(&out_path).unwrap().to_rgb8();
+        assert_eq!(written.dimensions(), (8, 8));
+        assert!(written.pixels().all(|p| p[2] > 170 && p[0] < 90));
+
+        let full_path = dir.join("full_thumb.png");
+        let thumb_missing = call(
+            "thumbnail",
+            Some(&json!({"path": a, "size": 8, "out": full_path})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!thumb_missing.is_error, "{}", thumb_missing.content[0].text);
+        let v: Value = serde_json::from_str(&thumb_missing.content[0].text).unwrap();
+        assert_eq!(v["region"], json!({"x": 0, "y": 0, "w": 16, "h": 8}));
+
+        let oob_path = dir.join("oob_thumb.png");
+        let thumb_oob = call(
+            "thumbnail",
+            Some(&json!({
+                "path": a,
+                "size": 8,
+                "out": oob_path,
+                "region": {"x": 10, "y": 0, "w": 8, "h": 8}
+            })),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(thumb_oob.is_error);
+        assert_eq!(structured_error_code(&thumb_oob), "invalid_argument");
+        assert!(
+            !oob_path.exists(),
+            "invalid region must not write a thumbnail"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
