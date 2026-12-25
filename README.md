@@ -35,15 +35,15 @@ Most image viewers trade your RAM and patience for features you never asked for:
 
 ## Quick start
 
-### Download and install (snapshot builds)
+### Download and install (release v0.1.0)
 
-There is no tagged release yet. The [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) workflow runs nightly and on demand from the Actions tab, uploading 7-day artifacts: open the most recent run that lists the artifact for your platform and download it (GitHub login required; ad-hoc signed on macOS, unsigned elsewhere):
+The first public Apache-2.0 release is on [GitHub Releases](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) — permanent assets with `SHA256SUMS-*.txt` checksum files (ad-hoc signed on macOS, unsigned elsewhere):
 
-- **macOS** — `Peekaboo-macos-universal`: unzip, drag `Peekaboo.app` into Applications. First launch: right-click → Open (or System Settings → Privacy & Security → Open Anyway).
-- **Windows** — `Peekaboo-windows-x86_64`: unzip and run `Peekaboo\peekaboo-gui.exe`; for the SmartScreen warning choose More info → Run anyway.
-- **Linux** — `Peekaboo-linux-x86_64`: unpack the tarball (CLI and MCP only; the GUI is still a stub).
+- **macOS (universal: Apple Silicon + Intel)** — [Peekaboo-macos-universal.dmg](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-macos-universal.dmg) or [Peekaboo-macos-universal.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-macos-universal.zip): drag `Peekaboo.app` into Applications. First launch: right-click → Open (or System Settings → Privacy & Security → Open Anyway).
+- **Windows x86_64** — [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-windows-x86_64.zip): unzip and run `Peekaboo\peekaboo-gui.exe`; for the SmartScreen warning choose More info → Run anyway. Includes `associate.ps1` for opt-in file associations.
+- **Linux x86_64** — [Peekaboo-linux-x86_64.AppImage](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-linux-x86_64.AppImage) (make executable and run) or [Peekaboo-linux-x86_64.tar.gz](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-linux-x86_64.tar.gz) (contains `peekaboo`, `peekaboo-mcp` and `peekaboo-gui`). Built on Debian 10 with glibc ≤ 2.28.
 
-Tagged `v*` releases will replace snapshots with permanent assets, `SHA256SUMS-*.txt` files and the package-manager manifests staged in `packaging/`.
+Package-manager manifests (Homebrew cask, Scoop, winget, AUR) live in `packaging/` with the v0.1.0 checksums verified in CI, but upstream submission is deferred until after 1.0. If you want rolling pre-release builds instead, the [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) workflow uploads 7-day artifacts nightly and on demand.
 
 ### Build from source
 
@@ -136,7 +136,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| M0 | Repo, CLI skeleton, benchmarks, CI | **done** (early v0.1.0 milestone completed; its MIT-era tag and release were retired before going public); manifests staged in repo for the first Apache-2.0 release |
+| M0 | Repo, CLI skeleton, benchmarks, CI | **done** (public Apache-2.0 [`v0.1.0` release](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) published; manifests refreshed with real release checksums) |
 | M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switched to GPUI** |
 | M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame p95 4.14 ms PASS, image working set 12 MB PASS) |
 | M1 | GPUI shell + software tile renderer, quota manager, file association | **in progress** — macOS and Windows shells (M1-16), gestures, file associations, theme generation, arbitrary-image ingest (M1-18) and streaming pixel commands + quota reservations (M1-19) landed, and EXIF orientation is normalised (M1-20); Linux GUI is a stub (M1-17) |
@@ -157,4 +157,4 @@ Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE) an
 - Apache-2.0 includes an explicit patent licence from contributors and still allows commercial use and modification. Direct dependencies of our crates are restricted to MIT or Apache-2.0 (`dev-loop/audit.py`).
 - **Trademark:** the licence does not grant rights to use the Peekaboo name or logo as trademarks for modified or redistributed builds (see [NOTICE](NOTICE)).
 - **Contributions:** external contributions are accepted under the lightweight [Contributor License Agreement](CLA.md), which keeps contributions open under Apache-2.0 while also permitting the Maintainer to include them in future commercial/dual-licensed editions. Signing is a one-line entry in `CLA-SIGNATURES.md` (see [CONTRIBUTING.md](CONTRIBUTING.md)); no bot or GitHub Actions is required.
-- **Historical note:** the pre-public `v0.1.0` tag and its MIT-era release binaries were retired (deleted) on 2026-12-24 before going public; the first public release will be Apache-2.0. Dated benchmark records and frozen JSON baselines under `docs/benchmarks/` are kept as measurement history.
+- **Historical note:** the pre-public `v0.1.0` tag and its MIT-era release binaries were retired (deleted) on 2026-12-24 before going public; the first public release is Apache-2.0 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0), rebuilt and published by CI on 2026-12-25. Dated benchmark records and frozen JSON baselines under `docs/benchmarks/` are kept as measurement history.

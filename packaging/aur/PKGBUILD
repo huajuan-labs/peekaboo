@@ -10,7 +10,7 @@ provides=('peekaboo')
 conflicts=('peekaboo')
 options=('!strip')
 source=("${url}/releases/download/v${pkgver}/Peekaboo-linux-x86_64.tar.gz")
-sha256sums=('4b5800886e79e2f34b21c13cafb2b722828fca0b9f3a051904b304fc5f129468')
+sha256sums=('8b54e9adb60b156c5b448fe9b14117dc4220ae9050107ae14be6f85e612cee74')
 
 package() {
   local dir="${srcdir}/Peekaboo-linux-x86_64"

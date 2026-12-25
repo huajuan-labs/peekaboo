@@ -13,6 +13,6 @@ NestedInstallerFiles:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-windows-x86_64.zip
-    InstallerSha256: 4ac3fd5607dd9745300d706739a446092e95fde338b7e0853613e22c3f150281
+    InstallerSha256: 05e7e2a6dc61ee52fd8e1fb614696872a8b51a757b5890e78feb857bf292cb6b
 ManifestType: installer
 ManifestVersion: 1.6.0

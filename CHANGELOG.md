@@ -8,6 +8,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 First public release under Apache-2.0 (the earlier MIT-era `v0.1.0` tag and release were retired before the repository went public).
 
+- Release packaging and manifests refreshed for `v0.1.0` (commit `5c0d0f3`): `packaging/releases.json`, the Homebrew cask, Scoop, winget and AUR manifests now carry the published release's real SHA-256 checksums, and the READMEs and `docs/DISTRIBUTION.md` link to the permanent GitHub Release assets (Windows CI SHA256SUMS uses CRLF line endings from PowerShell `Set-Content`).
+
 ### Changed
 
 - Split README into two pure-language versions with top-of-file language switch links: `README.md` (English primary, Chinese inline snippets removed) and `README.zh-CN.md` (full Simplified Chinese mirror with identical benchmark data, links and roadmap). Added `check_readme_sync()` to `dev-loop/audit.py` (and a rule in `CONTRIBUTING.md`) to catch section/link drift locally without GitHub Actions.

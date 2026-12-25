@@ -35,15 +35,15 @@
 
 ## 快速上手
 
-### 下载安装（快照构建）
+### 下载安装（正式版 v0.1.0）
 
-目前还没有正式 tag。[Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) 工作流每晚自动运行一次（也可在 Actions 页手动触发），产出保留 7 天的快照产物：打开最近一次列出你所在平台产物的运行并下载即可（需登录 GitHub；macOS 为 ad-hoc 签名，其余平台未签名）：
+首个公开 Apache-2.0 正式版已发布到 [GitHub Releases](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0)，提供长期保留的安装包和 `SHA256SUMS-*.txt` 校验文件（macOS 为 ad-hoc 签名，其余平台未签名）：
 
-- **macOS** —— `Peekaboo-macos-universal`：解压后把 `Peekaboo.app` 拖进「应用程序」。首次打开请右键 → 打开（或 系统设置 → 隐私与安全性 → 仍要打开）。
-- **Windows** —— `Peekaboo-windows-x86_64`：解压后运行 `Peekaboo\peekaboo-gui.exe`；出现 SmartScreen 提示时选「更多信息」→「仍要运行」。
-- **Linux** —— `Peekaboo-linux-x86_64`：解压 tar.gz 即可用（仅 CLI 与 MCP；GUI 仍是占位 stub）。
+- **macOS（通用包：Apple Silicon + Intel）** —— [Peekaboo-macos-universal.dmg](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-macos-universal.dmg) 或 [Peekaboo-macos-universal.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-macos-universal.zip)：把 `Peekaboo.app` 拖进「应用程序」。首次打开请右键 → 打开（或 系统设置 → 隐私与安全性 → 仍要打开）。
+- **Windows x86_64** —— [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-windows-x86_64.zip)：解压后运行 `Peekaboo\peekaboo-gui.exe`；出现 SmartScreen 提示时选「更多信息」→「仍要运行」。内含 `associate.ps1` 可自选开启文件关联。
+- **Linux x86_64** —— [Peekaboo-linux-x86_64.AppImage](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-linux-x86_64.AppImage)（加可执行权限后直接运行）或 [Peekaboo-linux-x86_64.tar.gz](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-linux-x86_64.tar.gz)（包含 `peekaboo`、`peekaboo-mcp` 和 `peekaboo-gui`）。基于 Debian 10 构建，兼容 glibc ≤ 2.28。
 
-正式 `v*` 标签发布后，会用永久产物、`SHA256SUMS-*.txt` 与已在 `packaging/` 备好的包管理器清单取代快照。
+`packaging/` 内的包管理器清单（Homebrew cask、Scoop、winget、AUR）已填入 v0.1.0 的真实校验和并在 CI 校验，上游渠道提交仍推迟到 1.0 之后。如需滚动预发布版本，[Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) 工作流每晚和按需生成保留 7 天的快照产物。
 
 ### 从源码构建
 
@@ -138,7 +138,7 @@ macOS 实测（release 构建，v0.1.0 基线，提交 `dcdbadb`）：二进制�
 
 | 阶段 | 范围 | 状态 |
 | --- | --- | --- |
-| M0 | 仓库、CLI 骨架、基准、CI | **已完成**（早期 v0.1.0 里程碑达成；其 MIT 时期的 tag 和 Release 在转公开前已退役）；仓库内已备好包管理清单模板，等待首个 Apache-2.0 正式版本刷新 |
+| M0 | 仓库、CLI 骨架、基准、CI | **已完成**（首个公开 Apache-2.0 正式版 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) 已发布；包管理清单已填入真实 Release 校验和） |
 | M0.5 | CPUI 外壳 spike：50 MP 图像、平移缩放、内存与帧时间门槛 | **已完成 —— Retina 上未过门槛，外壳切换到 GPUI** |
 | M0.5b | GPUI 基线 + 画布移植，重跑门槛 | **已完成 —— 确认 GPUI**（帧时间 p95 4.14 ms 通过，图像工作集 12 MB 通过） |
 | M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联、主题生成、任意原图导入（M1-18）以及流式像素命令与配额预留（M1-19）已落地，EXIF 方向归一化已完成（M1-20）；Linux GUI 仍为占位 stub（M1-17） |
@@ -159,4 +159,4 @@ macOS 实测（release 构建，v0.1.0 基线，提交 `dcdbadb`）：二进制�
 - Apache-2.0 包含来自贡献者的明确专利授权，并允许商业使用与修改。我们的 crate 的直接依赖仅限 MIT 或 Apache-2.0（由 `dev-loop/audit.py` 强制检查）。
 - **商标：** 该许可证不授予将 Peekaboo 名称或 Logo 作为商标用于修改版或再分发构建的权利（见 [NOTICE](NOTICE)）。
 - **贡献：** 外部贡献遵循轻量级的[贡献者许可协议](CLA.md)（CLA），既保证贡献以 Apache-2.0 开源，也允许维护者将其纳入未来的商业版/双许可证版本。签署只需在 `CLA-SIGNATURES.md` 中添加一行记录（见 [CONTRIBUTING.md](CONTRIBUTING.md)），无需任何机器人或 GitHub Actions。
-- **历史说明：** 公开前的 `v0.1.0` tag 及其 MIT 时期的发行二进制已于 2026-12-24 转公开前退役（删除）；首个公开版本将采用 Apache-2.0。`docs/benchmarks/` 下的带日期基准记录与冻结 JSON 基线作为测量历史保留。
+- **历史说明：** 公开前的 `v0.1.0` tag 及其 MIT 时期的发行二进制已于 2026-12-24 转公开前退役（删除）；首个公开正式版为 Apache-2.0 的 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0)，由 CI 于 2026-12-25 重新构建发布。`docs/benchmarks/` 下的带日期基准记录与冻结 JSON 基线作为测量历史保留。

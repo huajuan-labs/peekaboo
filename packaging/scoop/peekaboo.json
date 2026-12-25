@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-windows-x86_64.zip",
-      "hash": "4ac3fd5607dd9745300d706739a446092e95fde338b7e0853613e22c3f150281"
+      "hash": "05e7e2a6dc61ee52fd8e1fb614696872a8b51a757b5890e78feb857bf292cb6b"
     }
   },
   "extract_dir": "Peekaboo",
