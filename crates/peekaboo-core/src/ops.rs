@@ -284,4 +284,38 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn convert_writes_upright_pixels_and_does_not_copy_exif_orientation() {
+        let dir = temp_dir("orientation");
+        for value in 2..=8_u8 {
+            let src = dir.join(format!("o{value}.jpg"));
+            crate::test_support::write_oriented_jpeg(&src, 64, 48, value);
+            let expected_dims = crate::test_support::oriented_dims(64, 48, value);
+
+            for ext in ["png", "jpg"] {
+                let out = dir.join(format!("o{value}_out.{ext}"));
+                convert_image(&src, &out, DecodeLimits::default()).unwrap();
+                let info = crate::inspect_limited(&out, DecodeLimits::default()).unwrap();
+                assert_eq!(
+                    (info.width, info.height),
+                    expected_dims,
+                    "orientation {value} -> {ext}"
+                );
+                assert_eq!(
+                    crate::exif::read_exif(&out).unwrap().and_then(|d| {
+                        d.entries
+                            .iter()
+                            .find(|e| e.tag == 0x0112)
+                            .map(|e| e.value.clone())
+                    }),
+                    None,
+                    "output {ext} must not carry an EXIF Orientation tag"
+                );
+                let decoded = decode_limited(&out, DecodeLimits::default()).unwrap();
+                crate::test_support::assert_upright_quadrants(&decoded.to_rgb8(), value);
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

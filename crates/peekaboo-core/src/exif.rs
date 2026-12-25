@@ -13,6 +13,8 @@ use std::path::Path;
 
 use serde::Serialize;
 
+pub use image::metadata::Orientation;
+
 /// Upper bound for the APP1/TIFF payload we are willing to inspect.
 const MAX_EXIF_BYTES: usize = 256 * 1024;
 /// Upper bound on IFD entries per directory.
@@ -301,6 +303,39 @@ fn parse_tiff(tiff: &[u8]) -> Option<ExifData> {
     }
     entries.sort_by_key(|e| e.tag);
     Some(ExifData { entries })
+}
+
+impl ExifData {
+    /// The EXIF Orientation value as a pixel transform, defaulting to `1` when absent or invalid.
+    pub fn orientation(&self) -> Orientation {
+        self.entries
+            .iter()
+            .find(|entry| entry.tag == 0x0112)
+            .and_then(|entry| entry.value.trim().parse::<u8>().ok())
+            .and_then(Orientation::from_exif)
+            .unwrap_or(Orientation::NoTransforms)
+    }
+}
+
+/// Returns the display dimensions after applying EXIF orientation. Orientations 5-8 swap axes.
+pub fn display_dimensions(width: u32, height: u32, orientation: Orientation) -> (u32, u32) {
+    match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        _ => (width, height),
+    }
+}
+
+/// Reads only the EXIF Orientation transform from a JPEG header. Non-JPEGs, missing EXIF and
+/// malformed tags all default to `NoTransforms` so decoding can still proceed normally.
+pub fn read_orientation(path: &Path) -> Orientation {
+    read_exif(path)
+        .ok()
+        .flatten()
+        .map(|data| data.orientation())
+        .unwrap_or(Orientation::NoTransforms)
 }
 
 /// Reads EXIF metadata from a JPEG without decoding pixels. Returns `Ok(None)`

@@ -417,4 +417,44 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn pick_color_and_histogram_use_display_oriented_coordinates() {
+        let dir = temp_dir("orient-pick");
+        for value in 2..=8_u8 {
+            let path = dir.join(format!("o{value}.jpg"));
+            crate::test_support::write_oriented_jpeg(&path, 64, 48, value);
+            let (ew, eh) = crate::test_support::oriented_dims(64, 48, value);
+            let expected = crate::test_support::expected_quadrants(value);
+
+            for (qx, qy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let x = if qx == 0 { ew / 4 } else { ew * 3 / 4 };
+                let y = if qy == 0 { eh / 4 } else { eh * 3 / 4 };
+                let sample = pick_color(&path, x, y).unwrap();
+                let want = expected.get_pixel(qx, qy).0;
+                let got = [sample.r, sample.g, sample.b];
+                assert!(
+                    got.iter()
+                        .zip(want.iter())
+                        .all(|(a, b)| a.abs_diff(*b) <= 45),
+                    "orientation {value} pick ({x},{y}): got {got:?}, want {want:?}"
+                );
+                assert_eq!(sample.a, 255);
+            }
+            let err = pick_color(&path, ew, 0).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("outside the {ew}x{eh} image")),
+                "orientation {value}: {err}"
+            );
+
+            let hist = crate::histogram::histogram_file(&path).unwrap();
+            assert_eq!(
+                hist.sampled_pixels,
+                u64::from(ew * eh),
+                "orientation {value}"
+            );
+            assert_eq!(hist.red.iter().sum::<u64>(), u64::from(ew * eh));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

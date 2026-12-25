@@ -18,6 +18,9 @@ pub mod strip;
 pub mod thumb;
 pub mod viewport;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 pub use analysis::{
     ColorSample, CompareResult, PixelDiff, compare_images, compare_images_with_profile,
     compare_images_with_quota, pick_color, pick_color_with_profile, pick_color_with_quota,

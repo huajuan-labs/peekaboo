@@ -882,4 +882,81 @@ mod tests {
         assert_ne!(first, second);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn exif_orientation_produces_upright_preview_tiles_and_cache() {
+        let root = temp_dir("orientation");
+        let source_dir = temp_dir("source-orientation");
+        let cache = IngestCache::new(&root);
+        for value in 2..=8_u8 {
+            let source = source_dir.join(format!("o{value}.jpg"));
+            crate::test_support::write_oriented_jpeg(&source, 64, 48, value);
+            let (ew, eh) = crate::test_support::oriented_dims(64, 48, value);
+            let expected = crate::test_support::expected_quadrants(value);
+
+            let (info, preview) =
+                match ingest_first_frame(&source, &cache, Profile::Default).unwrap() {
+                    IngestFirstFrame::Preview { info, preview, .. } => (info, preview),
+                    IngestFirstFrame::Cached { .. } => panic!("fresh source must miss cache"),
+                };
+            assert_eq!((info.width, info.height), (ew, eh), "orientation {value}");
+            assert_eq!(
+                (preview.width, preview.height),
+                (ew, eh),
+                "orientation {value}"
+            );
+            let at = |x: u32, y: u32| {
+                let i = ((y * preview.width + x) * 4) as usize;
+                [preview.rgba[i], preview.rgba[i + 1], preview.rgba[i + 2]]
+            };
+            for (qx, qy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let x = if qx == 0 { ew / 4 } else { ew * 3 / 4 };
+                let y = if qy == 0 { eh / 4 } else { eh * 3 / 4 };
+                let got = at(x, y);
+                let want = expected.get_pixel(qx, qy).0;
+                assert!(
+                    got.iter()
+                        .zip(want.iter())
+                        .all(|(a, b)| a.abs_diff(*b) <= 45),
+                    "orientation {value} preview quadrant ({qx},{qy}): got {got:?}, want {want:?}"
+                );
+            }
+
+            let mut prepared = ingest_image(&source, &cache, Profile::Default).unwrap();
+            assert_eq!(
+                prepared.grid(),
+                crate::TileGrid::new(ew, eh, 512),
+                "orientation {value}"
+            );
+            let mut fb = Framebuffer::new(ew, eh);
+            let mut viewport = Viewport::new(ew, eh);
+            viewport.zoom = 1.0;
+            viewport.center_x = ew as f32 / 2.0;
+            viewport.center_y = eh as f32 / 2.0;
+            prepared.render(&mut fb, &viewport, 1.0);
+            for (qx, qy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let x = if qx == 0 { ew / 4 } else { ew * 3 / 4 };
+                let y = if qy == 0 { eh / 4 } else { eh * 3 / 4 };
+                let got = fb.pixel(x, y).unwrap();
+                let want = expected.get_pixel(qx, qy).0;
+                assert!(
+                    got[..3]
+                        .iter()
+                        .zip(want.iter())
+                        .all(|(a, b)| a.abs_diff(*b) <= 45),
+                    "orientation {value} tile quadrant ({qx},{qy}): got {got:?}, want {want:?}"
+                );
+            }
+
+            match ingest_first_frame(&source, &cache, Profile::Default).unwrap() {
+                IngestFirstFrame::Cached { info, prepared } => {
+                    assert_eq!((info.width, info.height), (ew, eh), "orientation {value}");
+                    assert_eq!(prepared.grid(), crate::TileGrid::new(ew, eh, 512));
+                }
+                IngestFirstFrame::Preview { .. } => panic!("expected cache hit after prepare"),
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&source_dir).unwrap();
+    }
 }

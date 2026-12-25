@@ -17,6 +17,7 @@ use zune_jpeg::zune_core::bytestream::{ZByteIoError, ZByteReaderTrait, ZSeekFrom
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
+use crate::exif::{display_dimensions, read_orientation};
 use crate::formats::sniff_path;
 use crate::quota::QuotaError;
 use crate::{Budget, ImageInfo, Profile, color_name};
@@ -428,8 +429,9 @@ pub fn inspect_limited(path: &Path, limits: DecodeLimits) -> Result<ImageInfo, D
         .map(|f| format!("{f:?}"))
         .unwrap_or_else(|| "Unknown".to_string());
     let decoder = reader.into_decoder()?;
-    let (width, height) = decoder.dimensions();
-    limits.check_dimensions(width, height)?;
+    let (raw_width, raw_height) = decoder.dimensions();
+    limits.check_dimensions(raw_width, raw_height)?;
+    let (width, height) = display_dimensions(raw_width, raw_height, read_orientation(path));
     Ok(ImageInfo {
         path: path.display().to_string(),
         format,
@@ -441,20 +443,25 @@ pub fn inspect_limited(path: &Path, limits: DecodeLimits) -> Result<ImageInfo, D
 }
 
 /// Decodes a full image under `limits`, checking dimensions and buffer size before allocating.
+/// JPEG pixels are returned already rotated/flipped according to EXIF Orientation.
 pub fn decode_limited(path: &Path, limits: DecodeLimits) -> Result<DynamicImage, DecodeError> {
     if let Some(format) = sniff_path(path)? {
         return Err(format.error());
     }
+    let orientation = read_orientation(path);
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     reader.limits(limits.image_limits());
-    if reader.format() == Some(ImageFormat::Jpeg) {
-        return decode_jpeg_streaming(path, limits);
-    }
-    let decoder = reader.into_decoder()?;
-    let (width, height) = decoder.dimensions();
-    limits.check_dimensions(width, height)?;
-    limits.check_alloc(decoder.total_bytes())?;
-    Ok(DynamicImage::from_decoder(decoder)?)
+    let mut decoded = if reader.format() == Some(ImageFormat::Jpeg) {
+        decode_jpeg_streaming(path, limits)?
+    } else {
+        let decoder = reader.into_decoder()?;
+        let (width, height) = decoder.dimensions();
+        limits.check_dimensions(width, height)?;
+        limits.check_alloc(decoder.total_bytes())?;
+        DynamicImage::from_decoder(decoder)?
+    };
+    decoded.apply_orientation(orientation);
+    Ok(decoded)
 }
 
 /// Decodes a full-resolution JPEG via streaming `zune-jpeg` (`StreamReader`, 1 MiB window).
@@ -732,6 +739,54 @@ mod tests {
                 "HEIC must be named as unsupported, got {err}"
             );
             assert!(err.to_string().starts_with("unsupported format HEIC:"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exif_orientation_normalises_inspect_decode_and_row_stream() {
+        use crate::Profile;
+        use crate::quota::QuotaManager;
+        use crate::streaming::RowStream;
+
+        let dir = temp_dir("orientation");
+        for value in 2..=8_u8 {
+            let path = dir.join(format!("o{value}.jpg"));
+            crate::test_support::write_oriented_jpeg(&path, 64, 48, value);
+            let expected_dims = crate::test_support::oriented_dims(64, 48, value);
+            let info = inspect_limited(&path, DecodeLimits::default()).unwrap();
+            assert_eq!(
+                (info.width, info.height),
+                expected_dims,
+                "orientation {value}"
+            );
+
+            let decoded = decode_limited(&path, DecodeLimits::default()).unwrap();
+            assert_eq!(
+                (decoded.width(), decoded.height()),
+                expected_dims,
+                "orientation {value}"
+            );
+            crate::test_support::assert_upright_quadrants(&decoded.to_rgb8(), value);
+
+            let quota = QuotaManager::new(Profile::Default);
+            let mut stream = RowStream::open(&path, DecodeLimits::default(), &quota)
+                .unwrap()
+                .expect("baseline JPEG must stream");
+            assert_eq!((stream.width(), stream.height()), expected_dims);
+            let mut bands = Vec::new();
+            while let Some(band) = stream.next_band().unwrap() {
+                bands.extend_from_slice(band);
+            }
+            let expected = decoded.to_rgba8().into_raw();
+            assert_eq!(bands.len(), expected.len(), "orientation {value}");
+            let max_diff = bands
+                .iter()
+                .zip(expected.iter())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            assert!(max_diff <= 3, "orientation {value}: max diff {max_diff}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

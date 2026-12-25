@@ -11,10 +11,14 @@
 //! - Interlaced (Adam7) PNG and progressive/multi-scan JPEG need whole-frame buffering; `open`
 //!   returns `Ok(None)` for them so callers can fall back to `decode_limited` under
 //!   [`DecodeLimits`], which refuses oversized frames with a clear error.
+//! - JPEGs with EXIF Orientation 2-8 are normalised to display orientation first. The rotated
+//!   RGBA frame is staged in a temporary file (not RAM), then streamed in bands; the temp file
+//!   is removed when the stream is dropped.
 
-use std::fs::File;
-use std::io::{BufReader, Read};
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::ImageFormat;
 use png::{BitDepth, ColorType, Transformations};
@@ -23,6 +27,7 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 use zune_jpeg::{JpegDecoder, ScanlineReadStatus};
 
 use crate::decode::{DecodeError, DecodeLimits};
+use crate::exif::{Orientation, display_dimensions, read_orientation};
 use crate::formats::sniff_path;
 use crate::quota::{Category, QuotaManager, Reservation};
 
@@ -31,6 +36,18 @@ const BAND_BUDGET_FRACTION_DIVISOR: usize = 4;
 const MIN_BAND_ROWS: usize = 64;
 const MAX_BAND_ROWS: usize = 256;
 const PNG_INTERNAL_BUFFER_CAP: usize = 4 * 1024 * 1024;
+
+/// Temporary file guard for an oriented RGBA backing store. Declared after the file handle so
+/// Windows removes it only after the handle has been closed.
+struct TempPathGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
 
 enum Source {
     Png {
@@ -42,6 +59,10 @@ enum Source {
         decoder: Box<JpegDecoder<BufReader<File>>>,
         row_bytes: usize,
         luma_only: bool,
+    },
+    RgbaFile {
+        file: File,
+        _guard: TempPathGuard,
     },
 }
 
@@ -86,14 +107,22 @@ impl RowStream {
         }
         let mut probe = image::ImageReader::open(path)?;
         probe = probe.with_guessed_format()?;
-        match probe.format() {
-            Some(ImageFormat::Png) => open_png(path, limits, quota),
-            Some(ImageFormat::Jpeg) => open_jpeg(path, limits, quota),
+        let raw = match probe.format() {
+            Some(ImageFormat::Png) => open_png(path, limits, quota)?,
+            Some(ImageFormat::Jpeg) => open_jpeg(path, limits, quota)?,
             _ => {
                 // Unrecognised or non-PNG/JPEG input: let full decode path report it.
-                Ok(None)
+                return Ok(None);
             }
+        };
+        let Some(raw) = raw else {
+            return Ok(None);
+        };
+        let orientation = read_orientation(path);
+        if orientation == Orientation::NoTransforms {
+            return Ok(Some(raw));
         }
+        orient_stream(raw, orientation, quota).map(Some)
     }
 
     pub fn width(&self) -> u32 {
@@ -248,8 +277,160 @@ impl RowStream {
                 self.next_row += got as u32;
                 Ok(Some(&rgba[..got * rgba_row_bytes]))
             }
+            Source::RgbaFile { file, .. } => {
+                let want = rows_wanted * rgba_row_bytes;
+                file.read_exact(&mut rgba[..want]).map_err(|e| {
+                    DecodeError::Stream(format!("oriented stream read failed: {e}"))
+                })?;
+                self.next_row += rows_wanted as u32;
+                Ok(Some(&rgba[..want]))
+            }
         }
     }
+}
+
+/// Materialises an oriented RGBA backing file in bounded memory, then returns a stream over it.
+///
+/// Orientations 2-4 can flip whole rows while streaming. Orientations 5-8 transpose the frame:
+/// each raw band contributes short contiguous segments to output rows, scattered via seeks so the
+/// raw band buffer stays the only large allocation.
+fn orient_stream(
+    mut raw: RowStream,
+    orientation: Orientation,
+    quota: &QuotaManager,
+) -> Result<RowStream, DecodeError> {
+    let raw_w = raw.width;
+    let raw_h = raw.height;
+    let (out_w, out_h) = display_dimensions(raw_w, raw_h, orientation);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "peekaboo-orient-{}-{stamp}.rgba",
+        std::process::id()
+    ));
+    // Declared before `file` so on any early return Windows closes the handle before removing it.
+    let guard = TempPathGuard { path };
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&guard.path)?;
+    let total_bytes = u64::from(out_w) * u64::from(out_h) * 4;
+    file.set_len(total_bytes)?;
+
+    let raw_row_bytes = raw_w as usize * 4;
+    let work_len = match orientation {
+        Orientation::FlipHorizontal | Orientation::Rotate180 | Orientation::FlipVertical => {
+            raw_row_bytes
+        }
+        _ => raw.band_rows * 4,
+    };
+    let _work_reservation = quota
+        .reserve(Category::DecodeBuffers, work_len)
+        .map_err(|e| DecodeError::from_quota(quota, e))?;
+    let mut work = vec![0_u8; work_len];
+    let mut y = 0_u32;
+
+    match orientation {
+        Orientation::FlipHorizontal | Orientation::Rotate180 | Orientation::FlipVertical => {
+            while let Some(band) = raw.next_band()? {
+                let rows = band.len() / raw_row_bytes;
+                for r in 0..rows {
+                    let row = &band[r * raw_row_bytes..(r + 1) * raw_row_bytes];
+                    let dst = &mut work[..raw_row_bytes];
+                    if matches!(
+                        orientation,
+                        Orientation::FlipHorizontal | Orientation::Rotate180
+                    ) {
+                        let pixels = raw_w as usize;
+                        for px in 0..pixels {
+                            let src = (pixels - 1 - px) * 4;
+                            let dst_px = px * 4;
+                            dst[dst_px..dst_px + 4].copy_from_slice(&row[src..src + 4]);
+                        }
+                    } else {
+                        dst.copy_from_slice(row);
+                    }
+                    let raw_y = y + r as u32;
+                    let out_y = if matches!(
+                        orientation,
+                        Orientation::Rotate180 | Orientation::FlipVertical
+                    ) {
+                        raw_h - 1 - raw_y
+                    } else {
+                        raw_y
+                    };
+                    let offset = u64::from(out_y) * u64::from(out_w) * 4;
+                    file.seek(SeekFrom::Start(offset))?;
+                    file.write_all(&work[..raw_row_bytes])?;
+                }
+                y += rows as u32;
+            }
+        }
+        _ => {
+            while let Some(band) = raw.next_band()? {
+                let rows = band.len() / raw_row_bytes;
+                let seg_bytes = rows * 4;
+                for rx in 0..raw_w as usize {
+                    let dst = &mut work[..seg_bytes];
+                    for j in 0..rows {
+                        let src_row = if matches!(
+                            orientation,
+                            Orientation::Rotate90 | Orientation::Rotate270FlipH
+                        ) {
+                            rows - 1 - j
+                        } else {
+                            j
+                        };
+                        let src = src_row * raw_row_bytes + rx * 4;
+                        dst[j * 4..j * 4 + 4].copy_from_slice(&band[src..src + 4]);
+                    }
+                    let raw_y0 = y;
+                    let (out_y, out_x0) = match orientation {
+                        Orientation::Rotate90FlipH => (rx as u32, raw_y0),
+                        Orientation::Rotate90 => (rx as u32, raw_h - (raw_y0 + rows as u32)),
+                        Orientation::Rotate270FlipH => {
+                            (raw_w - 1 - rx as u32, raw_h - (raw_y0 + rows as u32))
+                        }
+                        Orientation::Rotate270 => (raw_w - 1 - rx as u32, raw_y0),
+                        _ => unreachable!("handled by row-wise branch"),
+                    };
+                    let offset = (u64::from(out_y) * u64::from(out_w) + u64::from(out_x0)) * 4;
+                    file.seek(SeekFrom::Start(offset))?;
+                    file.write_all(&work[..seg_bytes])?;
+                }
+                y += rows as u32;
+            }
+        }
+    }
+    file.flush()?;
+    file.seek(SeekFrom::Start(0))?;
+
+    let has_alpha = raw.has_alpha();
+    drop(_work_reservation);
+    drop(raw);
+
+    let band_rows = band_rows_for(out_w, out_h, quota);
+    let rgba = vec![0_u8; band_rows * out_w as usize * 4];
+    let reservation = quota
+        .reserve(Category::DecodeBuffers, rgba.len())
+        .map_err(|e| DecodeError::from_quota(quota, e))?;
+    Ok(RowStream {
+        width: out_w,
+        height: out_h,
+        next_row: 0,
+        band_rows,
+        has_alpha,
+        rgba,
+        native: Vec::new(),
+        source: Source::RgbaFile {
+            file,
+            _guard: guard,
+        },
+        _reservation: reservation,
+    })
 }
 
 fn expand_png_row(

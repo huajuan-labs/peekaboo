@@ -13,6 +13,44 @@ fn assert_error_json(out: &std::process::Output, expected_code: &str) -> Value {
     v
 }
 
+/// 64x48 JPEG with solid quadrants and an EXIF Orientation tag (45-degree-free lossy fixture).
+fn write_oriented_jpeg(path: &Path, orientation: u8) {
+    let mut rgb = image::RgbImage::new(64, 48);
+    for (x, y, px) in rgb.enumerate_pixels_mut() {
+        *px = match (x < 32, y < 24) {
+            (true, true) => image::Rgb([220, 30, 30]),
+            (false, true) => image::Rgb([30, 200, 30]),
+            (true, false) => image::Rgb([30, 30, 220]),
+            (false, false) => image::Rgb([230, 210, 30]),
+        };
+    }
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+        .encode_image(&rgb)
+        .unwrap();
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&(u16::from(orientation)).to_le_bytes());
+    tiff.extend_from_slice(&[0, 0]);
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend_from_slice(&tiff);
+    let mut app1 = vec![0xFF, 0xE1];
+    app1.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    app1.extend_from_slice(&payload);
+    let mut out = Vec::with_capacity(jpeg.len() + app1.len());
+    out.extend_from_slice(&jpeg[..2]);
+    out.extend_from_slice(&app1);
+    out.extend_from_slice(&jpeg[2..]);
+    std::fs::write(path, out).unwrap();
+}
+
 #[test]
 fn cli_contract_info_thumb_budget_and_missing_file() {
     let dir = std::env::temp_dir().join(format!("peekaboo-cli-test-{}", std::process::id()));
@@ -423,6 +461,60 @@ fn cli_batch_dry_run_and_opt_in_execution() {
     assert!(converted.exists() && renamed.exists() && resized.exists());
     assert_eq!(image::open(&resized).unwrap().width(), 16);
     assert!(!src.exists());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cli_batch_normalises_exif_orientation_for_convert_and_resize() {
+    let dir =
+        std::env::temp_dir().join(format!("peekaboo-cli-batch-orient-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let src = dir.join("oriented.jpg");
+    write_oriented_jpeg(&src, 6);
+
+    let info = Command::new(bin)
+        .args(["info", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(info.status.success(), "{:?}", info.stderr);
+    let info_json: Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(
+        (info_json["width"].as_u64(), info_json["height"].as_u64()),
+        (Some(48), Some(64))
+    );
+
+    let converted_png = dir.join("converted.png");
+    let converted_jpg = dir.join("converted.jpg");
+    let resized = dir.join("resized.png");
+    let plan = json!({ "operations": [
+        { "op": "convert", "path": src, "out": converted_png },
+        { "op": "convert", "path": src, "out": converted_jpg },
+        { "op": "resize", "path": src, "out": resized, "size": 32 }
+    ] });
+    let plan_path = dir.join("plan.json");
+    std::fs::write(&plan_path, plan.to_string()).unwrap();
+    let out = Command::new(bin)
+        .args(["batch", plan_path.to_str().unwrap(), "--allow-writes"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+
+    let png = image::open(&converted_png).unwrap();
+    assert_eq!((png.width(), png.height()), (48, 64));
+    let jpg = image::open(&converted_jpg).unwrap();
+    assert_eq!((jpg.width(), jpg.height()), (48, 64));
+    let thumb = image::open(&resized).unwrap().to_rgb8();
+    assert_eq!((thumb.width(), thumb.height()), (24, 32));
+    // Orientation 6 rotates the raw top-left red quadrant into display top-right; the
+    // display top-left corner comes from the raw bottom-left blue quadrant.
+    let top_left = thumb.get_pixel(6, 8);
+    assert!(
+        top_left[2] > 150 && top_left[0] < 90,
+        "display top-left should be blue, got {top_left:?}"
+    );
 
     std::fs::remove_dir_all(&dir).unwrap();
 }

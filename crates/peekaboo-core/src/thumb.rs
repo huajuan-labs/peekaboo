@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Profile;
 use crate::decode::{DecodeError, DecodeLimits, ProfileError, StreamReader, decode_limited};
+use crate::exif::read_orientation;
 use crate::quota::{Category, QuotaManager};
 use crate::streaming::RowStream;
 use image::{DynamicImage, ImageFormat, RgbImage, RgbaImage};
@@ -143,10 +144,16 @@ fn scaled_thumbnail(
         .with_guessed_format()?
         .format();
     match format {
-        Some(ImageFormat::Jpeg) => match scaled_jpeg_thumbnail(input, size, limits)? {
-            Some(thumb) => Ok(fit_thumbnail(thumb, size)),
-            None => Ok(fit_thumbnail(decode_limited(input, limits)?, size)),
-        },
+        Some(ImageFormat::Jpeg) => {
+            let orientation = read_orientation(input);
+            match scaled_jpeg_thumbnail(input, size, limits)? {
+                Some(mut thumb) => {
+                    thumb.apply_orientation(orientation);
+                    Ok(fit_thumbnail(thumb, size))
+                }
+                None => Ok(fit_thumbnail(decode_limited(input, limits)?, size)),
+            }
+        }
         Some(ImageFormat::Png) => {
             if let Some(thumb) = streaming_png_thumbnail(input, size, limits, quota)? {
                 Ok(fit_thumbnail(thumb, size))
@@ -575,6 +582,36 @@ mod tests {
         assert!(err.to_string().contains("refusing to overwrite"));
         assert_eq!(std::fs::read(&png).unwrap(), before);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn exif_orientation_applies_to_thumbnails_and_writes_upright_png() {
+        let dir = temp_dir("orientation");
+        for value in 2..=8_u8 {
+            let jpeg = dir.join(format!("o{value}.jpg"));
+            crate::test_support::write_oriented_jpeg(&jpeg, 64, 48, value);
+            let (display_w, display_h) = crate::test_support::oriented_dims(64, 48, value);
+            let (tw, th) = thumbnail_target_dims(display_w, display_h, 32);
+
+            let thumb = thumbnail_rgba(&jpeg, 32, DecodeLimits::default()).unwrap();
+            assert_eq!((thumb.width, thumb.height), (tw, th), "orientation {value}");
+            let rgba = RgbaImage::from_raw(thumb.width, thumb.height, thumb.rgba).unwrap();
+            crate::test_support::assert_upright_quadrants(
+                &DynamicImage::ImageRgba8(rgba).to_rgb8(),
+                value,
+            );
+
+            let out = dir.join(format!("o{value}_thumb.png"));
+            write_thumbnail(&jpeg, 32, Some(&out)).unwrap();
+            let written = image::open(&out).unwrap().to_rgb8();
+            assert_eq!(written.dimensions(), (tw, th), "orientation {value}");
+            crate::test_support::assert_upright_quadrants(&written, value);
+            assert!(
+                crate::exif::read_exif(&out).unwrap().is_none(),
+                "written PNG must not carry an EXIF orientation tag"
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
