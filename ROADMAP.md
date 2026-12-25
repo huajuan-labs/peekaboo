@@ -65,7 +65,9 @@
 - [x] Batch convert / rename / resize (`peekaboo batch`, JSON plan + dry-run); watermark not implemented
 - [x] EXIF viewer (M3-02): bounded pure-stdlib JPEG EXIF reader in `core`, `peekaboo exif` JSON and GUI sidebar rows
 - [x] Histogram (M3-03): tile-bounded RGB + luma histogram in `core`, `peekaboo histogram` JSON and GUI sidebar chart computed from prepared tiles
-- [ ] Color management (ICC, HDR tone mapping)
+- [ ] Color metadata in info, index L1, MCP and GUI (M3-04)
+- [ ] Display color pass: ICC transform with generation-tagged derived tile cache (M3-09)
+- [ ] HDR tone mapping in the streaming tile path, opt-in and bounded (M3-10)
 - [ ] RAW / HEIC / AVIF / JPEG XL codecs as optional plugins or platform decoders
   - [x] M3-06: magic-number sniffing, `unsupported_format` error and `peekaboo formats` capability report ([CODECS.md](docs/CODECS.md))
   - [x] M3-07: local codec pack sidecar (`packs/codec`: HEIC/AVIF via heifer, JPEG XL via jxl-oxide to PNG; [PACKS.md](docs/PACKS.md#local-codec-pack-m3-07)); platform decoders and RAW remain open (M3-05)
@@ -109,6 +111,15 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [ ] Implement the watermark batch operation promised by M3-01 (M3-08, P2)
 - [ ] CI gate for the GUI: build, smoke open, footprint and binary size on macOS/Windows (INF-07, P2)
 - [ ] Windows CLI ceilings and cross-platform pan frame-time benchmark (`benches/frame.rs`) (INF-08, P2)
+
+## Design follow-ups (2026-12-26)
+
+- [ ] Cache budgets and thumbnail store: index-side LRU, fingerprint validation, hysteresis eviction, rename migration, placeholder colours and disk floor (IDX-03)
+- [ ] Deterministic natural-order filename sorting shared by strip, list and MCP (BRW-03)
+- [ ] Layered neighbour-image prefetch with a dedicated quota bucket (M1-34)
+- [ ] Batch write journal, resume and receipts with hardened staging (M2-16)
+- [ ] Pack capability status, crash quarantine and manifest path validation (M4-06)
+- [ ] Stable Image Info Schema v1 shared by CLI, MCP, index L1 and GUI (INF-09)
 
 ## Working the roadmap
 

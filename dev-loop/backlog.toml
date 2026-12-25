@@ -8,7 +8,7 @@
 
 [meta]
 schema = 1
-updated = "2026-12-25"
+updated = "2026-12-26"
 milestones = ["M0", "M0.5", "M0.5b", "M1", "M2", "M3", "M4", "INF"]
 priorities = ["P0", "P1", "P2"]
 statuses = ["open", "in_progress", "done"]
@@ -1238,15 +1238,21 @@ verify = ["python3 dev-loop/dev_loop.py show M1-02"]
 
 [[requirement]]
 id = "M3-04"
-title = "Color management (ICC, HDR tone mapping)"
+title = "Color metadata: ICC, HDR and bit-depth reported in info, index L1, MCP and GUI"
 milestone = "M3"
 area = "core"
-priority = "P2"
+priority = "P1"
 status = "open"
-depends_on = ["M1-02"]
-source = "ROADMAP.md §M3"
-acceptance = ["ICC profiles are honoured for display", "HDR tone mapping path documented and measured"]
-verify = ["python3 dev-loop/dev_loop.py show M1-02"]
+depends_on = ["M1-02", "INF-09"]
+source = "docs/VIEWING.md §9; ROADMAP.md §M3"
+acceptance = [
+  "peekaboo info --json, index L1 records, MCP image_info and the GUI info sidebar fill the schema colour block with parsed values: {space, icc_present, icc_name, wide_gamut, hdr, transfer, bits_per_channel}",
+  "The fields come from header-only parsing (no pixel decode): ICC tag table and description read without an external profile library, covering ICC v2 desc and v4 mluc",
+  "pick-color and histogram report the colour space of returned values and accept --color-space raw|srgb; raw stays the default and existing outputs are unchanged",
+  "sRGB normalisation covers matrix + TRC profiles (sRGB, Display P3, Adobe RGB at 8 and 16 bit); unsupported profiles return color_unmanaged: true instead of wrong numbers",
+  "CLI, MCP and index parity tests agree on the same fixture set; no new dependency outside MIT / Apache-2.0 and the binary-size ceiling is unchanged",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli -p peekaboo-mcp"]
 
 [[requirement]]
 id = "M3-05"
@@ -1988,13 +1994,18 @@ depends_on = ["IDX-02"]
 source = "docs/VIEWING.md §9.3"
 acceptance = [
   "Index, thumbnail and tile caches each have their own configurable cap; defaults are 64 MB, 256 MB and 512 MB with an option to clear tiles on exit",
-  "Exceeding a cap evicts by LRU (tiles additionally by TTL) and never grows the cache directory past the cap",
-  "Thumbnails are stored as JPEG or WebP, never PNG, and nothing is pre-generated outside the visible window plus overscan",
-  "peekaboo cache stats and peekaboo cache purge --what index|thumbs|tiles emit JSON, and the GUI settings surface shows the same numbers with a one-click clear",
+  "Thumbnails are stored as JPEG (WebP only if the dependency and binary-size gates allow it), never PNG, in a two-level sharded directory under the platform cache directory; writes go through a temporary name and rename so no partial file is ever visible; nothing is pre-generated outside the visible window plus overscan",
+  "A thumbnail entry is trusted only while its (size, mtime_ns) fingerprint matches the current L1 index record; a mismatch deletes and re-decodes the entry, and the decoder writes the fresh fingerprint back",
+  "LRU bookkeeping lives in the index (thumbnails present, bytes, last-used day); hits never touch file times and correctness never depends on filesystem access-time support",
+  "Exceeding a cap evicts by LRU (tiles additionally by TTL) in one hysteresis pass down to 85% of the cap, with single-flight eviction, and the cache directory never stays above the cap",
+  "When an index refresh sees a vanished path and a live record with the same (size, mtime_ns) fingerprint, the thumbnail entries move to the new path instead of being re-decoded",
+  "Each decoded thumbnail also stores a 3x3 average-colour placeholder (at most 17 bytes) in the index record, and the grid view paints placeholders before the thumbnail arrives",
+  "A disk free-space floor (configurable, default 1 GB) stops thumbnail writes below the floor and reclaims the thumbnail cache to 50% of its cap",
+  "peekaboo cache stats and peekaboo cache purge --what index|thumbs|tiles emit JSON, and the GUI settings surface shows the same numbers with a one-click clear; cache budgets stay one-click presets (lean / default / roomy) instead of per-cache settings",
   "Caches live in the platform cache directory and deleting that directory is safe",
-  "Tests assert that a synthetic overflow of each cache stays within its cap",
+  "Tests assert that a synthetic overflow of each cache stays within its cap, that a rename keeps thumbnails without re-decoding, that a stale fingerprint forces a re-decode, and that the disk-floor check uses an injected free-space value",
 ]
-verify = ["cargo test -p peekaboo-core -p peekaboo-cli"]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli", "python3 dev-loop/dev_loop.py lint"]
 
 [[requirement]]
 id = "IDX-04"
@@ -2633,3 +2644,123 @@ acceptance = [
   "Unit tests cover zoom-bound validation/clamping across all zoom operations, preferences round-trip/reset, the shared delta queue and the Windows wheel-delta conversion; cargo fmt/clippy/test and the audit/theme/packaging/ceiling gates stay green",
 ]
 verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 design/gen_theme.py --check"]
+
+[[requirement]]
+id = "BRW-03"
+title = "Deterministic natural-order filename sorting shared by GUI, CLI and MCP"
+milestone = "M1"
+area = "core"
+priority = "P1"
+status = "open"
+source = "docs/VIEWING.md §9; crates/peekaboo-core/src/strip.rs:313"
+acceptance = [
+  "One comparator (peekaboo-natural-v1) in core defines the order: numeric runs compare by value with leading zeros ignored and a documented deterministic rule for equal values, ASCII letters compare case-insensitively with a code-point tie-break, the extension is compared last, non-ASCII compares by code point; no locale or ICU dependence",
+  "Thumbnail strip order, layered-scan order, peekaboo list and MCP list_images all use the same comparator; --sort natural|name-bytes|mtime|captured|size|pixels is available with matching GUI presets",
+  "img2 sorts before img10; unit tests lock the boundary cases including very long digit runs, mixed case and mixed-width names",
+  "When sorting by capture time, entries without EXIF fall back to mtime and the JSON result marks sort_fallback: mtime for them",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli -p peekaboo-app"]
+
+[[requirement]]
+id = "M1-34"
+title = "Layered neighbour-image prefetch with a dedicated quota bucket"
+milestone = "M1"
+area = "core"
+priority = "P2"
+status = "open"
+depends_on = ["M1-30", "IDX-02"]
+source = "docs/ARCHITECTURE.md §Frame pipeline; crates/peekaboo-core/src/quota.rs"
+acceptance = [
+  "Tier L0 reads neighbour metadata from the index at zero decode cost; L1 decodes a reduced preview (longest edge <= 1024 px) for up to two neighbours in the direction of travel into a dedicated prefetch quota bucket (lean 4 MB / default 12 MB / roomy 24 MB); L2 warms the ingest disk cache for the immediate +/-1 neighbours without holding extra decoded images in memory",
+  "L1 triggers after a 150 ms dwell with a clear travel direction and L2 after 400 ms; continuous navigation cancels in-flight prefetches and pauses the pass; an epoch counter discards stale results",
+  "Prefetch spends only its own bucket: it never evicts tile-cache, framebuffer or thumbnail reservations, and the viewer can reclaim the whole bucket in one step",
+  "Pressing next into a prefetched neighbour shows the first frame in under 80 ms on the 50 MP baseline, or the miss is recorded in docs/BENCHMARKS.md",
+  "A one-click low-data preset disables prefetch; per-profile bucket caps are reported by peekaboo budget; tests assert bucket isolation, cancellation on navigation and no resident growth beyond the bucket",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-app"]
+
+[[requirement]]
+id = "M2-16"
+title = "Batch write journal, resume and receipts; hardened staging"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+depends_on = ["M2-15"]
+source = "docs/CLI.md §batch; crates/peekaboo-core/src/batch.rs"
+acceptance = [
+  "Staging files use the documented prefix .peekaboo-tmp-<uuid>.<original-extension> in the destination directory, are fsynced before rename, and are ignored by scan, index, list and cache",
+  "Replacing a destination retries transient sharing or access errors with backoff (five attempts, 50 to 800 ms), and never overwrites when the no-overwrite policy applies",
+  "batch --apply writes a per-op journal before the first write and appends completion per op; it writes receipt.json on success and removes the journal; batch --resume <journal> skips completed ops and continues the rest; no automatic rollback is performed",
+  "Stale staging files older than 10 minutes are swept only when an exclusive open succeeds, and a sweep never removes a file another process is still writing",
+  "CLI tests simulate an interrupted batch: resume completes the remainder, and the receipt lists done / skipped / failed ops as structured JSON with schema_version",
+]
+verify = ["cargo test -p peekaboo-cli -p peekaboo-core"]
+
+[[requirement]]
+id = "M3-09"
+title = "Display color pass: ICC transform with generation-tagged derived tile cache"
+milestone = "M3"
+area = "core"
+priority = "P1"
+status = "open"
+depends_on = ["M3-04"]
+source = "docs/ARCHITECTURE.md §Frame pipeline; ROADMAP.md §M3"
+acceptance = [
+  "Raw tiles and the disk tile cache stay colour-neutral and carry a colour tag per source; a value-type colour pass (embedded profile hash, destination profile id, HDR mode, generation) describes the display transform and is a no-op when nothing applies",
+  "The transform runs once per tile into a derived cache keyed by (tile, pass hash) inside the existing tile-cache cap; a display profile change bumps the generation and drops only derived entries, with no raw tile re-decode or disk cache rewrite",
+  "The display profile is read per window/display through the platform API; when unavailable the pass is an sRGB no-op; a non-no-op pass runs only when the source embeds an ICC profile or the user enables always-apply",
+  "Golden wide-gamut fixtures render equal to the sRGB reference within tolerance; tests assert a generation bump leaves the raw cache untouched and a no-op pass allocates nothing",
+]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M3-10"
+title = "HDR tone mapping in the streaming tile path (opt-in, bounded)"
+milestone = "M3"
+area = "core"
+priority = "P2"
+status = "open"
+depends_on = ["M3-09"]
+source = "ROADMAP.md §M3; docs/ARCHITECTURE.md §Hard rules"
+acceptance = [
+  "PQ and HLG tagged sources get an opt-in tone map to SDR in the tile transform path, default off, while HDR metadata is always reported (M3-04)",
+  "Tone mapping stays inside the profile budgets and the 50 MP benchmark stays within the memory ceilings; before/after numbers are recorded in docs/BENCHMARKS.md",
+  "Unsupported transfer functions fall back to the untransformed frame with color_unmanaged: true; the limitation is documented",
+]
+verify = ["cargo test -p peekaboo-core"]
+
+[[requirement]]
+id = "M4-06"
+title = "Pack capability status, crash quarantine and manifest path validation"
+milestone = "M4"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M4-04"]
+source = "docs/PACKS.md; docs/AGENT-NATIVE.md"
+acceptance = [
+  "peekaboo pack status --json reports per pack: available, version, platform, quarantined and reason; the GUI shows the same state",
+  "A sidecar that crashes three times within five minutes is quarantined and not launched again until an explicit peekaboo pack reset <name>; MCP tool registration omits or marks quarantined tools so agents do not call into a crash loop",
+  "Manifest executable validation accepts only a relative file name inside the pack directory: absolute paths, directory separators, '..', escapes outside the pack directory and non-native executable extensions are rejected",
+  "A pinned SHA-256 mismatch refuses to launch the pack and reports a structured error",
+  "Tests cover traversal rejection, hash mismatch, crash-loop quarantine and reset",
+]
+verify = ["cargo test -p peekaboo-packs -p peekaboo-cli -p peekaboo-mcp"]
+
+[[requirement]]
+id = "INF-09"
+title = "Stable Image Info Schema v1 shared by CLI, MCP, index L1 and GUI"
+milestone = "INF"
+area = "core"
+priority = "P1"
+status = "open"
+depends_on = ["IDX-02"]
+source = "docs/AGENT-NATIVE.md; docs/CLI.md; docs/VIEWING.md §9.2"
+acceptance = [
+  "Schema v1 is documented and defined once in core: schema_version, path, format, dimensions {raw, display}, orientation, color {space, icc_present, icc_name, wide_gamut, hdr, transfer, bits_per_channel}, alpha, frames {count, loop}, dpi, exif subset, fingerprint {size, mtime_ns}; the colour block is part of the schema and may report null until M3-04 populates it",
+  "peekaboo info --json, MCP image_info, index L1 records and the GUI info sidebar serialise the same field names and values for the same fixtures",
+  "Parity tests compare CLI JSON, MCP output and index records across a fixture set, and fail on any key or value drift",
+  "The versioning rule is documented: added fields bump the minor version, removals or renames bump the major version and are listed in CHANGELOG.md; docs/CLI.md and docs/AGENT-NATIVE.md are updated in the same change",
+]
+verify = ["cargo test -p peekaboo-core -p peekaboo-cli -p peekaboo-mcp"]
