@@ -261,11 +261,14 @@ mod tests {
             .save(&src)
             .unwrap();
         let dst = dir.join("out.jpg");
-        let plan_text = format!(
-            r#"{{"operations":[{{"op":"convert","path":"{}","out":"{}"}}]}}"#,
-            src.display(),
-            dst.display()
-        );
+        let plan_text = serde_json::json!({
+            "operations": [{
+                "op": "convert",
+                "path": src.display().to_string(),
+                "out": dst.display().to_string(),
+            }]
+        })
+        .to_string();
         let plan = parse_plan(&plan_text).unwrap();
 
         let dry = run_batch_plan(&plan, false, Profile::Default);
