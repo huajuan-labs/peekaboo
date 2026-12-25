@@ -379,6 +379,52 @@ pub fn read_exif(path: &Path) -> Result<Option<ExifData>, Box<dyn Error>> {
     }
 }
 
+/// Parses EXIF from an in-memory bounded header read of a JPEG (used by the layered scan's
+/// L1 header pass so the file is opened once). Same parsing as [`read_exif`]; returns `None`
+/// for non-JPEG bytes, files without an EXIF APP1 segment, malformed EXIF, or when the
+/// buffer ends before the EXIF segment. Callers that capped the header read can fall back
+/// to [`read_exif`] when the buffer was truncated.
+pub fn read_exif_from_header(bytes: &[u8]) -> Option<ExifData> {
+    if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut pos = 2usize;
+    loop {
+        // Skip padding 0xFF bytes before a marker.
+        let marker = loop {
+            let &byte = bytes.get(pos)?;
+            pos += 1;
+            if byte != 0xFF {
+                break byte;
+            }
+        };
+        match marker {
+            0x01 | 0xD0..=0xD7 | 0xD8 => continue,
+            0xD9 | 0xDA => return None, // end of image / start of scan
+            _ => {}
+        }
+        let hi = *bytes.get(pos)?;
+        let lo = *bytes.get(pos + 1)?;
+        pos += 2;
+        let len = u16::from_be_bytes([hi, lo]) as usize;
+        if len < 2 {
+            return None;
+        }
+        let payload_len = len - 2;
+        if marker == 0xE1 && payload_len <= MAX_EXIF_BYTES {
+            let end = pos.checked_add(payload_len)?;
+            let payload = bytes.get(pos..end)?;
+            if let Some(tiff) = payload.strip_prefix(b"Exif\0\0") {
+                return parse_tiff(tiff);
+            }
+        }
+        pos = pos.checked_add(payload_len)?;
+        if pos > bytes.len() {
+            return None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,6 +535,30 @@ mod tests {
         f.write_all(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xD9])
             .unwrap();
         assert!(read_exif(&jpeg).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn header_parser_matches_the_streaming_reader() {
+        let dir = std::env::temp_dir().join(format!("peekaboo-exif-bytes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, little) in [("le.jpg", true), ("be.jpg", false)] {
+            let bytes = jpeg_with_exif(little);
+            let path = dir.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(
+                read_exif_from_header(&bytes),
+                read_exif(&path).unwrap(),
+                "header parser must match read_exif"
+            );
+            let cut = bytes.len() - 3;
+            assert!(
+                read_exif_from_header(&bytes[..cut]).is_none(),
+                "a truncated header reports None so the caller can fall back"
+            );
+        }
+        assert!(read_exif_from_header(b"\x89PNG\r\n\x1a\n").is_none());
+        assert!(read_exif_from_header(&[]).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

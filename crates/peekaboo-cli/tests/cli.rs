@@ -1774,3 +1774,218 @@ fn region_roi_contract_covers_in_bounds_out_of_bounds_and_missing_region() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn cli_scan_layers_skip_rules_include_exclude_and_errors() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.join("root");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::create_dir_all(root.join(".hidden")).unwrap();
+    std::fs::create_dir_all(root.join("$RECYCLE.BIN")).unwrap();
+    std::fs::create_dir_all(root.join("System Volume Information")).unwrap();
+    std::fs::create_dir_all(root.join("skipme")).unwrap();
+
+    image::RgbImage::from_fn(64, 48, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 200])
+    })
+    .save(root.join("a.png"))
+    .unwrap();
+    image::RgbImage::from_fn(32, 24, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+    })
+    .save(root.join("sub").join("b.jpg"))
+    .unwrap();
+    image::RgbImage::from_fn(8, 8, |_, _| image::Rgb([1, 2, 3]))
+        .save(root.join("skipme").join("out.png"))
+        .unwrap();
+    image::RgbImage::from_fn(4, 4, |_, _| image::Rgb([1, 2, 3]))
+        .save(root.join(".hidden").join("h.png"))
+        .unwrap();
+    image::RgbImage::from_fn(4, 4, |_, _| image::Rgb([1, 2, 3]))
+        .save(root.join("$RECYCLE.BIN").join("r.png"))
+        .unwrap();
+    image::RgbImage::from_fn(4, 4, |_, _| image::Rgb([1, 2, 3]))
+        .save(root.join("System Volume Information").join("s.png"))
+        .unwrap();
+    std::fs::write(root.join("broken.png"), b"not an image").unwrap();
+    std::fs::write(root.join("notes.txt"), b"ignored").unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let root_arg = root.to_str().unwrap();
+
+    // Default: L0 + L1, hidden/system/recycle skipped, corrupt image still listed.
+    let out = Command::new(bin).args(["scan", root_arg]).output().unwrap();
+    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["roots"], json!([root_arg]));
+    assert_eq!(v["stats"]["layers"], json!(["l0", "l1"]));
+    assert_eq!(v["stats"]["files"], 4);
+    assert_eq!(v["stats"]["skipped"]["hidden"], 1);
+    assert_eq!(v["stats"]["skipped"]["recycle_dir"], 1);
+    assert_eq!(v["stats"]["skipped"]["system_dir"], 1);
+    assert_eq!(v["stats"]["skipped"]["unsupported_extension"], 1);
+    assert!(v["stats"]["bytes"].as_u64().unwrap() > 0);
+    assert!(v["stats"]["elapsed_ms"]["l0"].is_u64());
+    let entries = v["entries"].as_array().unwrap();
+    let rels: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            let p = Path::new(e["path"].as_str().unwrap());
+            p.strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(
+        rels,
+        vec!["a.png", "broken.png", "skipme/out.png", "sub/b.jpg"]
+    );
+    let a = entries
+        .iter()
+        .find(|e| e["path"].as_str().unwrap().ends_with("a.png"))
+        .unwrap();
+    assert_eq!(a["l1"]["format"], "Png");
+    assert_eq!(a["l1"]["width"], 64);
+    assert_eq!(a["l1"]["height"], 48);
+    assert_eq!(a["l1"]["color_type"], "Rgb8");
+    assert!(a.get("l2").is_none(), "L2 is opt-in");
+    let broken = entries
+        .iter()
+        .find(|e| e["path"].as_str().unwrap().ends_with("broken.png"))
+        .unwrap();
+    assert!(broken["l1"]["error"].is_string());
+    assert_eq!(broken["size"], 12);
+    assert_eq!(v["stats"]["l1_errors"], 1);
+
+    // L0 only: entries carry path/size/mtime and no header fields at all.
+    let l0 = Command::new(bin)
+        .args(["scan", root_arg, "--layers", "l0", "--json"])
+        .output()
+        .unwrap();
+    assert!(l0.status.success(), "stderr: {:?}", l0.stderr);
+    let v: Value = serde_json::from_slice(&l0.stdout).unwrap();
+    assert_eq!(v["stats"]["layers"], json!(["l0"]));
+    assert_eq!(v["stats"]["l1_errors"], 0);
+    for entry in v["entries"].as_array().unwrap() {
+        assert!(entry.get("l1").is_none(), "L0 must not read headers");
+        assert!(entry["size"].as_u64().unwrap() > 0);
+        assert!(entry["mtime_ns"].is_u64());
+    }
+    assert!(
+        !l0.stdout.trim_ascii().contains(&b'\n'),
+        "--json emits compact single-line JSON"
+    );
+
+    // L2 thumbnails under the lean profile.
+    let l2 = Command::new(bin)
+        .args([
+            "scan",
+            root_arg,
+            "--layers",
+            "l0,l1,l2",
+            "--thumb-size",
+            "16",
+            "--profile",
+            "lean",
+            "--pretty",
+        ])
+        .output()
+        .unwrap();
+    assert!(l2.status.success(), "stderr: {:?}", l2.stderr);
+    assert!(String::from_utf8_lossy(&l2.stdout).contains('\n'));
+    let v: Value = serde_json::from_slice(&l2.stdout).unwrap();
+    assert_eq!(v["stats"]["profile"], "lean");
+    assert_eq!(v["stats"]["layers"], json!(["l0", "l1", "l2"]));
+    assert_eq!(v["stats"]["l2_errors"], 1);
+    let a = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["path"].as_str().unwrap().ends_with("a.png"))
+        .unwrap();
+    assert_eq!(a["l2"]["width"], 16);
+    assert_eq!(a["l2"]["height"], 12);
+    assert_eq!(a["l2"]["bytes"], 16 * 12 * 4);
+    assert!(
+        a["l2"].get("thumbnail").is_none(),
+        "pixels are not serialized"
+    );
+
+    // Include + exclude lists.
+    let filtered = Command::new(bin)
+        .args([
+            "scan",
+            root_arg,
+            "--include",
+            "*.png",
+            "--exclude",
+            "skipme",
+        ])
+        .output()
+        .unwrap();
+    assert!(filtered.status.success(), "stderr: {:?}", filtered.stderr);
+    let v: Value = serde_json::from_slice(&filtered.stdout).unwrap();
+    let names: Vec<String> = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            Path::new(e["path"].as_str().unwrap())
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(names, vec!["a.png", "broken.png"]);
+    assert_eq!(v["stats"]["skipped"]["excluded"], 1);
+    assert!(v["stats"]["skipped"]["not_included"].as_u64().unwrap() >= 1);
+
+    // Non-recursive scan lists top-level files only.
+    let flat = Command::new(bin)
+        .args(["scan", root_arg, "--no-recursive", "--threads", "1"])
+        .output()
+        .unwrap();
+    assert!(flat.status.success(), "stderr: {:?}", flat.stderr);
+    let v: Value = serde_json::from_slice(&flat.stdout).unwrap();
+    assert_eq!(v["stats"]["files"], 2);
+    assert!(v["stats"]["skipped"]["not_recursive"].as_u64().unwrap() >= 1);
+
+    // Disabling default excludes reaches hidden, system and recycle directories.
+    let all = Command::new(bin)
+        .args(["scan", root_arg, "--no-default-excludes", "--layers", "l0"])
+        .output()
+        .unwrap();
+    assert!(all.status.success(), "stderr: {:?}", all.stderr);
+    let v: Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert_eq!(v["stats"]["files"], 7);
+    assert_eq!(v["stats"]["skipped"]["hidden"], 0);
+    assert_eq!(v["stats"]["skipped"]["recycle_dir"], 0);
+
+    // No roots, bad layer list and bad profile are structured invalid_argument errors.
+    let no_roots = Command::new(bin).arg("scan").output().unwrap();
+    assert_error_json(&no_roots, "invalid_argument");
+    let bad_layer = Command::new(bin)
+        .args(["scan", root_arg, "--layers", "l9"])
+        .output()
+        .unwrap();
+    let err = assert_error_json(&bad_layer, "invalid_argument");
+    assert!(err["error"]["message"].as_str().unwrap().contains("l9"));
+    let bad_profile = Command::new(bin)
+        .args(["scan", root_arg, "--profile", "huge"])
+        .output()
+        .unwrap();
+    assert_error_json(&bad_profile, "invalid_argument");
+    let missing_root = Command::new(bin)
+        .args(["scan", root.join("does-not-exist").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_error_json(&missing_root, "io_error");
+    assert!(missing_root.stdout.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

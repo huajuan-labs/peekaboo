@@ -14,6 +14,7 @@ pub mod prepared;
 pub mod quota;
 pub mod region;
 pub mod render;
+pub mod scan;
 pub mod stream;
 pub mod streaming;
 pub mod strip;
@@ -61,6 +62,11 @@ pub use region::{
     region_error_of,
 };
 pub use render::{BACKGROUND_RGB, Framebuffer, StagingFrame, TileRef, blit_overview, blit_tile};
+pub use scan::{
+    ExifSummary, L0Entry, L1_HEADER_BYTES, L1Entry, L2Entry, LayerElapsed, LayeredScan,
+    MAX_THUMB_SIZE, ScanEntry, ScanError, ScanEvent, ScanLayer, ScanOptions, ScanReport, ScanStats,
+    SkipStats, parse_layers, scan_report,
+};
 pub use stream::{
     NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, PLACEHOLDER_RGB, RenderReport, StreamRenderer,
     StreamStats, TileRenderError,

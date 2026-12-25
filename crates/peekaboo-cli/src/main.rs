@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 mod assoc;
 mod batch;
 mod pack;
+mod scan;
 mod view;
 mod watch;
 
@@ -85,6 +86,9 @@ fn classify(err: &(dyn Error + 'static)) -> (&'static str, String, Option<&'stat
     }
     if let Some(cli) = err.downcast_ref::<CliError>() {
         return (cli.code, cli.message.clone(), None);
+    }
+    if let Some(scan) = err.downcast_ref::<peekaboo_core::ScanError>() {
+        return (scan.code(), scan.to_string(), None);
     }
     if let Some(region) = peekaboo_core::region_error_of(err) {
         return (region.code(), region.to_string(), None);
@@ -312,6 +316,44 @@ enum Command {
         /// Memory profile forwarded to peekaboo-gui
         #[arg(long)]
         profile: Option<String>,
+    },
+    /// Layered offline scan of user-named roots (L0 entries, L1 headers, optional L2 thumbs).
+    Scan {
+        /// Root directories to scan (required; there is no default root)
+        roots: Vec<PathBuf>,
+        /// Layers to run: comma-separated l0,l1,l2 (default l0,l1; l2 decodes thumbnails)
+        #[arg(long, default_value = "l0,l1")]
+        layers: String,
+        /// Include pattern (repeatable): wildcard matched against the file name or relative path
+        #[arg(long = "include")]
+        include: Vec<String>,
+        /// Exclude pattern (repeatable): matching directories are pruned
+        #[arg(long = "exclude")]
+        exclude: Vec<String>,
+        /// Scan hidden names, system directories and recycle bins too
+        #[arg(long)]
+        no_default_excludes: bool,
+        /// Do not recurse into subdirectories
+        #[arg(long)]
+        no_recursive: bool,
+        /// Traversal and L1 worker threads
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Capacity of each bounded queue between layers
+        #[arg(long)]
+        queue_capacity: Option<usize>,
+        /// L2 thumbnail worker threads
+        #[arg(long)]
+        thumb_workers: Option<usize>,
+        /// L2 thumbnail longest edge in pixels (1..=1024)
+        #[arg(long, default_value_t = 128)]
+        thumb_size: u32,
+        /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
+        #[arg(long)]
+        profile: Option<String>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
     },
 }
 
@@ -561,6 +603,38 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             }
             let result = view::run_view(&path, profile.as_deref())?;
             emit(&result, !compact);
+        }
+        Command::Scan {
+            roots,
+            layers,
+            include,
+            exclude,
+            no_default_excludes,
+            no_recursive,
+            threads,
+            queue_capacity,
+            thumb_workers,
+            thumb_size,
+            profile,
+            pretty,
+        } => {
+            scan::run_scan(
+                scan::ScanRequest {
+                    roots,
+                    layers,
+                    include,
+                    exclude,
+                    no_default_excludes,
+                    no_recursive,
+                    threads,
+                    queue_capacity,
+                    thumb_workers,
+                    thumb_size,
+                    profile,
+                    pretty,
+                },
+                compact,
+            )?;
         }
     }
     Ok(())

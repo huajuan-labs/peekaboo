@@ -2,7 +2,7 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0/M1/M2/M3/M4. Fourteen subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
+Status: M0/M1/M2/M3/M4. Sixteen subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
 
 ## Conventions
 
@@ -11,7 +11,7 @@ Status: M0/M1/M2/M3/M4. Fourteen subcommands exist today, all emitting JSON on s
 - **stderr carries diagnostics as structured error JSON.** On a runtime failure the process prints `{"schema_version":1,"error":{"code":"<code>","message":"<text>"}}` to stderr and exits with code 1; stdout stays empty. Argument-parse errors from clap exit 2 with plain text.
   - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_error`, `error` (fallback).
   - `unsupported_format` errors also carry `"format"` (e.g. `"HEIC"`).
-- **No pixel data is decoded unless the command says so.** `info`, `list` and `budget` are header-only; `compare` and `pick-color` stream non-interlaced PNG and baseline JPEG bands through `RowStream` under `DecodeLimits` and `QuotaManager` `decode_buffers` reservations.
+- **No pixel data is decoded unless the command says so.** `info`, `list`, `budget` and `scan` at L0/L1 are header-only; `compare` and `pick-color` stream non-interlaced PNG and baseline JPEG bands through `RowStream` under `DecodeLimits` and `QuotaManager` `decode_buffers` reservations. `scan` decodes pixels only when its opt-in L2 layer is requested (JPEG scaled IDCT; PNG full decode is the one documented exception to hard rule 1).
 - **Memory profile on pixel commands:** `compare`, `pick-color`, `histogram`, `thumb` and `batch` accept `--profile lean|default|roomy`, or `PEEKABOO_PROFILE` when the flag is omitted (`--profile` wins over the env var; default is `default`). An unknown name exits 1 with `invalid_argument` naming the offending value and source (`--profile` or `PEEKABOO_PROFILE`). Errors from profile-aware operations append `(profile '<name>')` to the message while keeping their normal machine code (`io_error`, `limit_error`, `decode_error`, or `error` for `pick-color` out-of-bounds); `batch --allow-writes` item error details and the summary error name the profile too.
 - Exit codes: `0` success, `1` runtime error, `2` usage/argument error.
 
@@ -168,6 +168,65 @@ after each event. No background threads, child processes or daemons: on SIGINT/S
 - `--once` — skip the baseline, emit current images as `image` events and exit.
 - `--max-events N` — exit after emitting `N` `image` events.
 - `--timeout MS` — exit after `MS` milliseconds.
+
+### `peekaboo scan <ROOT>... [--layers l0,l1,l2] [--include PATTERN]... [--exclude PATTERN]... [--no-default-excludes] [--no-recursive] [--threads N] [--queue-capacity N] [--thumb-workers N] [--thumb-size N] [--profile lean|default|roomy] [--pretty]`
+
+Layered offline scan of user-named roots (VIEWING §9.1). Read-only and foreground only: at least one `ROOT` is required (there is no default root and no whole-disk scan), there is no filesystem watcher and no daemon. Layers:
+
+| Layer | Reads | Produces |
+| --- | --- | --- |
+| **L0** | directory entries only — no file is opened | `path`, `size`, `mtime_ns` |
+| **L1** | one bounded header buffer per file (at most 128 KiB; the same header-only reader as `core::inspect`, EXIF parsed from the buffer by `read_exif`'s parser, and the M3-06 magic sniffer) | `format`, display `width` / `height`, `color_type`, key EXIF (capture time, camera, orientation), optional-family flag — **no pixel data** |
+| **L2** | thumbnails (`thumbnail_rgba`) on a bounded worker pool, each decode under `DecodeLimits::for_profile` and a `thumbnail_cache` quota reservation | thumbnail `width`, `height` and RGBA byte count; JPEG uses scaled IDCT, PNG full decode is the documented exception |
+
+Default layers are `l0,l1`. `--layers` takes comma-separated `l0`, `l1`, `l2`; any layer can be re-run on its own (L1/L2 still use L0 discovery) and L2 does not wait for L1. The core API (`peekaboo_core::LayeredScan`) streams `ScanEvent`s over bounded `mpsc::sync_channel`s; `LayeredScan::resume(options, &previous_report)` skips header reads and thumbnail decodes whose `(path, size, mtime_ns)` fingerprint is unchanged (`force: true` redoes everything).
+
+Traversal is parallel (`--threads`, default at most 4) with bounded queues (`--queue-capacity`, default 64). By default hidden names (leading `.`), system directories (`System Volume Information`, `lost+found`, `.Spotlight-V100`, …) and recycle-bin directories (`$RECYCLE.BIN`, `.Trash`, `#recycle`, …) are skipped; `--no-default-excludes` disables that. `--no-recursive` lists only direct children. Symlinks are never followed. Only supported image extensions are listed; other files are counted as `unsupported_extension` and never opened.
+
+`--include` and `--exclude` are repeatable, case-insensitive `*` / `?` wildcards matched against the entry name and the root-relative `/`-separated path. Excluded directories are pruned; a non-empty include list keeps only matching files.
+
+```json
+{
+  "roots": ["photos"],
+  "entries": [
+    {
+      "path": "photos/a.png",
+      "size": 1820,
+      "mtime_ns": 1766592000000000000,
+      "l1": {"format": "Png", "width": 64, "height": 48, "color_type": "Rgb8"},
+      "l2": {"width": 16, "height": 12, "bytes": 768}
+    },
+    {
+      "path": "photos/broken.png",
+      "size": 12,
+      "mtime_ns": 1766592000000000000,
+      "l1": {"error": "The image format could not be determined"}
+    }
+  ],
+  "stats": {
+    "profile": "default",
+    "layers": ["l0", "l1", "l2"],
+    "files": 2,
+    "bytes": 1832,
+    "dirs": 1,
+    "skipped": {
+      "hidden": 1, "system_dir": 0, "recycle_dir": 0, "excluded": 0,
+      "not_included": 0, "unsupported_extension": 1, "symlink": 0,
+      "not_recursive": 0, "other": 0, "unreadable": 0, "invalid_name": 0
+    },
+    "resumed_l1": 0, "resumed_l2": 0, "l1_errors": 1, "l2_errors": 0,
+    "elapsed_ms": {"l0": 1, "l1": 2, "l2": 5, "total": 5}
+  },
+  "schema_version": 1
+}
+```
+
+- `entries` is sorted by path. `l1` is omitted when L1 was not run and `l2` when L2 was not run; L2 pixels are never serialized.
+- A per-file header or thumbnail failure is recorded in `l1.error` / `l2.error` and counted in `l1_errors` / `l2_errors`; the scan continues. A corrupt image is still listed at L0.
+- Optional-family files (HEIC, AVIF, JPEG XL, RAW) get `l1.format` naming the family and `"optional": true` with no dimensions; no OS codec or pack is invoked.
+- `stats.elapsed_ms` is wall time in milliseconds from scan start until each layer finished (`0` for layers not requested).
+- `--pretty` pretty-prints the JSON; `--json` (global flag) forces compact single-line JSON.
+- Exit codes: `0` success; `1` runtime error — `invalid_argument` when no root is given, for an unknown `--layers` value, unknown profile, non-directory root or out-of-range `--thumb-size` / worker counts; `io_error` when a root cannot be read; `2` clap usage error.
 
 ### `peekaboo batch <PLAN.json> [--allow-writes] [--profile lean|default|roomy]`
 
