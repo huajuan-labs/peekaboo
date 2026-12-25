@@ -242,6 +242,9 @@ enum Command {
         /// Explicit opt-in: execute the plan instead of reporting planned changes
         #[arg(long)]
         allow_writes: bool,
+        /// Allow overwriting an existing output (never allows overwriting an input)
+        #[arg(long)]
+        force: bool,
         /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
         #[arg(long)]
         profile: Option<String>,
@@ -481,10 +484,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Batch {
             plan,
             allow_writes,
+            force,
             profile,
         } => {
             let profile = resolve_profile(profile)?;
-            if batch::run_batch(&plan, allow_writes, profile)? {
+            if batch::run_batch(&plan, allow_writes, force, profile)? {
                 if allow_writes {
                     return Err(format!(
                         "batch completed with errors (profile '{}')",

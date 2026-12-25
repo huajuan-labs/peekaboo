@@ -7,17 +7,23 @@
 use std::path::Path;
 
 use peekaboo_core::Profile;
-use peekaboo_core::batch::{parse_plan, run_batch_plan};
+use peekaboo_core::batch::{parse_plan, run_batch_plan_with_options};
 
 /// Runs a batch plan under `profile`. Returns `Ok(results_had_errors)`.
 pub fn run_batch(
     plan_path: &Path,
     allow_writes: bool,
+    force: bool,
     profile: Profile,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let text = std::fs::read_to_string(plan_path)?;
     let plan = parse_plan(&text)?;
-    let report = run_batch_plan(&plan, allow_writes, profile);
+    let report = run_batch_plan_with_options(
+        &plan,
+        allow_writes,
+        profile,
+        peekaboo_core::batch::BatchOptions { force },
+    );
     let had_errors = report.had_errors();
     crate::emit(&report, false);
     Ok(had_errors)

@@ -1734,7 +1734,13 @@ title = "Batch plans: typed validated ops, preflight, consistent overwrite polic
 milestone = "M2"
 area = "cli"
 priority = "P2"
-status = "open"
+status = "done"
+session = "workbuddy-batch"
+claimed_at = "2026-12-26"
+verified_at = "2026-12-26"
+verified_head = "9eab412"
+done_at = "2026-12-26"
+notes = "Typed TypedOperation preflight, cross-op conflict checks, consistent no-overwrite policy with --force, atomic temp+rename writes; core and CLI tests added."
 source = "docs/CODE-REVIEW-2026-12-24.md §3.1; crates/peekaboo-cli/src/batch.rs:144"
 acceptance = [
   "Batch ops deserialise into typed variants and execute receives already-validated values; no unwrap/unreachable! on plan fields in the write path",

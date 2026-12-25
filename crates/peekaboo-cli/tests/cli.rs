@@ -2121,3 +2121,92 @@ fn cli_index_refresh_stats_incremental_and_corrupt_reports() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_batch_preflight_conflicts_force_and_atomic_writes() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-cli-batch-force-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let src = dir.join("a.png");
+    let other = dir.join("b.png");
+    let existing = dir.join("existing.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+        .save(&src)
+        .unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([40, 50, 60]))
+        .save(&other)
+        .unwrap();
+    image::RgbImage::from_pixel(8, 8, image::Rgb([90, 90, 90]))
+        .save(&existing)
+        .unwrap();
+    let original_existing = std::fs::read(&existing).unwrap();
+    let plan_path = dir.join("plan.json");
+    let invoke = |args: &[&str]| Command::new(bin).args(args).output().unwrap();
+
+    // Duplicate outputs, an existing destination, and a failing middle op in one plan.
+    let dup = dir.join("dup.jpg");
+    let plan = json!({ "operations": [
+        {"op":"convert","path":src,"out":dup},
+        {"op":"convert","path":other,"out":dup},
+        {"op":"resize","path":src,"out":existing,"size":4},
+        {"op":"convert","path":dir.join("missing.png"),"out":dir.join("never.jpg")}
+    ] });
+    std::fs::write(&plan_path, plan.to_string()).unwrap();
+    let out = invoke(&["batch", plan_path.to_str().unwrap(), "--allow-writes"]);
+    assert_eq!(out.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let results = v["results"].as_array().unwrap();
+    assert_eq!(results[0]["status"], "ok");
+    assert!(results[1]["detail"].as_str().unwrap().contains("conflicts"));
+    assert!(
+        results[2]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("already exists")
+    );
+    assert_eq!(results[3]["status"], "error");
+    assert_eq!(std::fs::read(&existing).unwrap(), original_existing);
+    assert!(!dir.join("never.jpg").exists());
+    assert_eq!(
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| e
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("tmp"))
+            .count(),
+        0,
+        "failed writes leave no temp files"
+    );
+
+    // --force permits overwriting the existing destination but never cross-op conflicts.
+    let out = invoke(&[
+        "batch",
+        plan_path.to_str().unwrap(),
+        "--allow-writes",
+        "--force",
+    ]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let results = v["results"].as_array().unwrap();
+    assert_eq!(results[0]["status"], "ok");
+    assert_eq!(
+        results[1]["status"], "error",
+        "cross-op conflict still refused"
+    );
+    assert_eq!(
+        results[2]["status"], "ok",
+        "--force overwrites an existing output"
+    );
+    assert_ne!(std::fs::read(&existing).unwrap(), original_existing);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

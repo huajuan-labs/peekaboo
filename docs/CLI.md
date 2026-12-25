@@ -250,23 +250,34 @@ Storage is a single atomic JSONL snapshot: a header line (`schema_version: 1`, `
 
 `stats` reports `format`, `roots`, `live`, `tombstones` and on-disk `bytes` without modifying anything. Exit codes: `0` success; `1` runtime error (`invalid_argument` for a corrupt index or invalid options, `io_error` for an unreadable index path, or the underlying scan error code); `2` clap usage error.
 
-### `peekaboo batch <PLAN.json> [--allow-writes] [--profile lean|default|roomy]`
+### `peekaboo batch <PLAN.json> [--allow-writes] [--force] [--profile lean|default|roomy]`
 
 Runs a JSON-driven batch of image operations. **Dry-run by default**: every operation is validated
 and reported (`"status": "planned"` or `"error"`) without touching the filesystem. Pass
 `--allow-writes` to execute the plan (`"status": "ok"` / `"error"`). Exit code 1 if any operation
-reports an error, else 0. No background work; all writes go through `peekaboo-core` and refuse to
-overwrite the input file or an existing rename destination. On write runs, `--profile` /
-`PEEKABOO_PROFILE` selects the `DecodeLimits` and `QuotaManager` for `convert` and `resize`, and any
-item error `detail` plus the stderr summary error include `(profile '<name>')`.
+reports an error, else 0. No background work; all writes go through `peekaboo-core`.
+
+**Preflight (M2-15).** Plan fields deserialise into typed `TypedOperation` variants before any
+write; the write path never re-parses optional strings and uses no `unwrap()` / `unreachable!()`.
+The entire plan is preflighted before the first write, including cross-op conflicts: two operations
+writing the same destination, an output clobbering an earlier operation's input, or an unknown /
+missing input. Sequential chaining (op A writes X, op B later reads X) is allowed. `convert` and
+`resize` now follow the same no-overwrite policy as `rename` — an existing destination is refused
+unless `--force` is passed (`--force` never permits overwriting an input file or a cross-op
+conflict). `convert` and `resize` write to a sibling temp file with the same extension and
+`fs::rename` into place, so a failed write leaves no truncated output or stray temp file.
+
+On write runs, `--profile` / `PEEKABOO_PROFILE` selects the `DecodeLimits` and `QuotaManager` for
+`convert` and `resize`, and any item error `detail` plus the stderr summary error include
+`(profile '<name>')`.
 
 Plan format — `{"operations": [...]}`, where each item is one of:
 
 | `op` | Fields | Effect |
 | --- | --- | --- |
-| `convert` | `path`, `out` (`.png` / `.jpg`) | convert via `core::convert_image_with_profile` (streams non-interlaced PNG / baseline JPEG; PNG output is encoded with `png::Encoder::stream_writer`, JPEG output encodes forward from a read-only mmap of a temp RGB spool that is unlinked on drop) |
-| `rename` | `from`, `to` (must not exist) | rename via `core::rename_image` |
-| `resize` | `path`, `out`, `size` (longest edge) | downscale via `core::write_thumbnail_with_profile` |
+| `convert` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`) | convert via `core::convert_image_with_profile` (streams non-interlaced PNG / baseline JPEG; PNG output is encoded with `png::Encoder::stream_writer`, JPEG output encodes forward from a read-only mmap of a temp RGB spool that is unlinked on drop); atomic temp + rename |
+| `rename` | `from`, `to` (must not exist unless `--force`) | rename via `core::rename_image` |
+| `resize` | `path`, `out` (must not exist unless `--force`), `size` (longest edge) | downscale via `core::write_thumbnail_with_profile`; atomic temp + rename |
 
 ```json
 {"operations": [
