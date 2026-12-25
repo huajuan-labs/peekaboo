@@ -103,6 +103,7 @@ pub struct Preferences {
     pub zoom_min_pct: Option<u32>,
     pub zoom_max_pct: Option<u32>,
     pub sidebar_visible: Option<bool>,
+    pub tree_visible: Option<bool>,
     /// Last explicitly selected one-click workspace preset (UX-03). Cleared when the
     /// user manually tweaks a preset-controlled layout switch; individual fields above
     /// always hold the concrete layout restored on next launch.
@@ -198,6 +199,7 @@ impl Preferences {
             || self.zoom_min_pct.is_some()
             || self.zoom_max_pct.is_some()
             || self.sidebar_visible.is_some()
+            || self.tree_visible.is_some()
             || self.workspace.is_some()
             || self.window_bounds.is_some();
         self.strip_visible = None;
@@ -208,6 +210,7 @@ impl Preferences {
         self.zoom_min_pct = None;
         self.zoom_max_pct = None;
         self.sidebar_visible = None;
+        self.tree_visible = None;
         self.workspace = None;
         self.window_bounds = None;
         changed
@@ -251,7 +254,8 @@ impl Preferences {
     ///
     /// Precedence: explicit CLI flag > persisted value > built-in default.
     /// Built-in defaults: strip visible, bottom; wheel smart; scope recursive
-    /// (OPEN-04); grouping flat; zoom 2%–800%; sidebar hidden; no forced window bounds.
+    /// (OPEN-04); grouping by folder (BRW-02); zoom 2%–800%; sidebar and source
+    /// tree hidden; no forced window bounds.
     /// A persisted `strip_position: "none"` hides the strip unless overridden.
     /// This is pure: CLI overrides never rewrite the persisted file.
     pub fn resolve(&self, cli: &CliOverrides) -> ResolvedPreferences {
@@ -321,6 +325,9 @@ impl Preferences {
         }
         if let Some(value) = self.sidebar_visible {
             fields.push(format!("\"sidebar_visible\": {value}"));
+        }
+        if let Some(value) = self.tree_visible {
+            fields.push(format!("\"tree_visible\": {value}"));
         }
         if let Some(workspace) = self.workspace() {
             fields.push(format!("\"workspace\": {}", json_string(workspace.token())));
@@ -450,7 +457,7 @@ impl Default for ResolvedPreferences {
             strip_position: StripPosition::Bottom,
             scroll_mode: ScrollMode::Smart,
             scan_scope: ScanScope::Recursive,
-            grouping: Grouping::Flat,
+            grouping: Grouping::ByFolder,
             zoom_min_pct: DEFAULT_ZOOM_MIN_PCT,
             zoom_max_pct: DEFAULT_ZOOM_MAX_PCT,
             sidebar_visible: false,
@@ -582,6 +589,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "sidebar_visible" => reader
                     .parse_bool()
                     .map(|value| prefs.sidebar_visible = Some(value)),
+                "tree_visible" => reader
+                    .parse_bool()
+                    .map(|value| prefs.tree_visible = Some(value)),
                 "workspace" => reader
                     .parse_token(WORKSPACE_TOKENS, "workspace")
                     .map(|value| prefs.workspace = Some(value)),
@@ -645,6 +655,7 @@ fn is_known_key(key: &str) -> bool {
             | "zoom_min_pct"
             | "zoom_max_pct"
             | "sidebar_visible"
+            | "tree_visible"
             | "workspace"
             | "window_bounds"
             | "recent"
@@ -1074,6 +1085,7 @@ mod tests {
             zoom_min_pct: Some(5),
             zoom_max_pct: Some(1600),
             sidebar_visible: Some(true),
+            tree_visible: Some(true),
             workspace: Some("browse".to_string()),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
@@ -1381,7 +1393,7 @@ mod tests {
         assert_eq!(defaults.strip_position, StripPosition::Bottom);
         assert_eq!(defaults.scroll_mode, ScrollMode::Smart);
         assert_eq!(defaults.scan_scope, ScanScope::Recursive);
-        assert_eq!(defaults.grouping, Grouping::Flat);
+        assert_eq!(defaults.grouping, Grouping::ByFolder);
         assert!(!defaults.sidebar_visible);
         assert_eq!(defaults.window_bounds, None);
     }
@@ -1487,6 +1499,7 @@ mod tests {
         for workspace in Workspace::ALL {
             prefs.set_workspace(workspace);
             let layout = workspace.layout();
+            prefs.tree_visible = Some(layout.tree_visible);
             prefs.strip_visible = Some(layout.strip_visible);
             prefs.set_grouping(layout.grouping);
             if let Some(position) = layout.strip_position {
@@ -1511,6 +1524,7 @@ mod tests {
             }
             // Inspector visibility is independent of the workspace preset (UX-03).
             assert!(!resolved.sidebar_visible);
+            assert_eq!(loaded.prefs.tree_visible, Some(layout.tree_visible));
         }
 
         // Invalid tokens are ignored with a warning instead of failing the file.

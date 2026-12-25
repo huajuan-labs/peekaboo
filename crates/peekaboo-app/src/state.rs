@@ -64,6 +64,7 @@ pub enum Command {
     OpenSettings,
     WorkspaceSimple,
     WorkspaceBrowse,
+    ToggleSourceTree,
     Quit,
 }
 
@@ -100,10 +101,10 @@ impl ScanScope {
 /// Whether the strip shows folder separators or one continuous flat list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Grouping {
-    /// One continuous list of all images (default).
-    #[default]
+    /// One continuous list of all images.
     Flat,
-    /// Show folder labels / separators between directories.
+    /// Show folder labels / separators between directories (default, BRW-02).
+    #[default]
     ByFolder,
 }
 
@@ -154,6 +155,7 @@ impl Workspace {
     pub const fn layout(self) -> WorkspaceLayout {
         match self {
             Self::Simple => WorkspaceLayout {
+                tree_visible: false,
                 strip_visible: false,
                 strip_position: None,
                 grouping: Grouping::Flat,
@@ -161,6 +163,7 @@ impl Workspace {
                 scan_scope: None,
             },
             Self::Browse => WorkspaceLayout {
+                tree_visible: true,
                 strip_visible: true,
                 strip_position: Some(StripPosition::Bottom),
                 grouping: Grouping::ByFolder,
@@ -173,6 +176,8 @@ impl Workspace {
 /// Pure layout delta applied by a [`Workspace`] preset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkspaceLayout {
+    /// Left source-navigation folder tree (BRW-02).
+    pub tree_visible: bool,
     pub strip_visible: bool,
     /// `None` keeps the user's current strip dock position.
     pub strip_position: Option<StripPosition>,
@@ -432,6 +437,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::WorkspaceBrowse,
     },
     Shortcut {
+        key: "⌥T",
+        label: "收起/展开目录树",
+        command: Command::ToggleSourceTree,
+    },
+    Shortcut {
         key: "S",
         label: "收起/展开缩略图栏",
         command: Command::ToggleStrip,
@@ -684,7 +694,7 @@ impl ShellState {
             scroll_mode: ScrollMode::Smart,
             immersive: false,
             scan_scope: ScanScope::Folder,
-            grouping: Grouping::Flat,
+            grouping: Grouping::ByFolder,
             zoom_min: MIN_ZOOM,
             zoom_max: MAX_ZOOM,
             edit_adjust: DEFAULT_ADJUST,
@@ -1286,7 +1296,8 @@ impl ShellState {
             Command::Quit
             | Command::OpenSettings
             | Command::WorkspaceSimple
-            | Command::WorkspaceBrowse => return false,
+            | Command::WorkspaceBrowse
+            | Command::ToggleSourceTree => return false,
             Command::ToggleSidebar => {
                 self.toggle_sidebar();
                 return true;
@@ -1426,6 +1437,7 @@ impl ShellState {
             | Command::OpenSettings
             | Command::WorkspaceSimple
             | Command::WorkspaceBrowse
+            | Command::ToggleSourceTree
             | Command::Quit => unreachable!("handled above"),
         }
         self.viewport.clamp_center(
@@ -2116,6 +2128,7 @@ mod tests {
             Command::OpenSettings,
             Command::WorkspaceSimple,
             Command::WorkspaceBrowse,
+            Command::ToggleSourceTree,
             Command::Quit,
         ] {
             assert!(
@@ -2185,7 +2198,7 @@ mod tests {
         assert!(!state.immersive());
 
         assert_eq!(state.scan_scope(), ScanScope::Folder);
-        assert_eq!(state.grouping(), Grouping::Flat);
+        assert_eq!(state.grouping(), Grouping::ByFolder);
         assert!(state.apply(Command::CycleScanScope));
         assert_eq!(state.scan_scope(), ScanScope::Recursive);
         assert!(state.apply(Command::CycleScanScope));
@@ -2193,9 +2206,9 @@ mod tests {
         assert!(state.apply(Command::CycleScanScope));
         assert_eq!(state.scan_scope(), ScanScope::Folder);
         assert!(state.apply(Command::ToggleGrouping));
-        assert_eq!(state.grouping(), Grouping::ByFolder);
-        assert!(state.apply(Command::ToggleGrouping));
         assert_eq!(state.grouping(), Grouping::Flat);
+        assert!(state.apply(Command::ToggleGrouping));
+        assert_eq!(state.grouping(), Grouping::ByFolder);
     }
 
     #[test]
@@ -3237,6 +3250,7 @@ mod tests {
     #[test]
     fn workspace_presets_change_only_layout_and_never_touch_inspector_or_image() {
         let simple = Workspace::Simple.layout();
+        assert!(!simple.tree_visible);
         assert!(!simple.strip_visible);
         assert_eq!(simple.grouping, Grouping::Flat);
         assert_eq!(
@@ -3246,6 +3260,7 @@ mod tests {
         assert_eq!(simple.strip_position, None);
 
         let browse = Workspace::Browse.layout();
+        assert!(browse.tree_visible);
         assert!(browse.strip_visible);
         assert_eq!(browse.grouping, Grouping::ByFolder);
         assert_eq!(browse.scan_scope, Some(ScanScope::Recursive));

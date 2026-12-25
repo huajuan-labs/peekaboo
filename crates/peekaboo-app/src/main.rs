@@ -14,6 +14,7 @@ mod pinch;
 mod plugins;
 mod prefs;
 mod settings;
+mod source_tree;
 mod state;
 mod theme;
 

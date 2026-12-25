@@ -33,6 +33,7 @@ use crate::parent_dir;
 use crate::pinch;
 use crate::plugins;
 use crate::settings::{self, SettingsSection};
+use crate::source_tree::{SourceTree, TreeRow};
 use crate::state::zoom_factor_from_magnification;
 use crate::state::{
     Command, Grouping, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition, Workspace,
@@ -74,7 +75,8 @@ mod menu_actions {
             MenuMinimize,
             MenuFullscreen,
             MenuWorkspaceSimple,
-            MenuWorkspaceBrowse
+            MenuWorkspaceBrowse,
+            MenuToggleSourceTree
         ]
     );
 }
@@ -83,7 +85,8 @@ pub use menu_actions::{
     MenuActualSize, MenuClearEdits, MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit,
     MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
     MenuOpenSettings, MenuPrevImage, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo,
-    MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple, MenuZoomIn, MenuZoomOut,
+    MenuToggleSourceTree, MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple,
+    MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -112,6 +115,7 @@ fn menu_key_bindings() -> Vec<KeyBinding> {
         // ⌥1 / ⌥2 switch workspace presets; ⌘1 stays bound to 1:1 actual size.
         KeyBinding::new("alt-1", MenuWorkspaceSimple, None),
         KeyBinding::new("alt-2", MenuWorkspaceBrowse, None),
+        KeyBinding::new("alt-t", MenuToggleSourceTree, None),
     ]
 }
 
@@ -175,6 +179,7 @@ fn app_menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("简洁工作区", MenuWorkspaceSimple),
                 MenuItem::action("浏览工作区", MenuWorkspaceBrowse),
+                MenuItem::action("显示 / 收起目录树", MenuToggleSourceTree),
                 MenuItem::separator(),
                 MenuItem::action("最小化", MenuMinimize),
                 MenuItem::action("进入 / 退出全屏", MenuFullscreen),
@@ -316,6 +321,7 @@ pub fn run(
                     let mut view = ShellView::new(state, cache, cx);
                     view.os_open_paths = Some(os_open);
                     view.prefs = initial_prefs;
+                    view.tree_visible = view.prefs.tree_visible.unwrap_or(false);
                     view.settings_open = open_settings;
                     view.immersive_toggle_at = if view.state.immersive() {
                         Some(Instant::now())
@@ -387,6 +393,10 @@ struct ShellView {
     /// Locally declared packs shown in the sidebar; refreshed on sidebar open / 刷新.
     packs: plugins::PackDiscovery,
     packs_loaded: bool,
+    /// Left source-navigation folder tree (BRW-02); `None` until a folder is open.
+    source_tree: Option<SourceTree>,
+    /// Whether the left source tree panel is shown; part of workspace presets.
+    tree_visible: bool,
     /// Persisted user preferences (UX-01), saved when a persisted setting changes.
     prefs: crate::prefs::Preferences,
     /// Whether the settings dialog is open (UX-02); not persisted.
@@ -451,6 +461,8 @@ impl ShellView {
             ocr_scroll: ScrollHandle::new(),
             packs: plugins::PackDiscovery::default(),
             packs_loaded: false,
+            source_tree: None,
+            tree_visible: false,
             prefs: crate::prefs::Preferences::default(),
             settings_open: false,
             settings_section: SettingsSection::Interface,
@@ -678,6 +690,7 @@ impl ShellView {
         let (zoom_min, zoom_max) = self.state.zoom_bounds_pct();
         self.prefs.set_zoom_bounds(zoom_min, zoom_max);
         self.prefs.sidebar_visible = Some(self.state.sidebar_visible());
+        self.prefs.tree_visible = Some(self.tree_visible);
         self.capture_window_bounds(window);
         self.last_prefs_save = Some(Instant::now());
         if let Err(err) = self.prefs.save() {
@@ -783,6 +796,10 @@ impl ShellView {
         let scope_changed = layout
             .scan_scope
             .is_some_and(|scope| scope != self.state.scan_scope());
+        self.tree_visible = layout.tree_visible;
+        if self.tree_visible {
+            self.sync_source_tree();
+        }
         self.state.set_strip_visible(layout.strip_visible);
         if let Some(position) = layout.strip_position {
             self.state.set_strip_position(position);
@@ -828,6 +845,8 @@ impl ShellView {
         self.state
             .set_zoom_bounds(defaults.zoom_min_pct, defaults.zoom_max_pct);
         self.state.set_sidebar_visible(defaults.sidebar_visible);
+        self.tree_visible = false;
+        self.source_tree = None;
         self.state.invalidate_strip();
         self.strip_requested = None;
         self.reveal_selection = true;
@@ -847,6 +866,10 @@ impl ShellView {
             }
             Command::WorkspaceBrowse => {
                 self.apply_workspace(Workspace::Browse, window, cx);
+                return;
+            }
+            Command::ToggleSourceTree => {
+                self.toggle_source_tree(window, cx);
                 return;
             }
             _ => {}
@@ -1559,11 +1582,12 @@ impl ShellView {
                 .as_deref()
                 .and_then(Command::from_key)
         });
-        // ⌥1 / ⌥2 fallback when menu key bindings are not active (e.g. non-macOS menus).
+        // ⌥1 / ⌥2 / ⌥T fallback when menu key bindings are not active (e.g. non-macOS menus).
         if event.keystroke.modifiers.alt
             && let Some(command) = match event.keystroke.key.as_str() {
                 "1" => Some(Command::WorkspaceSimple),
                 "2" => Some(Command::WorkspaceBrowse),
+                "t" => Some(Command::ToggleSourceTree),
                 _ => None,
             }
         {
@@ -1791,6 +1815,188 @@ impl ShellView {
         }
     }
 
+    /// Keeps the tree rooted at the opened folder, even when the user navigates into
+    /// a subdirectory through the tree; a new unrelated folder rebuilds the root.
+    fn sync_source_tree(&mut self) {
+        let Some(folder) = self.state.folder().map(Path::to_path_buf) else {
+            self.source_tree = None;
+            return;
+        };
+        let needs_rebuild = match &self.source_tree {
+            Some(tree) => !folder.starts_with(tree.root_path()),
+            None => true,
+        };
+        if needs_rebuild {
+            self.source_tree = Some(SourceTree::new(folder.clone()));
+        }
+        if let Some(tree) = &mut self.source_tree {
+            tree.set_selected(&folder);
+        }
+    }
+
+    fn toggle_source_tree(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.tree_visible = !self.tree_visible;
+        if self.tree_visible {
+            self.sync_source_tree();
+        }
+        // Manual panel toggle after a preset clears the preset highlight (no error).
+        self.prefs.workspace = None;
+        self.sync_prefs(window);
+        cx.notify();
+    }
+
+    /// Navigates the browsing scope to a directory chosen in the source tree:
+    /// the thumbnail strip re-scans that directory and the canvas opens its first image.
+    fn select_tree_dir(&mut self, dir: PathBuf, window: &Window, cx: &mut Context<Self>) {
+        if self.state.folder() == Some(dir.as_path()) {
+            return;
+        }
+        self.state.set_folder(&dir);
+        self.strip_requested = None;
+        if let Some(tree) = &mut self.source_tree {
+            tree.set_selected(&dir);
+        }
+        let scan = match self.state.scan_scope() {
+            ScanScope::Folder => StripScan::Folder,
+            ScanScope::Recursive | ScanScope::Library => StripScan::Recursive,
+        };
+        if let Some(first) = first_image_in_dir(&dir, scan) {
+            self.request_open(first, cx);
+        }
+        self.sync_prefs(window);
+        cx.notify();
+    }
+
+    /// Left source-navigation tree (BRW-02): directory entries only, one level loaded
+    /// per expansion, per-directory direct image counts, no image decode.
+    fn source_tree_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(tree) = &self.source_tree else {
+            return div().into_any_element();
+        };
+        let rows: Vec<TreeRow> = tree.visible_rows();
+        let selected = tree.selected().to_path_buf();
+        let mut items: Vec<AnyElement> = Vec::with_capacity(rows.len());
+        for (idx, row) in rows.into_iter().enumerate() {
+            let path = row.path.clone();
+            let is_selected = path == selected;
+            let depth = row.depth;
+            let disclosure = if row.has_children {
+                div()
+                    .id(("tree-disclosure", idx))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(theme::CONTROL_SM))
+                    .h(px(theme::CONTROL_SM))
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    // Stop the row's pending mouse-down so expanding never changes scope.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                        if let Some(tree) = &mut this.source_tree {
+                            tree.toggle(&path);
+                        }
+                        cx.notify();
+                    }))
+                    .child(if row.expanded { "▾" } else { "▸" })
+                    .into_any_element()
+            } else {
+                div().w(px(theme::CONTROL_SM)).into_any_element()
+            };
+            let row_path = row.path.clone();
+            items.push(
+                div()
+                    .id(("tree-row", idx))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_1))
+                    .h(px(theme::CONTROL_XL))
+                    .pl(px(theme::SPACE_2 + depth as f32 * theme::SPACE_3))
+                    .pr(px(theme::SPACE_2))
+                    .rounded_sm()
+                    .bg(rgb(if is_selected {
+                        theme::BG_CONTROL_ACTIVE
+                    } else {
+                        theme::BG_PANEL
+                    }))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                        this.select_tree_dir(row_path.clone(), window, cx);
+                    }))
+                    .child(disclosure)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(if is_selected {
+                                theme::TEXT_PRIMARY
+                            } else {
+                                theme::TEXT_SECONDARY
+                            }))
+                            .child(row.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .font_family(theme::FONT_MONO)
+                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .child(row.direct_images.to_string()),
+                    )
+                    .into_any_element(),
+            );
+        }
+        div()
+            .w(px(theme::SIDEBAR_INFO_WIDTH))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme::BG_PANEL))
+            .border_r_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(theme::CONTROL_XL))
+                    .px(px(theme::SPACE_3))
+                    .border_b_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("目录"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .child("图片数"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("source-tree-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .p(px(theme::SPACE_1))
+                    .children(items),
+            )
+            .into_any_element()
+    }
+
     /// One-click workspace preset switch in the titlebar (UX-03): 简洁 / 浏览.
     fn workspace_switch(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.prefs.workspace();
@@ -1979,6 +2185,33 @@ impl ShellView {
                         div().into_any_element()
                     })
                     .child(self.workspace_switch(cx))
+                    .child(
+                        div()
+                            .id("titlebar-tree-toggle")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(theme::CONTROL_LG))
+                            .min_w(px(theme::CONTROL_LG))
+                            .px(px(theme::SPACE_2))
+                            .rounded_md()
+                            .bg(rgb(if self.tree_visible {
+                                theme::BG_CONTROL_ACTIVE
+                            } else {
+                                theme::BG_CONTROL
+                            }))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_SUBTLE))
+                            .cursor_pointer()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                            .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
+                                this.dispatch(Command::ToggleSourceTree, window, cx);
+                            }))
+                            .child("目录"),
+                    )
                     .child(self.scope_switch(cx))
                     .child(self.open_button("titlebar-open", "打开", false, cx))
                     .child(
@@ -4331,20 +4564,31 @@ impl Render for ShellView {
         } else {
             0.0
         };
+        if self.tree_visible && !immersive {
+            self.sync_source_tree();
+        } else {
+            self.source_tree = None;
+        }
+        let tree_w = if self.tree_visible && !immersive && self.source_tree.is_some() {
+            theme::SIDEBAR_INFO_WIDTH
+        } else {
+            0.0
+        };
         let sidebar_w = if self.state.sidebar_visible() && !immersive {
             theme::SIDEBAR_INFO_WIDTH
         } else {
             0.0
         };
-        let canvas_w = (win_w - sidebar_w - strip_side).max(1.0);
+        let canvas_w = (win_w - tree_w - sidebar_w - strip_side).max(1.0);
         let canvas_h = (win_h - titlebar_h - strip_bottom).max(1.0);
         let fb_w = (canvas_w * scale).round().max(1.0) as u32;
         let fb_h = (canvas_h * scale).round().max(1.0) as u32;
-        self.canvas_origin_x = if strip_visible && strip_position == StripPosition::Left {
-            strip_side
-        } else {
-            0.0
-        };
+        self.canvas_origin_x = tree_w
+            + if strip_visible && strip_position == StripPosition::Left {
+                strip_side
+            } else {
+                0.0
+            };
         self.canvas_origin_y = titlebar_h;
         self.canvas_scale = scale;
         self.canvas_fb_w = fb_w;
@@ -4363,6 +4607,9 @@ impl Render for ShellView {
         }
 
         let mut row_children: Vec<AnyElement> = Vec::new();
+        if tree_w > 0.0 {
+            row_children.push(self.source_tree_sidebar(cx).into_any_element());
+        }
         if strip_visible && strip_position == StripPosition::Left {
             row_children.push(self.thumbnail_strip(cx, win_w, win_h).into_any_element());
         }
@@ -4448,6 +4695,9 @@ impl Render for ShellView {
             }))
             .on_action::<MenuWorkspaceBrowse>(cx.listener(|this, _, window, cx| {
                 this.apply_workspace(Workspace::Browse, window, cx);
+            }))
+            .on_action::<MenuToggleSourceTree>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ToggleSourceTree, window, cx);
             }))
             .on_action::<MenuMinimize>(cx.listener(|_, _, window, _| window.minimize_window()))
             .on_action::<MenuFullscreen>(cx.listener(|this, _, window, cx| {
