@@ -48,6 +48,7 @@
 - [ ] Linux GPUI shell: enable x11/wayland backend and CI system dependencies (M1-17; `peekaboo-gui` is currently a stub on Linux)
 - [ ] Folder browsing: recursive-by-default open with explainable scan feedback (OPEN-04), one-click workspace presets (UX-03) and left source-navigation folder tree (BRW-02). Grid overview, metadata filtering and offline indexing remain scoped under BRW-01 / IDX-01 / IDX-02 for lightweight implementation — low footprint constrains implementation, not capability
 - [ ] Product-grade welcome/empty state (UX-04): clear primary CTA and drop target, thumbnail recents with readable labels, and no CLI/edit-tool hints in the GUI
+- [ ] Unobstructed viewing (UX-06): remove permanent canvas overlays and duplicate controls, and make immersive mode hide every floating element
 
 ## M2 — Agent-native
 

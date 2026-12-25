@@ -2499,3 +2499,22 @@ acceptance = [
   "Settings, welcome state, thumbnail strip, info sidebar and edit overlays are verified in both palettes; no new dependency is added to the viewer core",
 ]
 verify = ["python3 design/gen_theme.py --check", "cargo test -p peekaboo-app", "python3 dev-loop/audit.py"]
+
+[[requirement]]
+id = "UX-06"
+title = "Unobstructed viewing: move permanent canvas overlays and duplicate controls out of the image area"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["UX-03"]
+source = "2026-12-25 user feedback ('界面上总感觉有些影响我看图的东西，看要不要挪走') and shell.rs overlay audit: permanent bottom-left shortcut hint, top-left info chip duplicating the titlebar subtitle, duplicate zoom/fit controls, and canvas overlays not gated by immersive mode"
+acceptance = [
+  "No permanent text overlays sit on image pixels in normal viewing: the bottom-left edit-shortcut hint is hidden unless an edit tool is active or the user explicitly asks for shortcuts (? / first-run hint), and transient hints auto-dismiss",
+  "Image dimensions / format / file size appear once in the titlebar subtitle instead of both the titlebar and a top-left canvas chip; long folder-scan statistics move to the thumbnail-strip header or settings so the titlebar keeps a short summary",
+  "Zoom controls are not duplicated: keep one zoom surface (bottom-right pill with percentage and −/+/1:1/适应) and remove the second 适应 / 1:1 / 旋转 button row from the titlebar; rotate remains available via menu / shortcut / edit sidebar",
+  "Immersive mode hides every canvas overlay (info chip, preview badge, zoom pill, hint, error strip until dismissed), revealing chrome when the pointer moves to the top edge; the preview badge disappears automatically once full tiles are ready",
+  "The 简洁 preset hides canvas overlays, thumbnail strip and sidebar; 浏览 shows only the zoom pill and active error strip over pixels, with no persistent shortcut hint",
+  "Tests cover overlay visibility across normal / immersive / edit-tool states; idle footprint and frame-time gates do not regress",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 design/gen_theme.py --check", "python3 benches/check_ceilings.py --self-test"]
