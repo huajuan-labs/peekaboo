@@ -36,13 +36,20 @@ use crate::settings::{self, SettingsSection};
 use crate::source_tree::{SourceTree, TreeRow};
 use crate::state::zoom_factor_from_magnification;
 use crate::state::{
-    Command, Grouping, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition, Workspace,
-    scroll_navigation_step, zoom_factor_from_scroll,
+    Command, Grouping, OverlayInputs, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition,
+    Workspace, scroll_navigation_step, strip_scan_summary, titlebar_subtitle,
+    zoom_factor_from_scroll,
 };
 use crate::theme;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
 const STRIP_OVERSCAN: usize = 2;
+/// Auto-dismiss window for a `?`-requested shortcut hint (UX-06).
+const SHORTCUTS_HINT_DURATION: Duration = Duration::from_secs(8);
+/// Transient first-run shortcut hint lifetime; cleared as soon as an image opens.
+const FIRST_RUN_HINT_DURATION: Duration = Duration::from_secs(10);
+/// Grace period keeping immersive chrome reachable after the pointer leaves the top edge.
+const IMMERSIVE_REVEAL_HOLD: Duration = Duration::from_millis(1600);
 
 mod menu_actions {
     use gpui::actions;
@@ -377,6 +384,10 @@ struct ShellView {
     os_open_paths: Option<Arc<std::sync::Mutex<Vec<PathBuf>>>>,
     /// Immersive chrome is revealed while the pointer hovers near the top edge.
     immersive_reveal: bool,
+    /// Deadline after which immersive chrome hides again once the pointer leaves the top edge.
+    immersive_reveal_hold_until: Option<Instant>,
+    /// Expiry instant for the explicit `?` / first-run shortcut hint (UX-06).
+    shortcuts_hint_until: Option<Instant>,
     /// Time of the last fullscreen toggle, used to ignore native transition frames.
     immersive_toggle_at: Option<Instant>,
     /// Accumulator for wheel/trackpad image navigation.
@@ -432,7 +443,7 @@ struct ShellView {
 
 impl ShellView {
     fn new(state: ShellState, cache: IngestCache, cx: &mut Context<Self>) -> Self {
-        Self {
+        let mut view = Self {
             state,
             cache,
             open_epoch: 0,
@@ -452,6 +463,8 @@ impl ShellView {
             last_mouse_position: None,
             os_open_paths: None,
             immersive_reveal: false,
+            immersive_reveal_hold_until: None,
+            shortcuts_hint_until: Some(Instant::now() + FIRST_RUN_HINT_DURATION),
             immersive_toggle_at: None,
             scroll_accum: 0.0,
             last_scroll_step: None,
@@ -482,7 +495,9 @@ impl ShellView {
             canvas_fb_w: 0,
             canvas_fb_h: 0,
             focus_handle: cx.focus_handle(),
-        }
+        };
+        view.arm_shortcuts_hint_timer(cx);
+        view
     }
 
     /// Opens the native file/folder picker and opens the selection (⌘O / 打开 button).
@@ -903,6 +918,7 @@ impl ShellView {
             window.toggle_fullscreen();
             self.state.toggle_immersive();
             self.immersive_reveal = false;
+            self.immersive_reveal_hold_until = None;
             self.immersive_toggle_at = Some(Instant::now());
             cx.notify();
             return;
@@ -912,6 +928,7 @@ impl ShellView {
                 window.toggle_fullscreen();
                 self.state.set_immersive(false);
                 self.immersive_reveal = false;
+                self.immersive_reveal_hold_until = None;
                 self.immersive_toggle_at = Some(Instant::now());
                 cx.notify();
                 return;
@@ -956,6 +973,40 @@ impl ShellView {
         }
     }
 
+    /// Arms a timer that clears the current shortcut-hint deadline and notifies the view
+    /// so transient hints auto-dismiss even when the window is otherwise idle (UX-06).
+    fn arm_shortcuts_hint_timer(&mut self, cx: &mut Context<Self>) {
+        let Some(until) = self.shortcuts_hint_until else {
+            return;
+        };
+        let wait = until.saturating_duration_since(Instant::now());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |view, cx| {
+                if view
+                    .shortcuts_hint_until
+                    .is_some_and(|u| Instant::now() >= u)
+                {
+                    view.shortcuts_hint_until = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn trigger_shortcuts_hint(&mut self, cx: &mut Context<Self>) {
+        self.shortcuts_hint_until = Some(Instant::now() + SHORTCUTS_HINT_DURATION);
+        self.arm_shortcuts_hint_timer(cx);
+        cx.notify();
+    }
+
+    fn shortcuts_hint_active(&self) -> bool {
+        self.shortcuts_hint_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+
     /// Starts the asynchronous open pipeline for `path`: reduced preview first, then
     /// streamed tiles and EXIF off the critical path. A newer request bumps `open_epoch`
     /// so any older in-flight result is discarded instead of replacing the canvas.
@@ -987,6 +1038,7 @@ impl ShellView {
         self.edit_selection = None;
         self.edit_drag_start = None;
         self.edit_message = None;
+        self.shortcuts_hint_until = None;
         self.state.pending_crop_overlay = None;
         self.opening_path = Some(path.clone());
         self.state.set_selected_path(path.clone());
@@ -1562,6 +1614,15 @@ impl ShellView {
             }
             return;
         }
+        if event.keystroke.key == "?" || event.keystroke.key_char.as_deref() == Some("?") {
+            self.trigger_shortcuts_hint(cx);
+            return;
+        }
+        if event.keystroke.key == "escape" && self.shortcuts_hint_active() {
+            self.shortcuts_hint_until = None;
+            cx.notify();
+            return;
+        }
         if self.edit_tool.is_some() || self.state.pending_crop_overlay.is_some() {
             if event.keystroke.key == "escape" {
                 self.cancel_edit_tool(cx);
@@ -1636,11 +1697,44 @@ impl ShellView {
         self.last_mouse_position = Some(event.position);
         if self.state.immersive() {
             let y = event.position.y.to_f64() as f32;
-            let reveal = y <= theme::TITLEBAR_HEIGHT + theme::SPACE_3;
-            if reveal != self.immersive_reveal {
-                self.immersive_reveal = reveal;
-                cx.notify();
+            let now = Instant::now();
+            if y <= theme::TITLEBAR_HEIGHT + theme::SPACE_3 {
+                self.immersive_reveal_hold_until = None;
+                if !self.immersive_reveal {
+                    self.immersive_reveal = true;
+                    cx.notify();
+                }
+            } else if self.immersive_reveal {
+                let expired = self
+                    .immersive_reveal_hold_until
+                    .is_some_and(|until| now >= until);
+                if expired {
+                    self.immersive_reveal = false;
+                    self.immersive_reveal_hold_until = None;
+                    cx.notify();
+                } else if self.immersive_reveal_hold_until.is_none() {
+                    self.immersive_reveal_hold_until = Some(now + IMMERSIVE_REVEAL_HOLD);
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(IMMERSIVE_REVEAL_HOLD).await;
+                        this.update(cx, |view, cx| {
+                            if view.immersive_reveal
+                                && view
+                                    .immersive_reveal_hold_until
+                                    .is_some_and(|u| Instant::now() >= u)
+                            {
+                                view.immersive_reveal = false;
+                                view.immersive_reveal_hold_until = None;
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
             }
+        } else if self.immersive_reveal {
+            self.immersive_reveal = false;
+            self.immersive_reveal_hold_until = None;
         }
         if self.edit_drag_start.is_some() {
             if let Some(fb) = self.window_to_fb(event.position, true) {
@@ -2102,35 +2196,31 @@ impl ShellView {
         if self.state.immersive() && !self.immersive_reveal {
             return div().h(px(0.0)).into_any_element();
         }
+        // UX-06: dimensions / format / file size appear once here (the old top-left canvas
+        // chip is gone); long folder-scan statistics live in the thumbnail-strip header.
+        let position = self
+            .state
+            .strip()
+            .filter(|strip| !strip.is_empty())
+            .map(|strip| (strip.selected().map_or(0, |idx| idx + 1), strip.len()));
         let (title, subtitle) = match &self.state.info {
-            Some(info) => (
-                file_name(&info.path),
-                format!("{} × {} · {}", info.width, info.height, info.format),
-            ),
-            None => ("秒看".to_string(), "未打开图片".to_string()),
-        };
-        let subtitle = match self.state.strip() {
-            Some(strip) => {
-                let stats = strip.stats();
-                let summary = if stats.images == 0 {
-                    "没有支持的图片".to_string()
-                } else {
-                    let mut text =
-                        format!("{} 张 · {} 个文件夹", stats.images, stats.folders.max(1));
-                    if stats.skipped_unsupported > 0 {
-                        text.push_str(&format!(" · {} 个未显示", stats.skipped_unsupported));
-                    }
-                    if stats.unreadable_dirs > 0 {
-                        text.push_str(&format!(" · {} 个目录不可读", stats.unreadable_dirs));
-                    }
-                    if self.state.scan_scope() == ScanScope::Folder && stats.subfolders > 0 {
-                        text.push_str(&format!(" · 另有 {} 个子文件夹未扫描", stats.subfolders));
-                    }
-                    text
-                };
-                format!("{subtitle} · {summary}")
+            Some(info) => {
+                let size = format_bytes(info.bytes);
+                (
+                    file_name(&info.path),
+                    titlebar_subtitle(
+                        Some((
+                            info.width,
+                            info.height,
+                            info.format.as_str(),
+                            size.as_str(),
+                            self.frame_count,
+                        )),
+                        position,
+                    ),
+                )
             }
-            None => subtitle,
+            None => ("秒看".to_string(), titlebar_subtitle(None, position)),
         };
         div()
             .flex()
@@ -2171,19 +2261,6 @@ impl ShellView {
                     .flex_row()
                     .items_center()
                     .gap(px(theme::SPACE_2))
-                    .child(if self.state.sidebar_visible() {
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(theme::SPACE_2))
-                            .child(self.toolbar_button("fit", "适应", Command::Fit, cx))
-                            .child(self.toolbar_button("actual", "1:1", Command::ActualSize, cx))
-                            .child(self.toolbar_button("rotate", "旋转", Command::RotateCw, cx))
-                            .into_any_element()
-                    } else {
-                        div().into_any_element()
-                    })
                     .child(self.workspace_switch(cx))
                     .child(
                         div()
@@ -3583,6 +3660,24 @@ impl ShellView {
                 |this, _window, cx| this.cancel_edit_tool(cx),
             ));
         }
+        let row_view = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .child(self.sidebar_action(
+                "edit-rotate",
+                "旋转 R",
+                has_image,
+                cx,
+                |this, window, cx| this.dispatch(Command::RotateCw, window, cx),
+            ))
+            .child(self.sidebar_action(
+                "edit-shortcut-hint",
+                "快捷键 ?",
+                true,
+                cx,
+                |this, _window, cx| this.trigger_shortcuts_hint(cx),
+            ));
         let mut body = div()
             .flex()
             .flex_col()
@@ -3591,7 +3686,8 @@ impl ShellView {
             .child(row_redact)
             .child(row2)
             .child(row_contrast)
-            .child(row3);
+            .child(row3)
+            .child(row_view);
         if has_image {
             let crop_info = self
                 .state
@@ -3721,6 +3817,18 @@ impl ShellView {
     }
 
     fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let overlay_plan = OverlayInputs {
+            immersive: self.state.immersive(),
+            immersive_reveal: self.immersive_reveal,
+            workspace: self.prefs.workspace(),
+            has_image: self.state.info.is_some(),
+            preview_only: self.state.is_preview_only(),
+            has_error: self.state.render_error_summary().is_some()
+                || self.state.histogram_error().is_some(),
+            edit_tool_active: self.edit_tool.is_some(),
+            shortcut_hint_active: self.shortcuts_hint_active(),
+        }
+        .plan();
         let content: AnyElement = match &self.image {
             Some(image) => div()
                 .size_full()
@@ -3821,37 +3929,7 @@ impl ShellView {
             .on_scroll_wheel(cx.listener(Self::on_canvas_scroll_wheel))
             .child(content);
 
-        if let Some(info) = &self.state.info {
-            canvas = canvas.child(
-                div()
-                    .absolute()
-                    .top(px(theme::CANVAS_OVERLAY_INSET))
-                    .left(px(theme::CANVAS_OVERLAY_INSET))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h(px(theme::CONTROL_MD))
-                    .px(px(theme::SPACE_3))
-                    .rounded_md()
-                    .bg(rgb(theme::BG_PANEL))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
-                    .text_size(px(theme::TYPE_CAPTION))
-                    .font_family(theme::FONT_MONO)
-                    .text_color(rgb(theme::TEXT_SECONDARY))
-                    .child(format!(
-                        "{} × {} · {} · {}{}",
-                        info.width,
-                        info.height,
-                        info.format,
-                        format_bytes(info.bytes),
-                        self.frame_count
-                            .map(|frames| format!(" · {frames} 帧（首帧）"))
-                            .unwrap_or_default()
-                    )),
-            );
-        }
-        if self.state.is_preview_only() {
+        if overlay_plan.preview_badge {
             canvas = canvas.child(
                 div()
                     .absolute()
@@ -3872,7 +3950,7 @@ impl ShellView {
             );
         }
 
-        if self.state.info.is_some() && (!self.state.immersive() || self.immersive_reveal) {
+        if overlay_plan.zoom_pill {
             canvas = canvas.child(
                 div()
                     .id("canvas-zoom-pill")
@@ -3927,37 +4005,41 @@ impl ShellView {
             );
         }
 
-        let hint = match self.edit_tool {
-            Some(EditTool::Crop) => {
-                "裁剪：在图片上拖拽框选 · Enter / 点「应用裁剪」确认 · Esc 取消 · ⌘Z 撤销"
-                    .to_string()
-            }
-            Some(EditTool::Mosaic) => format!(
-                "马赛克（{}档 · U 换粗细）：拖拽区域松手打码 · 文字/密码请改用 B 黑条遮挡 · Esc 退出",
-                self.state.mosaic_level().label()
-            ),
-            Some(EditTool::Redact(RedactColor::Black)) => {
-                "黑条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · ⌘Z 撤销"
-                    .to_string()
-            }
-            Some(EditTool::Redact(RedactColor::White)) => {
-                "白条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · ⌘Z 撤销"
-                    .to_string()
-            }
-            None => {
-                "右上「编辑」打开工具 · C 裁剪 · M 马赛克 · B 黑条（防 AI 猜测） · 空格适应 · R 旋转"
-                    .to_string()
-            }
-        };
-        canvas.children(self.error_strip(cx)).child(
-            div()
-                .absolute()
-                .bottom(px(theme::CANVAS_OVERLAY_INSET))
-                .left(px(theme::CANVAS_OVERLAY_INSET))
-                .text_size(px(theme::TYPE_CAPTION))
-                .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                .child(hint),
-        )
+        if overlay_plan.shortcut_hint {
+            let hint = match self.edit_tool {
+                Some(EditTool::Crop) => {
+                    "裁剪：在图片上拖拽框选 · Enter / 点「应用裁剪」确认 · Esc 取消 · ⌘Z 撤销"
+                        .to_string()
+                }
+                Some(EditTool::Mosaic) => format!(
+                    "马赛克（{}档 · U 换粗细）：拖拽区域松手打码 · 文字/密码请改用 B 黑条遮挡 · Esc 退出",
+                    self.state.mosaic_level().label()
+                ),
+                Some(EditTool::Redact(RedactColor::Black)) => {
+                    "黑条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · ⌘Z 撤销"
+                        .to_string()
+                }
+                Some(EditTool::Redact(RedactColor::White)) => {
+                    "白条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · ⌘Z 撤销"
+                        .to_string()
+                }
+                None => "空格适应 · 1 原尺寸 · R 旋转 · C 裁剪 · M 马赛克 · B 黑条 · Tab 详情 · Esc 隐藏提示"
+                    .to_string(),
+            };
+            canvas = canvas.child(
+                div()
+                    .absolute()
+                    .bottom(px(theme::CANVAS_OVERLAY_INSET))
+                    .left(px(theme::CANVAS_OVERLAY_INSET))
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .child(hint),
+            );
+        }
+        if overlay_plan.error_strip {
+            canvas = canvas.children(self.error_strip(cx));
+        }
+        canvas
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4186,6 +4268,21 @@ impl ShellView {
         };
 
         let vertical = self.state.strip_position().is_vertical();
+        // UX-06: long folder-scan statistics moved out of the titlebar to the strip header.
+        let scan_summary_el: AnyElement = if !vertical && stats.images > 0 {
+            div()
+                .max_w(px(theme::THUMBNAIL_LABEL_WIDTH * 3.0))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(theme::TYPE_MICRO))
+                .text_color(rgb(theme::TEXT_TERTIARY))
+                .child(strip_scan_summary(stats, self.state.scan_scope()))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
         let label = div()
             .flex()
             .flex_col()
@@ -4387,7 +4484,8 @@ impl ShellView {
             .border_color(rgb(theme::BORDER_SUBTLE))
             .p(px(theme::THUMBNAIL_PADDING))
             .child(label)
-            .child(body);
+            .child(body)
+            .child(scan_summary_el);
         strip_div = if vertical {
             strip_div
                 .flex_col()
@@ -4540,6 +4638,7 @@ impl Render for ShellView {
         if self.immersive_toggle_at.is_none() && window.is_fullscreen() != self.state.immersive() {
             self.state.set_immersive(window.is_fullscreen());
             self.immersive_reveal = false;
+            self.immersive_reveal_hold_until = None;
         }
 
         let scale = window.scale_factor();

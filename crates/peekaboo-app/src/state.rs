@@ -12,9 +12,9 @@ use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
 pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
     Adjust, AdjustLut, Budget, EditOp, EditRect, ExifData, Framebuffer, Histogram, ImageInfo,
-    IngestCache, IngestFirstFrame, PreparedImage, Profile, RedactColor, ThumbnailCacheStats,
-    ThumbnailImage, ThumbnailStrip, TileGrid, TileRenderError, Viewport, ingest_first_frame,
-    inspect, read_exif,
+    IngestCache, IngestFirstFrame, PreparedImage, Profile, RedactColor, StripScanStats,
+    ThumbnailCacheStats, ThumbnailImage, ThumbnailStrip, TileGrid, TileRenderError, Viewport,
+    ingest_first_frame, inspect, read_exif,
 };
 
 /// Neutral edit parameters (no brightness/contrast change, colour kept).
@@ -184,6 +184,120 @@ pub struct WorkspaceLayout {
     pub grouping: Grouping,
     /// `None` keeps the current scan scope (no re-scan triggered).
     pub scan_scope: Option<ScanScope>,
+}
+
+/// Input snapshot for deciding which widgets float over image pixels (UX-06).
+///
+/// Pure value type so overlay visibility across normal / immersive / edit / preset
+/// states is unit-testable without constructing a GPUI window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayInputs {
+    pub immersive: bool,
+    /// True while the pointer hovers the top screen edge (plus its grace period).
+    pub immersive_reveal: bool,
+    /// Active workspace preset highlight; `None` for custom / manually tweaked layouts.
+    pub workspace: Option<Workspace>,
+    pub has_image: bool,
+    pub preview_only: bool,
+    pub has_error: bool,
+    pub edit_tool_active: bool,
+    /// Explicit `?` hint (or first-run hint) that has not yet auto-dismissed.
+    pub shortcut_hint_active: bool,
+}
+
+/// Resolved visibility of every overlay above canvas pixels plus the titlebar (UX-06).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayPlan {
+    pub chrome_visible: bool,
+    /// Bottom-right pill (`−` / percentage / `+` / `1:1` / `适应`) — the single zoom surface.
+    pub zoom_pill: bool,
+    pub preview_badge: bool,
+    pub error_strip: bool,
+    pub shortcut_hint: bool,
+}
+
+impl OverlayInputs {
+    pub fn plan(self) -> OverlayPlan {
+        let chrome_visible = !self.immersive || self.immersive_reveal;
+        if !chrome_visible {
+            // Immersive with pointer away from the top edge: zero canvas overlays.
+            return OverlayPlan {
+                chrome_visible,
+                zoom_pill: false,
+                preview_badge: false,
+                error_strip: false,
+                shortcut_hint: false,
+            };
+        }
+        match self.workspace {
+            Some(Workspace::Simple) => OverlayPlan {
+                // 简洁: completely clean canvas, no floating widgets over pixels.
+                chrome_visible,
+                zoom_pill: false,
+                preview_badge: false,
+                error_strip: false,
+                shortcut_hint: false,
+            },
+            Some(Workspace::Browse) => OverlayPlan {
+                // 浏览: only the zoom pill and active error strip over pixels.
+                chrome_visible,
+                zoom_pill: self.has_image,
+                preview_badge: false,
+                error_strip: self.has_error,
+                shortcut_hint: false,
+            },
+            None => OverlayPlan {
+                // Custom / normal layout: one zoom surface, transient preview badge,
+                // active error strip, and shortcut hints only for tools or `?`.
+                chrome_visible,
+                zoom_pill: self.has_image,
+                preview_badge: self.has_image && self.preview_only,
+                error_strip: self.has_error,
+                shortcut_hint: self.edit_tool_active || self.shortcut_hint_active,
+            },
+        }
+    }
+}
+
+/// Short titlebar subtitle (UX-06): image dimensions / format / size appear once here
+/// (replacing the old top-left canvas chip), with only a short strip position summary.
+/// Long folder-scan statistics belong to [`strip_scan_summary`], not the titlebar.
+pub fn titlebar_subtitle(
+    image_meta: Option<(u32, u32, &str, &str, Option<usize>)>,
+    position: Option<(usize, usize)>,
+) -> String {
+    let mut text = match image_meta {
+        Some((width, height, format, size, frames)) => {
+            let mut text = format!("{width} × {height} · {format} · {size}");
+            if let Some(frames) = frames.filter(|count| *count > 1) {
+                text.push_str(&format!(" · {frames} 帧"));
+            }
+            text
+        }
+        None => "未打开图片".to_string(),
+    };
+    if let Some((index, total)) = position.filter(|(_, total)| *total > 0) {
+        text.push_str(&format!(" · {index}/{total}"));
+    }
+    text
+}
+
+/// Folder-scan statistics moved off the titlebar / canvas into the strip header (UX-06).
+pub fn strip_scan_summary(stats: StripScanStats, scan_scope: ScanScope) -> String {
+    if stats.images == 0 {
+        return "没有支持的图片".to_string();
+    }
+    let mut text = format!("{} 张 · {} 个文件夹", stats.images, stats.folders.max(1));
+    if stats.skipped_unsupported > 0 {
+        text.push_str(&format!(" · {} 个未显示", stats.skipped_unsupported));
+    }
+    if stats.unreadable_dirs > 0 {
+        text.push_str(&format!(" · {} 个目录不可读", stats.unreadable_dirs));
+    }
+    if scan_scope == ScanScope::Folder && stats.subfolders > 0 {
+        text.push_str(&format!(" · 另有 {} 个子文件夹未扫描", stats.subfolders));
+    }
+    text
 }
 
 /// How wheel and trackpad gestures are interpreted on the canvas.
@@ -3294,5 +3408,190 @@ mod tests {
         // Preset commands are dispatched by the shell, not state.apply.
         assert!(!state.apply(Command::WorkspaceSimple));
         assert!(!state.apply(Command::WorkspaceBrowse));
+    }
+
+    #[test]
+    fn overlay_plan_normal_view_hides_persistent_hint_and_dedupes_zoom() {
+        let base = OverlayInputs {
+            immersive: false,
+            immersive_reveal: false,
+            workspace: None,
+            has_image: true,
+            preview_only: false,
+            has_error: false,
+            edit_tool_active: false,
+            shortcut_hint_active: false,
+        };
+        let normal = base.plan();
+        assert!(normal.chrome_visible);
+        assert!(normal.zoom_pill, "single bottom-right zoom pill stays");
+        assert!(!normal.preview_badge);
+        assert!(!normal.error_strip);
+        assert!(
+            !normal.shortcut_hint,
+            "no permanent shortcut hint on image pixels"
+        );
+
+        // Preview badge shows only while preview tiles are still being prepared.
+        assert!(
+            OverlayInputs {
+                preview_only: true,
+                ..base
+            }
+            .plan()
+            .preview_badge
+        );
+        assert!(
+            !base.plan().preview_badge,
+            "badge gone once full tiles are ready"
+        );
+
+        // Explicit `?` hint or active edit tool reveals the shortcut hint.
+        assert!(
+            OverlayInputs {
+                shortcut_hint_active: true,
+                ..base
+            }
+            .plan()
+            .shortcut_hint
+        );
+        assert!(
+            OverlayInputs {
+                edit_tool_active: true,
+                ..base
+            }
+            .plan()
+            .shortcut_hint
+        );
+
+        // Error strip appears only for active errors.
+        assert!(
+            OverlayInputs {
+                has_error: true,
+                ..base
+            }
+            .plan()
+            .error_strip
+        );
+
+        // No image -> no zoom pill even in custom layout.
+        assert!(
+            !OverlayInputs {
+                has_image: false,
+                ..base
+            }
+            .plan()
+            .zoom_pill
+        );
+    }
+
+    #[test]
+    fn overlay_plan_immersive_hides_everything_until_top_edge_reveal() {
+        for workspace in [None, Some(Workspace::Simple), Some(Workspace::Browse)] {
+            for edit_tool_active in [false, true] {
+                let hidden = OverlayInputs {
+                    immersive: true,
+                    immersive_reveal: false,
+                    workspace,
+                    has_image: true,
+                    preview_only: true,
+                    has_error: true,
+                    edit_tool_active,
+                    shortcut_hint_active: true,
+                }
+                .plan();
+                assert!(!hidden.chrome_visible);
+                assert!(!hidden.zoom_pill);
+                assert!(!hidden.preview_badge);
+                assert!(!hidden.error_strip);
+                assert!(!hidden.shortcut_hint);
+
+                let revealed = OverlayInputs {
+                    immersive_reveal: true,
+                    ..OverlayInputs {
+                        immersive: true,
+                        immersive_reveal: false,
+                        workspace,
+                        has_image: true,
+                        preview_only: true,
+                        has_error: true,
+                        edit_tool_active,
+                        shortcut_hint_active: true,
+                    }
+                }
+                .plan();
+                assert!(revealed.chrome_visible, "top-edge pointer reveals chrome");
+                assert_eq!(revealed.zoom_pill, workspace != Some(Workspace::Simple));
+            }
+        }
+    }
+
+    #[test]
+    fn overlay_plan_presets_match_simple_and_browse_contracts() {
+        let inputs = OverlayInputs {
+            immersive: false,
+            immersive_reveal: false,
+            workspace: Some(Workspace::Simple),
+            has_image: true,
+            preview_only: true,
+            has_error: true,
+            edit_tool_active: true,
+            shortcut_hint_active: true,
+        };
+        let simple = inputs.plan();
+        assert!(!simple.zoom_pill);
+        assert!(!simple.preview_badge);
+        assert!(!simple.error_strip);
+        assert!(!simple.shortcut_hint);
+        assert!(!Workspace::Simple.layout().strip_visible);
+        assert!(!Workspace::Simple.layout().tree_visible);
+
+        let browse = OverlayInputs {
+            workspace: Some(Workspace::Browse),
+            ..inputs
+        }
+        .plan();
+        assert!(browse.chrome_visible);
+        assert!(browse.zoom_pill);
+        assert!(browse.error_strip);
+        assert!(!browse.preview_badge);
+        assert!(
+            !browse.shortcut_hint,
+            "浏览 shows no persistent or tool shortcut hint over pixels"
+        );
+    }
+
+    #[test]
+    fn titlebar_subtitle_and_strip_summary_separate_short_and_long_stats() {
+        let subtitle =
+            titlebar_subtitle(Some((6000, 4000, "JPEG", "12.5 MB", None)), Some((3, 42)));
+        assert_eq!(subtitle, "6000 × 4000 · JPEG · 12.5 MB · 3/42");
+        assert!(!subtitle.contains("未显示"));
+        assert!(!subtitle.contains("子文件夹"));
+        assert!(!subtitle.contains("个文件夹"));
+
+        let anim = titlebar_subtitle(Some((800, 600, "GIF", "4 MB", Some(12))), None);
+        assert_eq!(anim, "800 × 600 · GIF · 4 MB · 12 帧");
+        assert_eq!(titlebar_subtitle(None, Some((0, 5))), "未打开图片 · 0/5");
+
+        let stats = StripScanStats {
+            images: 42,
+            folders: 3,
+            subfolders: 7,
+            skipped_unsupported: 4,
+            unreadable_dirs: 1,
+        };
+        let summary = strip_scan_summary(stats, ScanScope::Folder);
+        assert!(summary.contains("42 张"));
+        assert!(summary.contains("3 个文件夹"));
+        assert!(summary.contains("4 个未显示"));
+        assert!(summary.contains("1 个目录不可读"));
+        assert!(summary.contains("7 个子文件夹未扫描"));
+        // Recursive scope hides the "unscanned subfolders" suffix.
+        assert!(!strip_scan_summary(stats, ScanScope::Recursive).contains("子文件夹未扫描"));
+        assert_eq!(
+            strip_scan_summary(StripScanStats::default(), ScanScope::Folder),
+            "没有支持的图片"
+        );
     }
 }

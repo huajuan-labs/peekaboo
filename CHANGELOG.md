@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+- Unobstructed viewing chrome (UX-06): the top-left canvas info chip is removed and image dimensions / format / file size appear once in the titlebar subtitle (long folder-scan statistics moved to the thumbnail-strip header). The duplicate 适应 / 1:1 / 旋转 row in the titlebar is removed, leaving one zoom surface (the bottom-right pill); 旋转 remains on the menu, `R` shortcut and a new edit-sidebar button. The permanent bottom-left shortcut hint is gone in normal viewing — it appears only for active edit tools or on `?` (an 8 s auto-dismissing hint; Esc also dismisses it, plus a 10 s first-run hint cleared on first open). Immersive mode now hides every canvas overlay (zoom pill, preview badge, hint and error strip) until the pointer reaches the top edge, with a 1.6 s grace period to click revealed controls; the preview badge still disappears automatically once full tiles are installed. Presets: 简洁 hides all canvas overlays, thumbnail strip and left folder tree, and 浏览 shows only the zoom pill and active error strip (right-hand Tab inspector stays independent per UX-03). Overlay decisions are modelled by pure `OverlayInputs::plan` with unit tests, and `titlebar_subtitle` / `strip_scan_summary` are unit tested.
+
 ## [0.1.0] - 2026-12-25
 
 First public release under Apache-2.0 (the earlier MIT-era `v0.1.0` tag and release were retired before the repository went public).

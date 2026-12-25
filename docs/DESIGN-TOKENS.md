@@ -124,7 +124,7 @@ Line heights **16, 18 and 20** come from the draft; **20 (`type-heading`), 24 (`
 | `settings-nav-width` | 180 | Preferences navigation column |
 | `thumbnail-strip-height` | 96 | Bottom strip, spans the **full window width** beneath the canvas and the sidebar (main row is `canvas + sidebar`, the strip is a sibling below it) |
 | `canvas-padding` | 40 | Space between viewport edge and the image |
-| `canvas-overlay-inset` | 16 | Info chip (top-left) and hint text (bottom-left) |
+| `canvas-overlay-inset` | 16 | Bottom-right zoom pill, top-right preview badge and transient hint / error overlays |
 
 The draft's main window is `title bar` → `main (canvas + sidebar)` → full-width `thumbnail strip`. The viewer's sidebar is 300 wide; switching to the AI panel swaps it for a 360-wide panel on the same right edge (canvas narrows by 60px).
 
