@@ -13,6 +13,7 @@ mod macos_imageio;
 mod pinch;
 mod plugins;
 mod prefs;
+mod scan_cache;
 mod settings;
 mod source_tree;
 mod state;

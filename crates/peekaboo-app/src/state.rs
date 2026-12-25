@@ -2960,6 +2960,68 @@ mod tests {
     }
 
     #[test]
+    fn scope_switch_reselects_cached_strip_without_touching_the_viewport() {
+        // UX-07: cached path lists rebuild a fresh ThumbnailStrip; install_strip must
+        // re-select the open image and leave zoom/pan untouched, degrading gracefully
+        // when the active image is outside the newly selected scope.
+        let dir = temp_dir("scope-switch");
+        let mut state = ShellState::new(Profile::Lean);
+        state.set_folder(&dir);
+        state.set_selected_path(dir.join("b.jpg"));
+        state.viewport = Viewport {
+            zoom: 2.5,
+            center_x: 37.0,
+            center_y: 19.0,
+            rotation: Default::default(),
+        };
+        let viewport = state.viewport;
+
+        let folder = ThumbnailStrip::from_names(
+            &dir,
+            vec!["a.jpg".to_string(), "b.jpg".to_string()],
+            64,
+            1024 * 1024,
+        );
+        state.install_strip(folder);
+        assert_eq!(state.selected_thumbnail_path(), Some(dir.join("b.jpg")));
+        assert_eq!(state.strip().unwrap().selected(), Some(1));
+        assert_eq!(state.viewport, viewport);
+
+        // Rebuilt recursive strip restores cached enumeration stats and selection.
+        let stats = StripScanStats {
+            images: 3,
+            folders: 2,
+            skipped_unsupported: 2,
+            unreadable_dirs: 1,
+            ..StripScanStats::default()
+        };
+        let mut recursive = ThumbnailStrip::from_names(
+            &dir,
+            vec![
+                "a.jpg".to_string(),
+                "b.jpg".to_string(),
+                "sub/c.jpg".to_string(),
+            ],
+            64,
+            1024 * 1024,
+        );
+        recursive.set_stats(stats);
+        state.mark_strip_error("stale error");
+        state.install_strip(recursive);
+        assert_eq!(state.strip().unwrap().stats(), stats);
+        assert_eq!(state.selected_thumbnail_path(), Some(dir.join("b.jpg")));
+        assert_eq!(state.strip_error(), None);
+        assert_eq!(state.viewport, viewport);
+
+        // A scope that does not contain the open image simply has no selection.
+        let narrow = ThumbnailStrip::from_names(&dir, vec!["a.jpg".to_string()], 64, 1024 * 1024);
+        state.install_strip(narrow);
+        assert_eq!(state.strip().unwrap().selected(), None);
+        assert_eq!(state.selected_thumbnail_path(), None);
+        assert_eq!(state.viewport, viewport);
+    }
+
+    #[test]
     fn opening_a_missing_file_records_an_error_for_the_canvas() {
         let dir = temp_dir("missing");
         let cache_root = temp_dir("missing-cache");

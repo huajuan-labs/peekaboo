@@ -32,6 +32,7 @@ use crate::macos_imageio;
 use crate::parent_dir;
 use crate::pinch;
 use crate::plugins;
+use crate::scan_cache::{CachedScan, ScanCache, ScanKey, SpotlightCache};
 use crate::settings::{self, SettingsSection};
 use crate::source_tree::{SourceTree, TreeRow};
 use crate::state::zoom_factor_from_magnification;
@@ -371,6 +372,10 @@ struct ShellView {
     strip_requested: Option<(PathBuf, ScanScope)>,
     /// Bumped for every new folder scan so stale async results are ignored.
     strip_epoch: u64,
+    /// Bounded path-list caches and explicit scan feedback (UX-07).
+    scan_cache: ScanCache,
+    spotlight_cache: SpotlightCache,
+    scan_status: Option<String>,
     /// Prepared tile directory whose histogram is in flight (or already computed).
     histogram_requested: Option<PathBuf>,
     /// Bumped for every opened image so stale histogram results are ignored.
@@ -466,6 +471,9 @@ impl ShellView {
             failed_thumbs: HashSet::new(),
             strip_requested: None,
             strip_epoch: 0,
+            scan_cache: ScanCache::default(),
+            spotlight_cache: SpotlightCache::default(),
+            scan_status: None,
             histogram_requested: None,
             histogram_epoch: 0,
             reveal_selection: false,
@@ -561,6 +569,7 @@ impl ShellView {
             self.record_recent_path(&dir);
             self.state.set_folder(&dir);
             self.strip_requested = None;
+            self.strip_epoch = self.strip_epoch.wrapping_add(1);
             let scan = match self.state.scan_scope() {
                 ScanScope::Folder => StripScan::Folder,
                 _ => StripScan::Recursive,
@@ -582,6 +591,7 @@ impl ShellView {
                 if self.state.folder() != Some(parent.as_path()) {
                     self.state.set_folder(&parent);
                     self.strip_requested = None;
+                    self.strip_epoch = self.strip_epoch.wrapping_add(1);
                 }
             }
             self.request_open(file, cx);
@@ -872,16 +882,32 @@ impl ShellView {
         }
     }
 
-    /// Changes the strip scan scope from the settings dialog; re-scans on next frame.
+    /// Changes the strip scan scope; clicking the active 全盘图库 refreshes it (UX-07).
     fn apply_scan_scope(&mut self, scope: ScanScope, window: &Window, cx: &mut Context<Self>) {
-        if self.state.scan_scope() != scope {
-            self.state.set_scan_scope(scope);
-            self.prefs.workspace = None;
-            self.state.invalidate_strip();
-            self.strip_requested = None;
-            self.sync_prefs(window);
-            cx.notify();
+        if self.state.scan_scope() == scope {
+            if scope == ScanScope::Library {
+                self.refresh_scan_cache(cx);
+            }
+            return;
         }
+        self.state.set_scan_scope(scope);
+        self.prefs.workspace = None;
+        self.state.invalidate_strip();
+        self.strip_requested = None;
+        self.strip_epoch = self.strip_epoch.wrapping_add(1);
+        self.sync_prefs(window);
+        cx.notify();
+    }
+
+    /// Drops cached path lists and re-scans the active scope (e.g. for newly added
+    /// images in Spotlight) without blanking the current image or canvas.
+    fn refresh_scan_cache(&mut self, cx: &mut Context<Self>) {
+        self.scan_cache.clear();
+        self.spotlight_cache.invalidate();
+        self.state.invalidate_strip();
+        self.strip_requested = None;
+        self.strip_epoch = self.strip_epoch.wrapping_add(1);
+        cx.notify();
     }
 
     fn apply_grouping(&mut self, grouping: Grouping, window: &Window, cx: &mut Context<Self>) {
@@ -916,6 +942,7 @@ impl ShellView {
         if scope_changed {
             self.state.invalidate_strip();
             self.strip_requested = None;
+            self.strip_epoch = self.strip_epoch.wrapping_add(1);
         }
         self.reveal_selection = true;
         self.prefs.set_workspace(workspace);
@@ -954,6 +981,7 @@ impl ShellView {
         self.source_tree = None;
         self.state.invalidate_strip();
         self.strip_requested = None;
+        self.strip_epoch = self.strip_epoch.wrapping_add(1);
         self.reveal_selection = true;
         self.prefs.reset_view_settings();
         self.last_prefs_save = Some(Instant::now());
@@ -1053,6 +1081,7 @@ impl ShellView {
             if command == Command::CycleScanScope {
                 self.state.invalidate_strip();
                 self.strip_requested = None;
+                self.strip_epoch = self.strip_epoch.wrapping_add(1);
             }
             if self.state.needs_render()
                 && let Some(dirty) = self.state.render_frame()
@@ -1513,53 +1542,103 @@ impl ShellView {
         win_w: f32,
         win_h: f32,
     ) {
+        // Any invalidation that cancelled an in-flight scan clears the transient status.
+        if self.strip_requested.is_none() && self.scan_status.is_some() {
+            self.scan_status = None;
+        }
         let scope = self.state.scan_scope();
+        let thumb_px = self.state.thumbnail_px();
+        let quota = self.state.thumbnail_quota_bytes();
         if let Some(dir) = self.state.folder().map(Path::to_path_buf)
             && self.state.strip().is_none()
             && self.state.strip_error().is_none()
             && self.strip_requested.as_ref() != Some(&(dir.clone(), scope))
         {
-            self.strip_requested = Some((dir.clone(), scope));
-            self.strip_epoch = self.strip_epoch.wrapping_add(1);
-            let epoch = self.strip_epoch;
-            self.pending_thumbs.clear();
-            self.failed_thumbs.clear();
-            let px = self.state.thumbnail_px();
-            let quota = self.state.thumbnail_quota_bytes();
-            let task = cx.spawn(async move |this, cx| {
-                let opened = cx
-                    .background_executor()
-                    .spawn(async move {
-                        match scope {
-                            ScanScope::Folder => {
-                                ThumbnailStrip::open_with(&dir, StripScan::Folder, px, quota)
-                                    .map_err(|err| err.to_string())
+            let cached = match scope {
+                ScanScope::Library => self.spotlight_cache.get(Instant::now()),
+                _ => self.scan_cache.get(&ScanKey::new(&dir, scope)),
+            };
+            if let Some(cached) = cached {
+                // Cache hit: restore without re-enumeration or mdfind. install_strip
+                // re-selects the current image, so zoom/pan/canvas are untouched.
+                let root = if scope == ScanScope::Library {
+                    Path::new("/")
+                } else {
+                    dir.as_path()
+                };
+                let mut strip =
+                    ThumbnailStrip::from_names(root, cached.names.clone(), thumb_px, quota);
+                strip.set_stats(cached.stats);
+                self.state.install_strip(strip);
+                self.reveal_selection = true;
+                self.strip_requested = None;
+                self.scan_status = None;
+                self.strip_epoch = self.strip_epoch.wrapping_add(1);
+                self.pending_thumbs.clear();
+                self.failed_thumbs.clear();
+                cx.notify();
+            } else {
+                self.strip_requested = Some((dir.clone(), scope));
+                self.strip_epoch = self.strip_epoch.wrapping_add(1);
+                let epoch = self.strip_epoch;
+                self.scan_status = Some(format!("正在扫描…{}", scope.label()));
+                self.pending_thumbs.clear();
+                self.failed_thumbs.clear();
+                let bg_dir = dir.clone();
+                let task = cx.spawn(async move |this, cx| {
+                    let opened = cx
+                        .background_executor()
+                        .spawn(async move {
+                            match scope {
+                                ScanScope::Folder => ThumbnailStrip::open_with(
+                                    &bg_dir,
+                                    StripScan::Folder,
+                                    thumb_px,
+                                    quota,
+                                )
+                                .map_err(|err| err.to_string()),
+                                ScanScope::Recursive => ThumbnailStrip::open_with(
+                                    &bg_dir,
+                                    StripScan::Recursive,
+                                    thumb_px,
+                                    quota,
+                                )
+                                .map_err(|err| err.to_string()),
+                                ScanScope::Library => Ok(spotlight_images(thumb_px, quota)),
                             }
-                            ScanScope::Recursive => {
-                                ThumbnailStrip::open_with(&dir, StripScan::Recursive, px, quota)
-                                    .map_err(|err| err.to_string())
-                            }
-                            ScanScope::Library => Ok(spotlight_images(px, quota)),
+                        })
+                        .await;
+                    this.update(cx, |view, cx| {
+                        if view.strip_epoch != epoch {
+                            return;
                         }
+                        view.strip_requested = None;
+                        view.scan_status = None;
+                        match opened {
+                            Ok(strip) => {
+                                let cached = CachedScan::from_strip(&strip);
+                                match scope {
+                                    ScanScope::Library => {
+                                        view.spotlight_cache.insert(cached, Instant::now());
+                                    }
+                                    _ => view.scan_cache.insert_if_fresh(
+                                        ScanKey::new(&dir, scope),
+                                        cached,
+                                        epoch,
+                                        view.strip_epoch,
+                                    ),
+                                }
+                                view.state.install_strip(strip);
+                                view.reveal_selection = true;
+                            }
+                            Err(err) => view.state.mark_strip_error(err),
+                        }
+                        cx.notify();
                     })
-                    .await;
-                this.update(cx, |view, cx| {
-                    if view.strip_epoch != epoch {
-                        return;
-                    }
-                    view.strip_requested = None;
-                    match opened {
-                        Ok(strip) => {
-                            view.state.install_strip(strip);
-                            view.reveal_selection = true;
-                        }
-                        Err(err) => view.state.mark_strip_error(err),
-                    }
-                    cx.notify();
-                })
-                .ok();
-            });
-            task.detach();
+                    .ok();
+                });
+                task.detach();
+            }
         }
 
         let viewport_len = self.strip_viewport(win_w, win_h);
@@ -2110,6 +2189,7 @@ impl ShellView {
         }
         self.state.set_folder(&dir);
         self.strip_requested = None;
+        self.strip_epoch = self.strip_epoch.wrapping_add(1);
         if let Some(tree) = &mut self.source_tree {
             tree.set_selected(&dir);
         }
@@ -2355,6 +2435,49 @@ impl ShellView {
             .into_any_element()
     }
 
+    /// Explicit scan progress / refresh affordance beside the scope switch (UX-07).
+    /// While a scan is running it names the scope; in 全盘图库 a persistent 刷新
+    /// action re-runs mdfind for newly added images even after the TTL expires.
+    fn scan_feedback(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(status) = &self.scan_status {
+            return div()
+                .flex()
+                .items_center()
+                .h(px(theme::CONTROL_LG))
+                .px(px(theme::SPACE_2))
+                .rounded_sm()
+                .text_size(px(theme::TYPE_MICRO))
+                .text_color(rgb(theme::TEXT_SECONDARY))
+                .child(status.clone())
+                .into_any_element();
+        }
+        if self.state.scan_scope() == ScanScope::Library {
+            return div()
+                .id("titlebar-scan-refresh")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(theme::CONTROL_LG))
+                .px(px(theme::SPACE_2))
+                .rounded_sm()
+                .cursor_pointer()
+                .text_size(px(theme::TYPE_MICRO))
+                .text_color(rgb(theme::TEXT_SECONDARY))
+                .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                    this.refresh_scan_cache(cx);
+                }))
+                .child(if self.spotlight_cache.is_valid(Instant::now()) {
+                    "刷新"
+                } else {
+                    "重新扫描"
+                })
+                .into_any_element();
+        }
+        div().into_any_element()
+    }
+
     fn titlebar(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.state.immersive() && !self.immersive_reveal {
             return div().h(px(0.0)).into_any_element();
@@ -2453,6 +2576,7 @@ impl ShellView {
                             .child("目录"),
                     )
                     .child(self.scope_switch(cx))
+                    .child(self.scan_feedback(cx))
                     .child(self.open_button("titlebar-open", "打开", false, cx))
                     .child(
                         div()
@@ -3487,8 +3611,10 @@ impl ShellView {
 
     fn refresh_strip_after_export(&mut self) {
         if self.state.folder().is_some() {
+            self.scan_cache.clear();
             self.state.invalidate_strip();
             self.strip_requested = None;
+            self.strip_epoch = self.strip_epoch.wrapping_add(1);
         }
     }
 
@@ -4464,6 +4590,7 @@ impl ShellView {
                     .strip_error()
                     .map(|err| format!("无法读取文件夹：{err}")),
             ),
+            None if self.scan_status.is_some() => ("0 / 0".to_string(), self.scan_status.clone()),
             None if self.state.folder().is_some() => {
                 ("0 / 0".to_string(), Some("读取文件夹…".to_string()))
             }

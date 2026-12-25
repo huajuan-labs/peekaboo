@@ -372,6 +372,11 @@ impl ThumbnailStrip {
         self.stats
     }
 
+    /// Restores an enumeration summary for a strip rebuilt from cached names.
+    pub fn set_stats(&mut self, stats: StripScanStats) {
+        self.stats = stats;
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
