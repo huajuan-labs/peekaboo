@@ -1522,7 +1522,13 @@ title = "Windows OCR sidecar using offline Windows.Media.Ocr (no model download)
 milestone = "M4"
 area = "dist"
 priority = "P1"
-status = "open"
+status = "done"
+session = "mac-main-wb"
+verified_at = "2026-12-25"
+verified_head = "fc05fc0"
+done_at = "2026-12-25"
+commit = "fc05fc0"
+notes = "packs/ocr-windows C# 5 sidecar using Windows.Media.Ocr (OcrEngine), no model download/network/third-party runtime; build.ps1 compiles with Windows-bundled csc.exe+Windows.winmd and installs via --from-local; MCP discovery and new peekaboo ocr alias resolve .exe; docs/PACKS.md platform matrix + CLI/AGENT-NATIVE/SKILL/CHANGELOG/ROADMAP; audit.py M4-05 check; cli/mcp/packs tests, clippy, fmt, audit green; Windows runtime verification still requires a Windows host"
 source = "docs/DESIGN-REVIEW-2026-12-24.md §7; packs/ocr is macOS-only"
 acceptance = [
   "packs/ocr-windows implements the peekaboo-ocr <PATH> -> JSON contract on Windows without network or model downloads",
