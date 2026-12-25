@@ -88,7 +88,7 @@ Full evidence, consequences and recommendations: [docs/DESIGN-REVIEW-2026-12-24.
 - [ ] Reduce GPU upload churn: partial texture update or frame coalescing (M1-22, P1)
 - [ ] Create the window first, load image/EXIF/histogram asynchronously; amend per-platform targets (M1-23, P1)
 - [x] MCP parity: `exif`, `histogram`, `formats` read tools, opt-in `batch`, tool annotations (M2-14, P1)
-- [ ] Windows OCR sidecar using offline `Windows.Media.Ocr` (M4-05, P1)
+- [x] Windows OCR sidecar using offline `Windows.Media.Ocr` (M4-05, P1): `packs/ocr-windows/`, `peekaboo ocr` alias, per-platform availability matrix
 - [ ] Documentation truth pass and known-limitations section (INF-06, P1)
 
 ## Code review follow-ups (2026-12-24)

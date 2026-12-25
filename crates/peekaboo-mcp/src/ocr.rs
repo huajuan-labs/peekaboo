@@ -12,8 +12,12 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
-pub const SIDECAR_NAME: &str = "peekaboo-ocr";
 pub const SIDECAR_ENV: &str = "PEEKABOO_OCR_BIN";
+/// Executable filename on the host platform (Windows needs the `.exe` extension).
+#[cfg(target_os = "windows")]
+pub const SIDECAR_FILE: &str = "peekaboo-ocr.exe";
+#[cfg(not(target_os = "windows"))]
+pub const SIDECAR_FILE: &str = "peekaboo-ocr";
 
 /// Sidecar binaries resolved at startup.
 #[derive(Debug, Clone, Default)]
@@ -26,13 +30,13 @@ impl Sidecars {
     pub fn from_env() -> Self {
         let ocr = std::env::var_os(SIDECAR_ENV)
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("PATH").and_then(|path| find_in_path(SIDECAR_NAME, &path)))
+            .or_else(|| std::env::var_os("PATH").and_then(|path| find_in_path(SIDECAR_FILE, &path)))
             .or_else(installed_ocr_pack);
         Self { ocr }
     }
 }
 
-/// Returns the newest installed `ocr/<version>/peekaboo-ocr` executable, if any.
+/// Returns the newest installed `ocr/<version>/<SIDECAR_FILE>` executable, if any.
 /// Purely local filesystem discovery: no manifest lookup, no network, no spawn.
 fn installed_ocr_pack() -> Option<PathBuf> {
     let root = std::env::var_os("PEEKABOO_PACKS_DIR")
@@ -59,10 +63,14 @@ fn installed_ocr_pack() -> Option<PathBuf> {
 }
 
 fn installed_ocr_pack_in(root: &Path) -> Option<PathBuf> {
+    installed_ocr_pack_in_with_name(root, SIDECAR_FILE)
+}
+
+fn installed_ocr_pack_in_with_name(root: &Path, filename: &str) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = std::fs::read_dir(root.join("ocr"))
         .ok()?
         .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path().join(SIDECAR_NAME))
+        .map(|entry| entry.path().join(filename))
         .filter(|candidate| is_executable(candidate))
         .collect();
     candidates.sort();
@@ -94,7 +102,7 @@ fn is_executable(path: &Path) -> bool {
 pub fn run_ocr(sidecars: &Sidecars, image: &Path) -> Result<Value, String> {
     let sidecar = sidecars.ocr.as_ref().ok_or_else(|| {
         format!(
-            "OCR sidecar '{SIDECAR_NAME}' is not installed; run 'bash packs/ocr/build.sh' (macOS) or set {SIDECAR_ENV}"
+            "OCR sidecar '{SIDECAR_FILE}' is not installed; run 'bash packs/ocr/build.sh' (macOS), 'powershell -File packs\\ocr-windows\\build.ps1' (Windows) or set {SIDECAR_ENV}"
         )
     })?;
     if !is_executable(sidecar) {
@@ -168,11 +176,11 @@ mod tests {
     #[test]
     fn find_in_path_requires_an_executable_file() {
         let dir = temp_dir("path");
-        let candidate = dir.join(SIDECAR_NAME);
+        let candidate = dir.join(SIDECAR_FILE);
         std::fs::write(&candidate, b"not executable").unwrap();
         let path_var = std::ffi::OsString::from(dir.as_os_str());
         if cfg!(unix) {
-            assert!(find_in_path(SIDECAR_NAME, &path_var).is_none());
+            assert!(find_in_path(SIDECAR_FILE, &path_var).is_none());
         }
         #[cfg(unix)]
         {
@@ -180,7 +188,7 @@ mod tests {
             let mut perms = std::fs::metadata(&candidate).unwrap().permissions();
             perms.set_mode(0o755);
             std::fs::set_permissions(&candidate, perms).unwrap();
-            assert_eq!(find_in_path(SIDECAR_NAME, &path_var), Some(candidate));
+            assert_eq!(find_in_path(SIDECAR_FILE, &path_var), Some(candidate));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -188,7 +196,7 @@ mod tests {
     #[cfg(unix)]
     fn fake_sidecar(dir: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
-        let path = dir.join(SIDECAR_NAME);
+        let path = dir.join(SIDECAR_FILE);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
         let mut perms = std::fs::metadata(&path).unwrap().permissions();
         perms.set_mode(0o755);
@@ -209,6 +217,27 @@ mod tests {
         assert_eq!(installed_ocr_pack_in(&root), Some(p2.clone()));
         std::fs::remove_file(&p2).unwrap();
         assert_eq!(installed_ocr_pack_in(&root), Some(p1));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn installed_ocr_pack_discovers_windows_exe_in_pack_store() {
+        let root = temp_dir("windows-exe");
+        let version = root.join("ocr/0.1.0");
+        std::fs::create_dir_all(&version).unwrap();
+        let exe = version.join("peekaboo-ocr.exe");
+        std::fs::write(&exe, b"fake").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&exe).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&exe, perms).unwrap();
+        }
+        assert_eq!(
+            installed_ocr_pack_in_with_name(&root, "peekaboo-ocr.exe"),
+            Some(exe)
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 

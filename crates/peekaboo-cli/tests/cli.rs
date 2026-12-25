@@ -1989,3 +1989,70 @@ fn cli_scan_layers_skip_rules_include_exclude_and_errors() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ocr_alias_uses_sidecar_and_reports_missing() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-cli-ocr-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let packs_dir = dir.join("never-created-packs");
+    let image = dir.join("sample.png");
+    std::fs::create_dir_all(&dir).unwrap();
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]))
+        .save(&image)
+        .unwrap();
+    let bin = env!["CARGO_BIN_EXE_peekaboo"];
+    let invoke = |sidecar: Option<&Path>| {
+        let mut cmd = Command::new(bin);
+        cmd.args(["ocr", image.to_str().unwrap()])
+            .env("PEEKABOO_PACKS_DIR", &packs_dir)
+            .env("PATH", "")
+            .env_remove("PEEKABOO_OCR_BIN");
+        if let Some(bin_path) = sidecar {
+            cmd.env("PEEKABOO_OCR_BIN", bin_path);
+        }
+        cmd.output().unwrap()
+    };
+
+    assert_error_json(&invoke(None), "pack_missing");
+    assert!(!packs_dir.exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let make = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+            path
+        };
+        let ok = make("ocr-ok", r#"printf '{"text":"hello","blocks":[]}'"#);
+        let out = invoke(Some(&ok));
+        assert!(out.status.success(), "stderr: {:?}", out.stderr);
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["path"], image.display().to_string());
+        assert_eq!(v["result"]["text"], "hello");
+
+        let bad = make("ocr-bad", "printf 'not json'");
+        assert_error_json(&invoke(Some(&bad)), "pack_error");
+
+        // Auto-discovery from the installed pack store when no env override is set.
+        let pack_bin = packs_dir.join("ocr/0.1.0/peekaboo-ocr");
+        std::fs::create_dir_all(pack_bin.parent().unwrap()).unwrap();
+        std::fs::copy(&ok, &pack_bin).unwrap();
+        let out = invoke(None);
+        assert!(out.status.success(), "stderr: {:?}", out.stderr);
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["result"]["text"], "hello");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

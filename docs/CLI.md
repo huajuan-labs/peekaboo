@@ -2,7 +2,7 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0/M1/M2/M3/M4. Sixteen subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
+Status: M0/M1/M2/M3/M4. Seventeen subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
 
 ## Conventions
 
@@ -326,6 +326,16 @@ uses `timeout_secs: 120` because Vision's first language-model load can take
 longer than 30 s; see [PACKS.md](PACKS.md) and `packs/ocr/build.sh`. The CLI is one-shot, so its sidecar exits
 immediately after the response; long-lived hosts use `peekaboo_packs::PackSupervisor`
 for reuse and idle reaping.
+
+### `peekaboo ocr <PATH>` (M4-05)
+
+Thin offline alias over an installed OCR sidecar: emits
+`{"path":...,"result":<sidecar JSON>,"schema_version":1}`. Discovery checks
+`PEEKABOO_OCR_BIN`, `PATH`, then the newest installed `ocr/<version>/peekaboo-ocr`
+(`peekaboo-ocr.exe` on Windows) in the pack store. It never downloads a model,
+spawns a daemon or writes to the image file. When no sidecar is installed it
+returns a structured `pack_missing` error; invalid sidecar output returns
+`pack_error`. See [PACKS.md](PACKS.md) for per-platform OCR availability.
 
 ### `peekaboo assoc <status|install|remove>` (ASSOC-01)
 

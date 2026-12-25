@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 mod assoc;
 mod batch;
+mod ocr;
 mod pack;
 mod scan;
 mod view;
@@ -355,6 +356,8 @@ enum Command {
         #[arg(long)]
         pretty: bool,
     },
+    /// Run the installed offline OCR sidecar on an image and emit its JSON.
+    Ocr { path: PathBuf },
 }
 
 pub(crate) fn collect_images(dir: &Path) -> Result<Vec<peekaboo_core::ImageInfo>, Box<dyn Error>> {
@@ -635,6 +638,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 },
                 compact,
             )?;
+        }
+        Command::Ocr { path } => {
+            ocr::run_ocr(&path, compact)?;
         }
     }
     Ok(())

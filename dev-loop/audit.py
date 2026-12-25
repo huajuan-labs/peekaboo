@@ -249,6 +249,13 @@ def check_m4_04(meta: dict) -> None:
 OCR_SWIFT = ROOT / "packs" / "ocr" / "peekaboo-ocr.swift"
 OCR_BUILD = ROOT / "packs" / "ocr" / "build.sh"
 OCR_FORBIDDEN = ("urlsession", "nsurlsession", "cfnetwork", "socket", "downloadtask")
+OCR_WINDOWS_CS = ROOT / "packs" / "ocr-windows" / "peekaboo-ocr.cs"
+OCR_WINDOWS_BUILD = ROOT / "packs" / "ocr-windows" / "build.ps1"
+OCR_NETWORK_MARKERS = (
+    "httpclient", "webclient", "webrequest", "downloadfile", "downloadstring",
+    "socket", "urlsession", "nsurlsession", "cfnetwork", "downloadtask",
+    "http://", "https://", "curl", "wget", "start-bitstransfer",
+)
 
 
 def check_m4_01() -> None:
@@ -267,6 +274,25 @@ def check_m4_01() -> None:
         if marker in build.lower():
             fail(f"M4-01: OCR build script must not download anything (found '{marker}')")
     print("ok  M4-01: local Vision OCR sidecar, offline build, no network")
+
+
+def check_m4_05() -> None:
+    """Windows OCR sidecar is local Windows.Media.Ocr, offline, with a thin CLI alias."""
+    for path in (OCR_WINDOWS_CS, OCR_WINDOWS_BUILD):
+        if not path.is_file() or path.stat().st_size == 0:
+            fail(f"M4-05: missing or empty Windows OCR pack file '{path.relative_to(ROOT)}'")
+    source = OCR_WINDOWS_CS.read_text(encoding="utf-8")
+    if "Windows.Media.Ocr" not in source or "OcrEngine" not in source:
+        fail("M4-05: Windows OCR sidecar must use the local Windows.Media.Ocr API")
+    for path in (OCR_WINDOWS_CS, OCR_WINDOWS_BUILD):
+        content = path.read_text(encoding="utf-8").lower()
+        for marker in OCR_NETWORK_MARKERS:
+            if marker in content:
+                fail(f"M4-05: network marker '{marker}' in {path.relative_to(ROOT)}")
+    alias = ROOT / "crates" / "peekaboo-cli" / "src" / "ocr.rs"
+    if not alias.is_file() or "peekaboo-ocr.exe" not in alias.read_text(encoding="utf-8"):
+        fail("M4-05: CLI ocr alias must discover the Windows .exe sidecar")
+    print("ok  M4-05: offline Windows.Media.Ocr sidecar, offline build, platform-aware discovery")
 
 
 CODEC_DIR = ROOT / "packs" / "codec"
@@ -336,6 +362,7 @@ def main() -> None:
     check_inf_03()
     check_m4_04(meta)
     check_m4_01()
+    check_m4_05()
     check_m3_07()
     check_readme_sync()
     print("audit OK")

@@ -15,7 +15,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 | Surface | Status |
 | --- | --- |
-| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `watch`, `batch`, `thumb`, `budget`, `pack`, `view`; see [CLI.md](CLI.md) |
+| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`; see [CLI.md](CLI.md) |
 | MCP server (`peekaboo-mcp`, stdio) | M2 — 9 read-only + 4 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | M1/M3 — macOS shell with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar |
 
@@ -35,7 +35,7 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache; optional `region` must contain the point, `profile` optional (`core::pick_color_region_with_profile`) |
 | `exif` | yes | EXIF entries from JPEG APP1 header without pixel decode; empty `entries` when absent/non-JPEG (`core::read_exif`) |
 | `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile` (`core::histogram_file_region_with_profile`) |
-| `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision pack); fails clearly when it is not installed |
+| `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed |
 | `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
 | `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
@@ -63,11 +63,13 @@ files, false otherwise). Every MCP tool result returns JSON with `schema_version
 
 `ocr` is the only tool that spawns a process: it runs the optional `peekaboo-ocr` sidecar
 (`PEEKABOO_OCR_BIN`, `PATH`, or an already-installed pack in `PEEKABOO_PACKS_DIR`) as
-`peekaboo-ocr <PATH>`, expects a JSON object on stdout, and returns
-`{"path": "...", "result": <sidecar object>}`. Discovery is offline and never downloads
-anything. The macOS OCR pack (`bash packs/ocr/build.sh`, backed by Apple Vision, no model
-download) is implemented in M4-01; when no sidecar is installed the call returns a
-structured `is_error` naming `peekaboo-ocr` and `PEEKABOO_OCR_BIN`. The pack lifecycle
+`peekaboo-ocr <PATH>` (`peekaboo-ocr.exe` on Windows), expects a JSON object on stdout,
+and returns `{"path": "...", "result": <sidecar object>}`. Discovery is offline and never
+downloads anything. The macOS OCR pack (`bash packs/ocr/build.sh`, backed by Apple Vision,
+M4-01) and Windows OCR pack (`powershell -File packs\ocr-windows\build.ps1`, backed by
+`Windows.Media.Ocr`, M4-05) need no model download; the CLI alias `peekaboo ocr <PATH>`
+uses the same discovery. When no sidecar is installed the call returns a structured
+`is_error` naming the sidecar and `PEEKABOO_OCR_BIN`. The pack lifecycle
 (`peekaboo pack`, HTTPS + SHA-256 download on demand, idle shutdown) is implemented in
 M4-04 — [PACKS.md](PACKS.md).
 

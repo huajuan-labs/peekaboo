@@ -7,9 +7,9 @@ is no telemetry, no update check and no background daemon.
 
 AI capabilities (OCR, upscaling/denoising, background removal — M4-01…M4-03) and optional
 image codecs (HEIC / AVIF / JPEG XL — M3-07) are **opt-in sidecar processes** managed by
-`crates/peekaboo-packs`. The local OCR pack (M4-01) is implemented in `packs/ocr/`, the
-codec pack (M3-07) in `packs/codec/`; upscaling/denoising and background removal remain
-future packs.
+`crates/peekaboo-packs`. The local OCR packs are implemented in `packs/ocr/` (macOS)
+and `packs/ocr-windows/` (Windows), the codec pack (M3-07) in `packs/codec/`;
+upscaling/denoising and background removal remain future packs.
 
 ## Lifecycle
 
@@ -167,6 +167,38 @@ encoders): `peekaboo pack run codec` answered `ping`, decoded all three files to
 (92/92/96 bytes) and `peekaboo info` read the PNGs back as `Png 16×12 Rgb8`.
 `cargo test --manifest-path packs/codec/Cargo.toml` covers header detection, the protocol
 errors, the pixel budget and all three fixture decodes.
+
+## OCR availability by platform (M4-01 / M4-05)
+
+| Platform | Engine | Local build / install | Offline guarantee |
+| --- | --- | --- | --- |
+| macOS 13+ | Apple Vision (`VNRecognizeTextRequest`, zh-Hans + en-US by default) | `cargo build --release -p peekaboo-cli && bash packs/ocr/build.sh` | No ONNX weights or model download |
+| Windows 10/11 | `Windows.Media.Ocr` (`OcrEngine`, installed Windows OCR language packs) | `cargo build --release -p peekaboo-cli && powershell -File packs\ocr-windows\build.ps1` | No model download; uses system language packs |
+| Linux | none | — | Fails clearly with `pack_missing` until a local sidecar is provided via `PEEKABOO_OCR_BIN` |
+
+Both sidecars emit the same JSON contract (`schema_version`, `text`, `blocks` with
+`text` / `confidence` / `bbox` in source pixels, `languages`) and both speak the
+line-JSON pack protocol as well as `<sidecar> <PATH>`. Windows sets `confidence: 1.0`
+because `Windows.Media.Ocr` does not expose per-line confidence. `PEEKABOO_OCR_LANGUAGES`
+overrides language selection on macOS; on Windows it selects among installed OCR
+language packs and fails clearly if a requested pack is absent.
+
+`packs/ocr-windows/build.ps1` compiles `peekaboo-ocr.cs` with the Windows-bundled
+.NET Framework `csc.exe` (C# 5 compatible), WinRT metadata (`Windows.winmd`) and
+`System.Runtime.WindowsRuntime.dll`, computes SHA-256, merges the `ocr` entry into
+`<packs>/packs.json` (`binary: "peekaboo-ocr.exe"`, `idle_secs: 15`, `timeout_secs: 120`)
+and installs it through `peekaboo pack install ocr --allow-writes --from-local <built>`.
+No network access, no third-party runtime and no daemon. Override `PEEKABOO_PACKS_DIR`,
+`PEEKABOO_PACKS_MANIFEST`, `PEEKABOO_BIN`, `PEEKABOO_OCR_VERSION` or
+`PEEKABOO_OCR_BUILD_DIR` as needed.
+
+Once installed, all three entry points work offline:
+
+```bash
+peekaboo ocr photo.jpg                                     # thin CLI alias
+peekaboo pack run ocr --request '{"op":"ocr","path":"photo.jpg"}'
+# MCP tool `ocr` (auto-discovers the installed pack or PEEKABOO_OCR_BIN)
+```
 
 ## Verification
 
