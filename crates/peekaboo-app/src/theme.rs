@@ -34,10 +34,24 @@ pub const TEXT_TERTIARY_ACCESSIBLE: u32 = 0x85858f;
 
 // Typography (design/tokens.json §font, §typography)
 
-/// Design family "Noto Sans SC" mapped to the OS face (no bundled font).
+#[cfg(target_os = "macos")]
+/// Design family "Noto Sans SC" mapped to the macos OS face (no bundled font).
 pub const FONT_UI: &str = "PingFang SC";
-/// Design family "Geist Mono" mapped to the OS face (no bundled font).
+#[cfg(target_os = "windows")]
+/// Design family "Noto Sans SC" mapped to the windows OS face (no bundled font).
+pub const FONT_UI: &str = "Microsoft YaHei UI";
+#[cfg(target_os = "linux")]
+/// Design family "Noto Sans SC" mapped to the linux OS face (no bundled font).
+pub const FONT_UI: &str = "Noto Sans CJK SC";
+#[cfg(target_os = "macos")]
+/// Design family "Geist Mono" mapped to the macos OS face (no bundled font).
 pub const FONT_MONO: &str = "SF Mono";
+#[cfg(target_os = "windows")]
+/// Design family "Geist Mono" mapped to the windows OS face (no bundled font).
+pub const FONT_MONO: &str = "Cascadia Mono";
+#[cfg(target_os = "linux")]
+/// Design family "Geist Mono" mapped to the linux OS face (no bundled font).
+pub const FONT_MONO: &str = "JetBrains Mono";
 
 pub const TYPE_METRIC: f32 = 20.0;
 pub const TYPE_METRIC_LINE_HEIGHT: f32 = 28.0;

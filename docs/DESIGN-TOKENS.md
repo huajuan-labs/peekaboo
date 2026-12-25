@@ -206,7 +206,7 @@ Decisions (resolved in INF-05):
 
 The draft names **Noto Sans SC** and **Geist Mono**. Neither is installed everywhere, and bundling them collides with the project's size positioning (CLI binary today: 848 KB; see [BENCHMARKS.md](BENCHMARKS.md)).
 
-- A full Noto Sans SC is several megabytes per weight and a CJK face per platform is worse. **Do not bundle a CJK font**; map `font-ui` to the OS face (`PingFang SC` on macOS, `Microsoft YaHei UI` on Windows, `Noto Sans CJK SC` on Linux) and keep Noto Sans SC only as a design-reference name.
+- A full Noto Sans SC is several megabytes per weight and a CJK face per platform is worse. **Do not bundle a CJK font**; `design/gen_theme.py` emits `#[cfg(target_os = ...)]` `FONT_UI` / `FONT_MONO` constants mapping `font-ui` to the OS face (`PingFang SC` on macOS, `Microsoft YaHei UI` on Windows, `Noto Sans CJK SC` on Linux) and `font-mono` to `SF Mono` / `Cascadia Mono` / `JetBrains Mono`, keeping Noto Sans SC only as a design-reference name.
 - Geist Mono is small enough to consider bundling (one weight, Latin + digits, which is all the mono token is used for). Because GPUI uses system font faces without bundling them, fall back to the OS mono stack.
 - Consequence: text metrics will differ slightly per platform. Layouts above are sized with padding and fixed control heights, not intrinsic text widths, so they survive the fallback — keep it that way.
 

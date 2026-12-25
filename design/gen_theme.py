@@ -27,9 +27,19 @@ CORE_SRC = ROOT / "crates" / "peekaboo-core" / "src"
 
 # DESIGN-TOKENS.md §Fonts and binary size: do not bundle a CJK font; map the
 # design-reference families to the OS faces on the reference macOS platform.
-OS_FONT_MAP = {
-    "Noto Sans SC": "PingFang SC",
-    "Geist Mono": "SF Mono",
+# design/tokens.json §Fonts and binary size: map the design-reference families
+# to the OS face for each desktop target; no CJK font is bundled.
+PLATFORM_FONT_MAP = {
+    "Noto Sans SC": {
+        "macos": "PingFang SC",
+        "windows": "Microsoft YaHei UI",
+        "linux": "Noto Sans CJK SC",
+    },
+    "Geist Mono": {
+        "macos": "SF Mono",
+        "windows": "Cascadia Mono",
+        "linux": "JetBrains Mono",
+    },
 }
 
 HEX_RE = re.compile(r"0x[0-9A-Fa-f]{6}\b|#[0-9A-Fa-f]{6}\b")
@@ -84,9 +94,15 @@ def generate(tokens: dict) -> str:
 
     section("Typography (design/tokens.json §font, §typography)")
     for role, font in tokens["font"].items():
-        family = OS_FONT_MAP.get(font["family"], font["family"])
-        const(f"FONT_{ident(role)}", "&str", f'"{family}"',
-              f'Design family "{font["family"]}" mapped to the OS face (no bundled font).')
+        mapping = PLATFORM_FONT_MAP.get(font["family"])
+        if mapping is None:
+            const(f"FONT_{ident(role)}", "&str", f'"{font["family"]}"',
+                  f'Design family "{font["family"]}" (no bundled font).')
+            continue
+        for os_name, family in mapping.items():
+            lines.append(f'#[cfg(target_os = "{os_name}")]')
+            const(f"FONT_{ident(role)}", "&str", f'"{family}"',
+                  f'Design family "{font["family"]}" mapped to the {os_name} OS face (no bundled font).')
     lines.append("")
     for key, spec in tokens["typography"].items():
         prefix = ident(key)
