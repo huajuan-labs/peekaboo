@@ -550,7 +550,10 @@ impl TileRowWriter {
 }
 
 fn touch_entry(dir: &Path) -> io::Result<()> {
-    File::create(dir.join("used")).map(|_| ())
+    let file = File::create(dir.join("used"))?;
+    // File::create uses the kernel's coarse clock for existing files, which can
+    // leave mtime unchanged within one clock tick; set SystemTime::now() explicitly.
+    file.set_modified(SystemTime::now())
 }
 
 fn entry_last_used(dir: &Path) -> SystemTime {
@@ -740,8 +743,9 @@ mod tests {
         let source_dir = temp_dir("source-evict");
         let first = source_dir.join("first.jpg");
         let second = source_dir.join("second.jpg");
+        // Distinct dimensions so content hashes differ even on coarse-mtime filesystems.
         write_test_jpeg(&first, 64, 64);
-        write_test_jpeg(&second, 64, 64);
+        write_test_jpeg(&second, 80, 48);
 
         let probe_cache = IngestCache::new(&root);
         let prepared = ingest_image(&first, &probe_cache, Profile::Default).unwrap();
@@ -755,7 +759,14 @@ mod tests {
 
         let cache = IngestCache::new(&root).with_max_bytes(entry_size + entry_size / 2);
         ingest_image(&first, &cache, Profile::Default).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        // Pin the first entry's last-used marker strictly in the past so LRU order
+        // is deterministic on filesystems with coarse mtime granularity.
+        File::options()
+            .write(true)
+            .open(cache.entry_dir(&first_key).join("used"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
         let _prepared = ingest_image(&second, &cache, Profile::Default).unwrap();
         let remaining: Vec<String> = std::fs::read_dir(&root)
             .unwrap()

@@ -110,7 +110,11 @@ pub(super) fn install(app: AsyncApp, window: &Window) -> bool {
         return true;
     }
     unsafe {
-        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, subclass_proc as usize as isize);
+        let prev = SetWindowLongPtrW(
+            hwnd,
+            GWLP_WNDPROC,
+            subclass_proc as *const () as usize as isize,
+        );
         if prev == 0 {
             APP.with(|slot| *slot.borrow_mut() = None);
             return false;
@@ -223,10 +227,14 @@ mod tests {
                 std::ptr::null_mut(),
             );
             assert!(!hwnd.is_null());
-            let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, subclass_proc as usize as isize);
+            let prev = SetWindowLongPtrW(
+                hwnd,
+                GWLP_WNDPROC,
+                subclass_proc as *const () as usize as isize,
+            );
             assert_ne!(prev, 0);
             let restored = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, prev);
-            assert_eq!(restored, subclass_proc as usize as isize);
+            assert_eq!(restored, subclass_proc as *const () as usize as isize);
             DestroyWindow(hwnd);
         }
     }

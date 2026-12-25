@@ -22,7 +22,7 @@ use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
     DecodeLimits, EditRect, GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, IngestCache,
     IngestFirstFrame, PixelRect, Profile, RedactColor, StripScan, StripScanStats, ThumbnailStrip,
-    histogram_tiles_sampled, ingest_first_frame, is_supported_image_name, read_exif,
+    histogram_tiles_sampled, ingest_first_frame, read_exif,
 };
 
 use crate::codec_bridge;
@@ -4108,6 +4108,7 @@ fn spotlight_images(thumb_px: u32, quota_bytes: usize) -> ThumbnailStrip {
     let root = Path::new("/");
     #[cfg(target_os = "macos")]
     {
+        use peekaboo_core::is_supported_image_name;
         use std::process::Command;
         let paths = Command::new("/usr/bin/mdfind")
             .arg("kMDItemContentTypeTree == \"public.image\"")
