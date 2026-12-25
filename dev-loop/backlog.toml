@@ -2518,3 +2518,22 @@ acceptance = [
   "Tests cover overlay visibility across normal / immersive / edit-tool states; idle footprint and frame-time gates do not regress",
 ]
 verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 design/gen_theme.py --check", "python3 benches/check_ceilings.py --self-test"]
+
+[[requirement]]
+id = "UX-07"
+title = "Bounded scan-scope cache and explicit feedback when switching 文件夹 / 递归子目录 / 全盘图库"
+milestone = "M1"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["OPEN-04", "UX-03"]
+source = "2026-12-25 user question ('每次切换递归还是全盘都要重新扫描吗？') and shell.rs audit: apply_scan_scope calls state.invalidate_strip() and clears strip_requested, so every switch re-enumerates via ThumbnailStrip::open_with or re-runs /usr/bin/mdfind, and discards already-decoded visible thumbnails"
+acceptance = [
+  "Switching between 当前文件夹 / 递归子目录 / 全盘图库 does not repeat an identical scan for the same (folder, scope) while the folder is unchanged: a bounded LRU cache of path lists (small fixed entry count and byte cap) restores a previously scanned scope without re-enumeration or mdfind",
+  "ScanScope::Library reuses Spotlight results within a bounded TTL instead of spawning /usr/bin/mdfind on every switch, with an explicit refresh action for newly added images",
+  "When a genuinely new scope must be scanned, the viewer shows explicit '正在扫描…' feedback naming the active scope, then reports the result count and omitted / unreadable entries per OPEN-04; the current image and canvas never blank out during the switch",
+  "Scope switches preserve the opened image, zoom, pan and selection (re-select via install_strip, degrading gracefully when the current path is outside the new scope); stale async results are discarded through strip_epoch",
+  "Cached path lists and thumbnail decode caches remain within the existing budget / ceiling gates; enumeration stays directory-entry-only with no image decode, no new dependency, no background indexing daemon",
+  "Unit tests cover cache hit / miss / eviction, stale-epoch discard, selection preservation across a scope switch, and Library TTL / refresh behaviour (platform-gated where required)",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/audit.py", "python3 benches/check_ceilings.py --self-test"]
