@@ -21,12 +21,13 @@ use gpui::{
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
     DecodeLimits, EditRect, GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, IngestCache,
-    IngestFirstFrame, PixelRect, Profile, RedactColor, StripScan, StripScanStats, ThumbnailStrip,
+    IngestFirstFrame, PixelRect, RedactColor, StripScan, StripScanStats, ThumbnailStrip,
     histogram_tiles_sampled, ingest_first_frame, read_exif,
 };
 
 use crate::codec_bridge;
 use crate::edit_export;
+use crate::frame_coalesce::{FrameCoalescer, FrameDecision, average_per_sec};
 #[cfg(target_os = "macos")]
 use crate::macos_imageio;
 use crate::parent_dir;
@@ -218,15 +219,17 @@ enum OcrPanelState {
 
 /// Launches the GPUI shell, optionally opening a prepared tile directory, a folder strip
 /// and/or a source image file.
-pub fn run(
-    profile: Profile,
-    cache_dir: Option<PathBuf>,
-    folder: Option<PathBuf>,
-    open_path: Option<PathBuf>,
-    no_cache: bool,
-    debug: bool,
-    view: crate::state::ViewConfig,
-) -> Result<(), Box<dyn Error>> {
+pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
+    let crate::Args {
+        cache_dir,
+        folder,
+        open_path,
+        no_cache,
+        profile,
+        debug,
+        view,
+        bench,
+    } = args;
     let mut state = ShellState::new(profile);
     if debug {
         state.set_show_debug(true);
@@ -339,6 +342,7 @@ pub fn run(
                     };
                     view.observe_window_bounds(window, cx);
                     view.focus_handle.focus(window);
+                    view.bench = bench;
                     view
                 })
             },
@@ -359,8 +363,14 @@ struct ShellView {
     /// Source file currently being opened (prevents duplicate background work).
     opening_path: Option<PathBuf>,
     image: Option<Arc<RenderImage>>,
-    /// BGRA staging frame handed to GPUI; only the dirty rows are rewritten per upload.
-    staging: Vec<u8>,
+    /// Coalesces rapid dirty frames and records per-second upload/allocation bytes (M1-22).
+    frames: FrameCoalescer,
+    /// True while a deferred-upload notification timer is in flight.
+    upload_flush_scheduled: bool,
+    /// Opt-in synthetic pan benchmark driver (M1-22).
+    bench: crate::BenchOptions,
+    bench_started: bool,
+    bench_started_at: Option<Instant>,
     strip_scroll: ScrollHandle,
     /// GPU textures for cached strip thumbnails, keyed by core cache entry key.
     thumb_images: HashMap<u64, Arc<RenderImage>>,
@@ -464,7 +474,11 @@ impl ShellView {
             open_epoch: 0,
             opening_path: None,
             image: None,
-            staging: Vec::new(),
+            frames: FrameCoalescer::default(),
+            upload_flush_scheduled: false,
+            bench: crate::BenchOptions::default(),
+            bench_started: false,
+            bench_started_at: None,
             strip_scroll: ScrollHandle::new(),
             thumb_images: HashMap::new(),
             pending_thumbs: HashSet::new(),
@@ -1083,11 +1097,7 @@ impl ShellView {
                 self.strip_requested = None;
                 self.strip_epoch = self.strip_epoch.wrapping_add(1);
             }
-            if self.state.needs_render()
-                && let Some(dirty) = self.state.render_frame()
-            {
-                self.upload(dirty, window);
-            }
+            self.paint_dirty(window, cx);
             cx.notify();
         }
     }
@@ -1387,36 +1397,116 @@ impl ShellView {
         task.detach();
     }
 
+    /// Renders and uploads the dirty frame, coalescing rapid pan/zoom updates (M1-22).
+    ///
+    /// GPUI 0.2.2 `RenderImage` is immutable, so each upload allocates a full
+    /// framebuffer copy and replaces the sprite-atlas texture. Rather than doing
+    /// that on every pointer event, partial dirty frames inside `UPLOAD_INTERVAL`
+    /// are deferred. Core's `render_dirty` keeps `last_frame` at the last painted
+    /// viewport, so the eventual render covers the union of every skipped viewport
+    /// delta in one pass. Full-frame repaints and the first frame after idle are
+    /// never delayed.
+    fn paint_dirty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = monotonic_micros();
+        if !self.state.needs_render() {
+            self.upload_flush_scheduled = false;
+            return;
+        }
+        let fb = &self.state.framebuffer;
+        let full_dirty = fb
+            .dirty_rect()
+            .zip(PixelRect::full(fb.width(), fb.height()))
+            .is_some_and(|(dirty, full)| dirty == full);
+        // Opt-out for A/B benchmarking of the coalescing path.
+        let force = full_dirty || std::env::var_os("PEEKABOO_NO_FRAME_COALESCE").is_some();
+        match self.frames.plan(force, now) {
+            FrameDecision::RenderNow => {
+                self.upload_flush_scheduled = false;
+                let started = Instant::now();
+                let Some(dirty) = self.state.render_frame() else {
+                    return;
+                };
+                let render = started.elapsed();
+                if let Some(report) = self.upload(dirty, window) {
+                    self.frames.record_upload(
+                        now,
+                        started.elapsed(),
+                        render,
+                        report.upload,
+                        report.alloc_bytes,
+                        report.dirty_bytes,
+                    );
+                }
+            }
+            FrameDecision::Defer { wait } => {
+                self.frames.record_deferred(now);
+                self.schedule_upload_flush(wait, cx);
+            }
+        }
+    }
+
+    /// Notifies the view once the current upload interval elapses so a deferred
+    /// dirty frame is always flushed, even when input has stopped.
+    fn schedule_upload_flush(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        if self.upload_flush_scheduled {
+            return;
+        }
+        self.upload_flush_scheduled = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |view, cx| {
+                view.upload_flush_scheduled = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Hands the dirty region of the core framebuffer to GPUI as a `RenderImage`
     /// (RGBA → BGRA byte swap, the channel order GPUI's image cache expects).
     ///
-    /// Only rows inside `dirty` are converted; idle frames never reach this function.
-    /// GPUI 0.2.2 `RenderImage` is immutable (no partial texture update), so the staged
-    /// frame is cloned into a fresh image and the previous texture is dropped.
-    fn upload(&mut self, dirty: PixelRect, window: &mut Window) {
+    /// Only rows inside `dirty` are rewritten; the previous frame's BGRA bytes are
+    /// the base, which removes the second persistent full-canvas `staging` buffer
+    /// that previously sat alongside `self.image`. GPUI 0.2.2 has no partial texture
+    /// update API, so the resulting buffer is still a full-frame allocation/upload.
+    fn upload(&mut self, dirty: PixelRect, window: &mut Window) -> Option<UploadReport> {
+        let started = Instant::now();
         let (width, height) = (
             self.state.framebuffer.width(),
             self.state.framebuffer.height(),
         );
         if width == 0 || height == 0 {
-            return;
+            return None;
         }
         let stride = width as usize * 4;
         let total = stride * height as usize;
-        if self.staging.len() != total {
-            self.staging.resize(total, 0);
-        }
+        let mut pixels = self
+            .image
+            .as_ref()
+            .and_then(|image| image.as_bytes(0))
+            .filter(|bytes| bytes.len() == total)
+            .map(|bytes| bytes.to_vec())
+            .unwrap_or_else(|| vec![0; total]);
         let fb = self.state.framebuffer.rgba();
         for y in dirty.y0..dirty.y1 {
             let start = y as usize * stride + dirty.x0 as usize * 4;
             let end = y as usize * stride + dirty.x1 as usize * 4;
-            let dst = &mut self.staging[start..end];
-            dst.copy_from_slice(&fb[start..end]);
-            for px in dst.as_chunks_mut::<4>().0 {
-                px.swap(0, 2);
+            let src = &fb[start..end];
+            let dst = &mut pixels[start..end];
+            for (out, input) in dst
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<4>().0)
+            {
+                out[0] = input[2];
+                out[1] = input[1];
+                out[2] = input[0];
+                out[3] = input[3];
             }
         }
-        let pixels = self.staging.clone();
+        let alloc_bytes = pixels.len() as u64;
         let buffer = match rgba_image_buffer(width, height, pixels) {
             Ok(buffer) => buffer,
             Err(message) => {
@@ -1428,6 +1518,108 @@ impl ShellView {
         // GPUI keeps one GPU texture per RenderImage id; drop the previous frame's entry.
         if let Some(old) = self.image.replace(new_image) {
             let _ = window.drop_image(old);
+        }
+        Some(UploadReport {
+            alloc_bytes,
+            dirty_bytes: dirty.width() as u64 * dirty.height() as u64 * 4,
+            upload: started.elapsed(),
+        })
+    }
+
+    /// Synthetic 300 % pan sweep for the opt-in `--bench-pan` harness (M1-22).
+    /// Keeps the app in normal render/upload paths so the recorded bytes match
+    /// real interactive panning.
+    fn start_pan_bench(&mut self, cx: &mut Context<Self>) {
+        let Some(secs) = self.bench.pan_secs else {
+            return;
+        };
+        if self.bench_started {
+            return;
+        }
+        self.bench_started = true;
+        let task = cx.spawn(async move |this, cx| {
+            // Let the first fit render settle before zooming into 300 %.
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let started_at = Instant::now();
+            this.update(cx, |view, cx| {
+                view.bench_started_at = Some(started_at);
+                let current = (view.state.zoom_percent().max(1) as f32) / 100.0;
+                view.state
+                    .zoom_at_pointer((3.0 / current).max(0.01), (0.0, 0.0));
+                cx.notify();
+            })
+            .ok();
+            let mut step = 0u32;
+            while started_at.elapsed() < Duration::from_secs(secs) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                this.update(cx, |view, cx| {
+                    let dx = if step % 40 < 20 { 8.0 } else { -8.0 };
+                    let dy = if (step / 20).is_multiple_of(2) {
+                        2.0
+                    } else {
+                        -2.0
+                    };
+                    view.state.pan_by(dx, dy);
+                    cx.notify();
+                })
+                .ok();
+                step += 1;
+            }
+            this.update(cx, |view, cx| {
+                view.finish_pan_bench(started_at.elapsed());
+                cx.quit();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    fn finish_pan_bench(&self, elapsed: Duration) {
+        let stats = self.frames.stats(monotonic_micros());
+        let report = serde_json::json!({
+            "schema_version": 1,
+            "mode": "synthetic-pan-300pct",
+            "coalescing": if std::env::var_os("PEEKABOO_NO_FRAME_COALESCE").is_some() {
+                "disabled"
+            } else {
+                "enabled"
+            },
+            "elapsed_ms": elapsed.as_millis() as u64,
+            "framebuffer": [self.state.framebuffer.width(), self.state.framebuffer.height()],
+            "zoom_percent": self.state.zoom_percent(),
+            "frames": stats.total_frames,
+            "uploads": stats.total_uploads,
+            "deferred_frames": stats.total_deferred_frames,
+            "alloc_bytes_per_sec": average_per_sec(stats.total_alloc_bytes, elapsed),
+            "uploaded_bytes_per_sec": average_per_sec(stats.total_uploaded_bytes, elapsed),
+            "dirty_bytes_per_sec": average_per_sec(stats.total_dirty_bytes, elapsed),
+            "total_alloc_bytes": stats.total_alloc_bytes,
+            "total_uploaded_bytes": stats.total_uploaded_bytes,
+            "total_dirty_bytes": stats.total_dirty_bytes,
+            "frame_p95_ms": stats.frame_p95_ms,
+            "render_p95_ms": stats.render_p95_ms,
+            "upload_p95_ms": stats.upload_p95_ms,
+            "interval_p95_ms": stats.interval_p95_ms,
+            "window_uploads_per_sec": stats.uploads,
+            "window_alloc_bytes_per_sec": stats.alloc_bytes_per_sec,
+            "window_uploaded_bytes_per_sec": stats.uploaded_bytes_per_sec,
+        });
+        let json = report.to_string();
+        println!("peekaboo-bench-pan {json}");
+        if let Some(out) = &self.bench.out {
+            if let Some(parent) = out.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(err) = std::fs::write(out, format!("{json}\n")) {
+                eprintln!(
+                    "peekaboo-gui: could not write bench report to {}: {err}",
+                    out.display()
+                );
+            }
         }
     }
 
@@ -2036,11 +2228,7 @@ impl ShellView {
                                 Some("选区太小，请拖出一个更大的区域再打码".to_string());
                         }
                     }
-                    if self.state.needs_render()
-                        && let Some(dirty) = self.state.render_frame()
-                    {
-                        self.upload(dirty, window);
-                    }
+                    self.paint_dirty(window, cx);
                     cx.notify();
                     return;
                 }
@@ -2068,11 +2256,7 @@ impl ShellView {
                                 Some("遮挡区域太小，请拖出一个完整覆盖敏感内容的矩形".to_string());
                         }
                     }
-                    if self.state.needs_render()
-                        && let Some(dirty) = self.state.render_frame()
-                    {
-                        self.upload(dirty, window);
-                    }
+                    self.paint_dirty(window, cx);
                     cx.notify();
                     return;
                 }
@@ -3552,11 +3736,7 @@ impl ShellView {
             }
             Err(err) => self.edit_message = Some(err),
         }
-        if self.state.needs_render()
-            && let Some(dirty) = self.state.render_frame()
-        {
-            self.upload(dirty, window);
-        }
+        self.paint_dirty(window, cx);
         cx.notify();
     }
 
@@ -5027,11 +5207,8 @@ impl Render for ShellView {
         self.canvas_fb_w = fb_w;
         self.canvas_fb_h = fb_h;
         self.state.set_canvas(fb_w, fb_h, scale);
-        if self.state.needs_render()
-            && let Some(dirty) = self.state.render_frame()
-        {
-            self.upload(dirty, window);
-        }
+        self.paint_dirty(window, cx);
+        self.start_pan_bench(cx);
         if self.image.is_none() || self.settings_open {
             self.update_recent_thumbnails(cx);
         }
@@ -5360,6 +5537,22 @@ fn rgba_image_buffer(
     ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels).ok_or_else(|| {
         format!("framebuffer size mismatch: {width}x{height} expects {expected} RGBA bytes")
     })
+}
+
+/// Result of one full-canvas GPUI upload (M1-22).
+struct UploadReport {
+    /// Bytes allocated for the new `RenderImage` and uploaded to the sprite atlas.
+    alloc_bytes: u64,
+    /// Bytes of the core framebuffer actually rewritten (dirty rect area × 4).
+    dirty_bytes: u64,
+    upload: Duration,
+}
+
+/// Monotonic microsecond clock relative to process start, for [`FrameCoalescer`].
+fn monotonic_micros() -> u128 {
+    static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    Instant::now().saturating_duration_since(epoch).as_micros()
 }
 
 /// Human-readable explanation of an empty folder scan plus an optional one-click fix (OPEN-04).

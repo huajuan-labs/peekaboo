@@ -8,6 +8,7 @@
 mod assoc_handoff;
 mod codec_bridge;
 mod edit_export;
+mod frame_coalesce;
 mod macos_imageio;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod pinch;
@@ -44,7 +45,7 @@ peekaboo-gui — 秒看 viewer shell
 Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
        [--strip bottom|left|right|none] [--wheel smart|zoom|navigate]
        [--scope folder|recursive|library] [--grouping flat|folder] [--immersive] [--debug]
-       [--settings]
+       [--settings] [--bench-pan SECS] [--bench-out FILE]
        peekaboo-gui --version
 
 Options:
@@ -60,11 +61,20 @@ Options:
   --profile NAME    memory budget profile: lean, default (default), roomy
   --debug           show developer diagnostics (memory budget) in the info sidebar
   --settings        open the settings dialog on launch
+  --bench-pan SECS  run a synthetic 300% pan benchmark for SECS seconds, print JSON and quit
+  --bench-out FILE  write the --bench-pan JSON report to FILE as well as stdout
   -V, --version     print version
   -h, --help        print this help";
 
+/// Opt-in GUI benchmark driver (M1-22); off by default in normal use.
+#[derive(Debug, Clone, Default)]
+pub struct BenchOptions {
+    pub pan_secs: Option<u64>,
+    pub out: Option<PathBuf>,
+}
+
 #[derive(Debug)]
-struct Args {
+pub(crate) struct Args {
     cache_dir: Option<PathBuf>,
     folder: Option<PathBuf>,
     open_path: Option<PathBuf>,
@@ -72,6 +82,7 @@ struct Args {
     profile: Profile,
     debug: bool,
     view: ViewConfig,
+    bench: BenchOptions,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
@@ -85,6 +96,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
     let mut wheel = None;
     let mut scope = None;
     let mut grouping = None;
+    let mut bench = BenchOptions::default();
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut profile = Profile::Default;
     while let Some(arg) = args.next() {
@@ -157,6 +169,21 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                     }
                 });
             }
+            "--bench-pan" => {
+                let secs = args
+                    .next()
+                    .ok_or("--bench-pan requires a duration in seconds")?
+                    .parse::<u64>()
+                    .map_err(|_| "--bench-pan requires a positive integer number of seconds")?;
+                if secs == 0 {
+                    return Err("--bench-pan requires a positive duration".into());
+                }
+                bench.pan_secs = Some(secs);
+            }
+            "--bench-out" => {
+                let path = args.next().ok_or("--bench-out requires a file path")?;
+                bench.out = Some(PathBuf::from(path));
+            }
             "--immersive" => immersive = true,
             "--no-cache" => no_cache = true,
             "--debug" => debug = true,
@@ -211,6 +238,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         profile,
         debug,
         view,
+        bench,
     }))
 }
 
@@ -228,15 +256,7 @@ fn main() {
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        if let Err(err) = shell::run(
-            args.profile,
-            args.cache_dir,
-            args.folder,
-            args.open_path,
-            args.no_cache,
-            args.debug,
-            args.view,
-        ) {
+        if let Err(err) = shell::run(args) {
             eprintln!("peekaboo-gui: {err}");
             std::process::exit(1);
         }
@@ -355,6 +375,19 @@ mod tests {
                 .unwrap_err()
                 .contains("unknown grouping")
         );
+    }
+
+    #[test]
+    fn parses_bench_pan_options_and_rejects_invalid_values() {
+        let args = parse(&["--bench-pan", "3", "--bench-out", "target/pan.json"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(args.bench.pan_secs, Some(3));
+        assert_eq!(args.bench.out, Some(PathBuf::from("target/pan.json")));
+        assert!(parse(&["--bench-pan", "0"]).is_err());
+        assert!(parse(&["--bench-pan", "abc"]).is_err());
+        assert!(parse(&["--bench-pan"]).is_err());
+        assert!(parse(&["--bench-out"]).is_err());
     }
 
     #[test]

@@ -12,7 +12,7 @@ The measured numbers, targets and publication rules live in [../docs/BENCHMARKS.
 - `baseline.py` — freezes a version baseline (binary sizes, CLI/MCP scenarios, macOS GUI window-visible and `footprint`) into `docs/benchmarks/<label>.json`; see [../docs/BENCHMARKS.md](../docs/BENCHMARKS.md#version-baseline).
 - `ceilings.json` — per-command, per-platform CLI peak-RSS ceilings enforced in CI.
 - `check_ceilings.py` — runs `mem.sh` / `mem.ps1` on each command in `ceilings.json` and fails when a median peak RSS exceeds its ceiling (`--self-test` checks the rejection logic without a binary); used by the `memory-ceiling` job in `.github/workflows/ci.yml`.
-- `frame.rs` — planned frame-time instrumentation for the GUI (M1+); the M0.5 spike instruments frames directly inside the spike crate.
+- `frame.py` — GUI pan benchmark for the coalesced upload path (M1-22): runs `peekaboo-gui --bench-pan` over a deterministic prepared fixture with isolated preferences, and emits median allocation/uploaded bytes per panning second plus render/upload/interval p95 (`--no-coalesce` gives the A/B baseline; `--gate` checks the ADR ≤ 16 ms frame-time gate). Example: `python3 benches/frame.py --binary target/release/peekaboo-gui --window-bounds 800x600 --runs 3 --secs 2 --gate`.
 
 ## Version baseline workflow
 
