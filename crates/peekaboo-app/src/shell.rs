@@ -9,7 +9,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     AnyElement, App, Application, Bounds, ClickEvent, ClipboardItem, Context, ExternalPaths,
@@ -41,6 +41,7 @@ use crate::state::{
     zoom_factor_from_scroll,
 };
 use crate::theme;
+use crate::welcome;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
 const STRIP_OVERSCAN: usize = 2;
@@ -430,6 +431,15 @@ struct ShellView {
     /// Note shown when missing recent entries were pruned (OPEN-03).
     recent_note: Option<String>,
     last_recent_prune: Option<Instant>,
+    /// 36 px recent-entry thumbnails decoded on the background executor (UX-04).
+    recent_thumbs: HashMap<PathBuf, Arc<RenderImage>>,
+    pending_recent_thumbs: HashSet<PathBuf>,
+    failed_recent_thumbs: HashSet<PathBuf>,
+    /// External file drag over the welcome panel (UX-04).
+    drop_active: bool,
+    last_drop_move: Instant,
+    /// Explicit confirmation before erasing the recent list (UX-04).
+    confirm_clear_recent: bool,
     /// Frame count for animated sources (GIF/WebP/APNG), `None` when static.
     frame_count: Option<usize>,
     /// Canvas origin in window logical pixels and physical scale for pointer mapping.
@@ -488,6 +498,12 @@ impl ShellView {
             export_in_flight: false,
             recent_note: None,
             last_recent_prune: None,
+            recent_thumbs: HashMap::new(),
+            pending_recent_thumbs: HashSet::new(),
+            failed_recent_thumbs: HashSet::new(),
+            drop_active: false,
+            last_drop_move: Instant::now(),
+            confirm_clear_recent: false,
             frame_count: None,
             canvas_origin_x: 0.0,
             canvas_origin_y: 0.0,
@@ -580,6 +596,7 @@ impl ShellView {
                 eprintln!("peekaboo-gui: could not save recent list: {err}");
             }
             self.recent_note = None;
+            self.confirm_clear_recent = false;
         }
     }
 
@@ -606,6 +623,7 @@ impl ShellView {
             let _ = self.prefs.save();
         }
         self.recent_note = None;
+        self.confirm_clear_recent = false;
         cx.notify();
     }
 
@@ -615,6 +633,8 @@ impl ShellView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.drop_active = false;
+        self.confirm_clear_recent = false;
         let paths = paths.paths().to_vec();
         self.handle_open_paths(paths, cx);
     }
@@ -646,6 +666,76 @@ impl ShellView {
                 this.open_dialog(directories_only, cx);
             }))
             .child(label)
+    }
+
+    /// Primary welcome CTA: ACCENT / ON_ACCENT, visually distinct from the secondary button.
+    fn welcome_primary_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        directories_only: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_LG))
+            .px(px(theme::SPACE_4))
+            .rounded_md()
+            .bg(rgb(theme::ACCENT))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_CAPTION))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(theme::ON_ACCENT))
+            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                this.open_dialog(directories_only, cx);
+            }))
+            .child(label)
+    }
+
+    /// Secondary "清空最近记录" control that requires an explicit confirmation click.
+    fn clear_recent_control(&self, cx: &mut Context<Self>, id_prefix: &'static str) -> AnyElement {
+        if self.confirm_clear_recent {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_end()
+                .gap(px(theme::SPACE_2))
+                .child(self.sidebar_action(
+                    id_prefix,
+                    "确认清空？",
+                    true,
+                    cx,
+                    |this, _window, cx| this.clear_recent(cx),
+                ))
+                .child(self.sidebar_action(
+                    "recent-clear-cancel",
+                    "取消",
+                    true,
+                    cx,
+                    |this, _window, cx| {
+                        this.confirm_clear_recent = false;
+                        cx.notify();
+                    },
+                ))
+                .into_any_element()
+        } else {
+            self.sidebar_action(
+                id_prefix,
+                "清空最近记录",
+                true,
+                cx,
+                |this, _window, cx| {
+                    this.confirm_clear_recent = true;
+                    cx.notify();
+                },
+            )
+            .into_any_element()
+        }
     }
 
     /// Watches window resize/move events so the frame is restored on next launch (UX-01).
@@ -1346,6 +1436,73 @@ impl ShellView {
         theme::THUMBNAIL_SIZE + theme::THUMBNAIL_GAP
     }
 
+    /// Bounded 36 px recent-entry thumbnails decoded on the background executor (UX-04).
+    /// Only runs while the welcome panel or settings recents are visible; never decodes
+    /// full frames on the UI thread.
+    fn update_recent_thumbnails(&mut self, cx: &mut Context<Self>) {
+        self.recent_thumbs
+            .retain(|path, _| self.prefs.recent.contains(path));
+        self.pending_recent_thumbs
+            .retain(|path| self.prefs.recent.contains(path));
+        self.failed_recent_thumbs
+            .retain(|path| self.prefs.recent.contains(path));
+        let thumb_px = theme::RECENT_THUMBNAIL as u32;
+        for path in self.prefs.recent.iter().take(crate::prefs::MAX_RECENT) {
+            if self.recent_thumbs.contains_key(path)
+                || self.pending_recent_thumbs.contains(path)
+                || self.failed_recent_thumbs.contains(path)
+            {
+                continue;
+            }
+            if !path.is_file() {
+                self.failed_recent_thumbs.insert(path.clone());
+                continue;
+            }
+            self.pending_recent_thumbs.insert(path.clone());
+            let path = path.clone();
+            let decode_path = path.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        codec_bridge::thumbnail_rgba(
+                            &decode_path,
+                            thumb_px,
+                            DecodeLimits::default(),
+                        )
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    view.pending_recent_thumbs.remove(&path);
+                    let buffer = decoded.ok().and_then(|decoded_image| {
+                        let mut buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(
+                            decoded_image.width,
+                            decoded_image.height,
+                            decoded_image.rgba,
+                        )?;
+                        // GPUI expects BGRA.
+                        for pixel in buffer.as_chunks_mut::<4>().0 {
+                            pixel.swap(0, 2);
+                        }
+                        Some(buffer)
+                    });
+                    match buffer {
+                        Some(buffer) => {
+                            view.recent_thumbs
+                                .insert(path, Arc::new(RenderImage::new(vec![Frame::new(buffer)])));
+                            cx.notify();
+                        }
+                        None => {
+                            view.failed_recent_thumbs.insert(path);
+                        }
+                    }
+                })
+                .ok();
+            });
+            task.detach();
+        }
+    }
+
     /// Loads the folder index in the background, keeps the selected thumbnail visible,
     /// prunes GPU textures for evicted cache entries and starts decodes for the visible
     /// window only. Runs once per rendered frame.
@@ -1695,6 +1852,12 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         self.last_mouse_position = Some(event.position);
+        // External files leaving the window emit FileDropEvent::Exited with no mouse
+        // move; the next ordinary move (unaccompanied by a drag move) clears the highlight.
+        if self.drop_active && self.last_drop_move.elapsed() > Duration::from_millis(120) {
+            self.drop_active = false;
+            cx.notify();
+        }
         if self.state.immersive() {
             let y = event.position.y.to_f64() as f32;
             let now = Instant::now();
@@ -2674,13 +2837,7 @@ impl ShellView {
                     .flex()
                     .flex_row()
                     .justify_end()
-                    .child(self.sidebar_action(
-                        "settings-recent-clear",
-                        "清空最近记录",
-                        true,
-                        cx,
-                        |this, _window, cx| this.clear_recent(cx),
-                    ))
+                    .child(self.clear_recent_control(cx, "settings-recent-clear"))
                     .into_any_element(),
             );
         }
@@ -3395,8 +3552,10 @@ impl ShellView {
         ))
     }
 
-    /// Clickable recent file/folder rows shared by the welcome state and sidebar.
+    /// Clickable recent file/folder rows shared by the welcome state and settings (UX-04).
     fn recent_rows(&self, cx: &mut Context<Self>, limit: usize) -> Vec<AnyElement> {
+        let now = SystemTime::now();
+        let home = welcome::home_dir();
         self.prefs
             .recent
             .iter()
@@ -3404,28 +3563,32 @@ impl ShellView {
             .enumerate()
             .map(|(index, path)| {
                 let path = path.clone();
-                let name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                let parent = path
-                    .parent()
-                    .map(|parent| parent.display().to_string())
-                    .filter(|parent| !parent.is_empty())
-                    .unwrap_or_default();
-                let short_parent = if parent.chars().count() > 46 {
-                    let kept: String = parent.chars().take(44).collect();
-                    format!("{kept}…")
-                } else {
-                    parent
+                let label = welcome::recent_row_label(&path, now, home.as_deref());
+                let thumb: AnyElement = match self.recent_thumbs.get(&path) {
+                    Some(image) => img(image.clone())
+                        .w(px(theme::RECENT_THUMBNAIL))
+                        .h(px(theme::RECENT_THUMBNAIL))
+                        .rounded_sm()
+                        .into_any_element(),
+                    None => div()
+                        .w(px(theme::RECENT_THUMBNAIL))
+                        .h(px(theme::RECENT_THUMBNAIL))
+                        .flex_shrink_0()
+                        .rounded_sm()
+                        .bg(rgb(theme::BG_PANEL))
+                        .border_1()
+                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .into_any_element(),
                 };
                 div()
                     .id(("recent-open", index))
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
                     .w_full()
+                    .h(px(theme::RECENT_ROW_HEIGHT))
                     .px(px(theme::SPACE_2))
-                    .py(px(theme::SPACE_1_5))
                     .rounded_md()
                     .bg(rgb(theme::BG_CONTROL))
                     .border_1()
@@ -3435,19 +3598,34 @@ impl ShellView {
                     .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
                     .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
                         this.settings_open = false;
+                        this.confirm_clear_recent = false;
                         this.handle_open_paths(vec![path.clone()], cx);
                     }))
+                    .child(thumb)
                     .child(
                         div()
-                            .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(theme::TYPE_MICRO))
-                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                            .child(short_parent),
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.0))
+                            .flex_1()
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(px(theme::TYPE_CAPTION))
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(label.name),
+                            )
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(px(theme::TYPE_MICRO))
+                                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                                    .child(label.subtitle),
+                            ),
                     )
                     .into_any_element()
             })
@@ -3473,13 +3651,7 @@ impl ShellView {
                     .flex()
                     .flex_row()
                     .justify_end()
-                    .child(self.sidebar_action(
-                        "recent-clear",
-                        "清空最近",
-                        true,
-                        cx,
-                        |this, _window, cx| this.clear_recent(cx),
-                    )),
+                    .child(self.clear_recent_control(cx, "recent-clear")),
             );
         }
         if let Some(note) = &self.recent_note {
@@ -3816,6 +3988,121 @@ impl ShellView {
         )
     }
 
+    /// Product-grade welcome / empty state (UX-04): bounded panel, primary and
+    /// secondary CTAs, visible drop target, 36 px visual recents and concrete
+    /// recovery guidance. Never shows CLI flags or `0 / 0` strip counters.
+    fn welcome_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let guidance = self.state.open_error().map(welcome::open_error_guidance);
+        let title = guidance.as_ref().map(|g| g.title).unwrap_or("秒看");
+        let descriptions: Vec<String> = match &guidance {
+            Some(g) => vec![g.reason.clone(), g.action.to_string()],
+            None => vec!["清晰、轻量地查看图片".to_string()],
+        };
+        let has_recents = !self.prefs.recent.is_empty();
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(theme::SPACE_2))
+            .max_w(px(theme::DROP_ZONE_SIZE_W))
+            .w_full()
+            .p(px(theme::SPACE_4))
+            .rounded_lg()
+            .bg(if self.drop_active {
+                rgb(theme::STATE_HOVER)
+            } else {
+                rgb(theme::BG_PANEL)
+            })
+            .border_1()
+            .border_color(if self.drop_active {
+                rgb(theme::ACCENT)
+            } else {
+                rgb(theme::BORDER_SUBTLE)
+            })
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_TITLE))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .max_w(px(theme::WELCOME_CONTENT_WIDTH))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(theme::SPACE_1))
+                    .children(descriptions.into_iter().map(|line| {
+                        div()
+                            .text_size(px(theme::TYPE_BODY))
+                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                            .child(line)
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_2))
+                    .mt(px(theme::SPACE_2))
+                    .child(self.welcome_primary_button("empty-open-files", "打开图片…", false, cx))
+                    .child(self.open_button("empty-open-folder", "打开文件夹…", true, cx)),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(if self.drop_active {
+                        rgb(theme::TEXT_PRIMARY)
+                    } else {
+                        rgb(theme::TEXT_TERTIARY_ACCESSIBLE)
+                    })
+                    .child(if self.drop_active {
+                        "松开即可打开图片或文件夹"
+                    } else {
+                        welcome::welcome_hint(has_recents)
+                    }),
+            );
+        if has_recents {
+            panel = panel
+                .child(
+                    div()
+                        .mt(px(theme::SPACE_3))
+                        .w(px(theme::WELCOME_CONTENT_WIDTH))
+                        .max_w(px(theme::DROP_ZONE_SIZE_W))
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child("最近打开"),
+                )
+                .child(
+                    div()
+                        .w(px(theme::WELCOME_CONTENT_WIDTH))
+                        .max_w(px(theme::DROP_ZONE_SIZE_W))
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme::SPACE_1))
+                        .children(self.recent_rows(cx, 5)),
+                )
+                .child(self.clear_recent_control(cx, "recent-clear-welcome"));
+            if let Some(note) = &self.recent_note {
+                panel = panel.child(
+                    div()
+                        .text_size(px(theme::TYPE_MICRO))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child(note.clone()),
+                );
+            }
+        }
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(panel)
+            .into_any_element()
+    }
+
     fn canvas(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let overlay_plan = OverlayInputs {
             immersive: self.state.immersive(),
@@ -3834,88 +4121,7 @@ impl ShellView {
                 .size_full()
                 .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill))
                 .into_any_element(),
-            None => {
-                let mut empty = div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(theme::SPACE_2))
-                    .child(
-                        div()
-                            .text_size(px(theme::TYPE_TITLE))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(if self.state.open_error().is_some() {
-                                "无法打开图片"
-                            } else {
-                                "秒看"
-                            }),
-                    )
-                    .child(
-                        div()
-                            .max_w(px(theme::WELCOME_CONTENT_WIDTH))
-                            .text_size(px(theme::TYPE_BODY))
-                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                            .child(self.state.open_error().map(str::to_string).unwrap_or_else(
-                                || {
-                                    "还没有打开图片 — 点下面的按钮选择，或把图片/文件夹拖进窗口"
-                                        .to_string()
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(theme::SPACE_2))
-                            .mt(px(theme::SPACE_2))
-                            .child(self.open_button("empty-open-files", "打开图片…", false, cx))
-                            .child(self.open_button("empty-open-folder", "打开文件夹…", true, cx)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                            .child("也可以按 ⌘O 打开 · 或把图片/文件夹拖进窗口"),
-                    );
-                if !self.prefs.recent.is_empty() {
-                    empty = empty
-                        .child(
-                            div()
-                                .mt(px(theme::SPACE_3))
-                                .text_size(px(theme::TYPE_CAPTION))
-                                .text_color(rgb(theme::TEXT_SECONDARY))
-                                .child("最近打开"),
-                        )
-                        .child(
-                            div()
-                                .w(px(theme::WELCOME_CONTENT_WIDTH))
-                                .flex()
-                                .flex_col()
-                                .gap(px(theme::SPACE_1))
-                                .children(self.recent_rows(cx, 5)),
-                        )
-                        .child(self.sidebar_action(
-                            "recent-clear-welcome",
-                            "清空最近记录",
-                            true,
-                            cx,
-                            |this, _window, cx| this.clear_recent(cx),
-                        ));
-                    if let Some(note) = &self.recent_note {
-                        empty = empty.child(
-                            div()
-                                .text_size(px(theme::TYPE_MICRO))
-                                .text_color(rgb(theme::TEXT_SECONDARY))
-                                .child(note.clone()),
-                        );
-                    }
-                }
-                empty.into_any_element()
-            }
+            None => self.welcome_panel(cx),
         };
 
         let mut canvas = div()
@@ -4651,7 +4857,8 @@ impl Render for ShellView {
         } else {
             theme::TITLEBAR_HEIGHT
         };
-        let strip_visible = self.state.strip_visible() && !immersive;
+        // UX-04: the welcome state is a clean panel; hide the `0 / 0` strip until an image opens.
+        let strip_visible = self.state.strip_visible() && !immersive && self.image.is_some();
         let strip_position = self.state.strip_position();
         let strip_side = if strip_visible && strip_position.is_vertical() {
             theme::THUMBNAIL_STRIP_HEIGHT
@@ -4697,6 +4904,9 @@ impl Render for ShellView {
             && let Some(dirty) = self.state.render_frame()
         {
             self.upload(dirty, window);
+        }
+        if self.image.is_none() || self.settings_open {
+            self.update_recent_thumbnails(cx);
         }
         self.update_thumbnails(window, cx, win_w, win_h);
         self.update_histogram(cx);
@@ -4803,6 +5013,13 @@ impl Render for ShellView {
                 this.dispatch(Command::ToggleFullscreen, window, cx);
             }))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_drag_move::<ExternalPaths>(cx.listener(|this, _event, _window, cx| {
+                if !this.drop_active {
+                    this.drop_active = true;
+                    cx.notify();
+                }
+                this.last_drop_move = Instant::now();
+            }))
             .on_drop::<ExternalPaths>(cx.listener(Self::on_file_drop))
             .on_mouse_move(cx.listener(Self::on_window_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_window_mouse_up))

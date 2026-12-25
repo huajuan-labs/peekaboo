@@ -17,6 +17,7 @@ mod settings;
 mod source_tree;
 mod state;
 mod theme;
+mod welcome;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod shell;
