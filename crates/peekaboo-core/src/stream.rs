@@ -291,8 +291,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
             return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         };
 
-        fb.clear_region(BACKGROUND_RGB, dirty);
         if overview_used {
+            fb.clear_region(BACKGROUND_RGB, dirty);
             let (ov, ov_size) = overview.expect("overview_used implies an overview");
             blit_overview_clipped(
                 fb,
@@ -315,6 +315,16 @@ impl<D: TileDecoder> StreamRenderer<D> {
             return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         }
 
+        // When the image covers the whole dirty region every pixel is overwritten by a
+        // tile below (or its placeholder), so the full-canvas background clear is skipped
+        // on the panning hot path (M1-22).
+        let image_dest = self.image_dest_rect(viewport, (fb_w, fb_h), scale_factor);
+        let covers_dirty = image_dest
+            .and_then(|dest| dest.intersect(dirty))
+            .is_some_and(|overlap| overlap == dirty);
+        if !covers_dirty {
+            fb.clear_region(BACKGROUND_RGB, dirty);
+        }
         let Some(visible) = viewport.visible_tile_range(
             self.grid.tile_size,
             self.grid.image_w,
