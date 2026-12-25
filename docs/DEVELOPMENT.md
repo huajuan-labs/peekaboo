@@ -76,7 +76,7 @@ On Linux or Windows, convert any local image to PNG with your tool of choice.
 
 ## CI
 
-`.github/workflows/ci.yml` runs format check, packaging manifest validation, the hard-rule audit (`python3 dev-loop/audit.py` — core dependency rules, licence audit, backlog lint), clippy with `-D warnings`, tests and a release build on the three desktop platforms, for pushes to `main` and for pull requests. `.github/workflows/dev-loop.yml` validates the requirement backlog. `.github/workflows/release.yml` builds the packaged artifacts on `v*` tags and `workflow_dispatch` (see [DISTRIBUTION.md](DISTRIBUTION.md)).
+`.github/workflows/ci.yml` runs format check, packaging manifest validation, the hard-rule audit (`python3 dev-loop/audit.py` — core dependency rules, licence audit, backlog lint), clippy with `-D warnings`, tests and a release build on the three desktop platforms, for pushes to `main` and for pull requests (`fail-fast: false` so every platform reports). `.github/workflows/dev-loop.yml` validates the requirement backlog. Builds are layered: `main` pushes also run `.github/workflows/snapshot.yml` (reusable `release.yml` with `publish: false`) to upload 7-day three-platform artifacts with no GitHub Release; `v*` tags run `.github/workflows/release.yml` to verify the tag version against `Cargo.toml` and publish the GitHub Release (tags containing `-` are marked prerelease). See [DISTRIBUTION.md](DISTRIBUTION.md) and [AGENTS.md](../AGENTS.md) for the full branch, verification and release rules.
 
 ## Dev loop
 

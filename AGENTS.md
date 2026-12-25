@@ -1,0 +1,52 @@
+# AGENTS.md
+
+Operational rules for human and AI contributors to Peekaboo (秒看). Product hard rules and PR requirements live in [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); this file covers how code reaches `main` and how builds/releases are produced.
+
+## Branch and integration policy
+
+- `main` is the single integration branch. Do not create a long-lived `release`, `build` or `develop` branch; automation layers replace branch layers.
+- Feature work and parallel agent streams go through a branch + PR, merged only when CI is green. Small, isolated changes (docs, config, urgent hotfix) may push directly to `main` after running the local verification commands below.
+- Keep `main` buildable and releasable. Do not merge changes that are known to fail CI unless explicitly asked to land a red baseline.
+- Before pushing, check `git status` and sync with `origin/main`. On a non-fast-forward rejection, merge with `git merge --no-edit origin/main` and resolve conflicts; never rebase published commits or force-push. Stage only the files you changed — parallel agents may have uncommitted edits in the same worktree.
+- Do not rewrite git author history or change maintainer attribution in `NOTICE` / package manifests.
+
+## Automation layers
+
+See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for artifact details.
+
+| Trigger | Workflow | Result |
+| --- | --- | --- |
+| PR / `main` push | `ci.yml`, `dev-loop.yml` | Format, audit, clippy `-D warnings`, tests, release build, CLI RSS ceilings; no uploaded packages |
+| `main` push | `snapshot.yml` → `release.yml` (`publish: false`) | Three-platform snapshot artifacts (7-day retention, `cancel-in-progress` per ref); **no** GitHub Release |
+| `v*` tag push | `release.yml` | Verifies tag base version == `Cargo.toml` version, builds all packages, publishes GitHub Release with `SHA256SUMS-*.txt`; tags containing `-` become `--prerelease` |
+| `workflow_dispatch` | `ci.yml` / `snapshot.yml` / `release.yml` | Manual validation or 7-day artifacts only; never creates a Release |
+
+- `.github/workflows/release.yml` is reusable via `workflow_call`. Because its gated `publish` job declares `contents: write`, callers must grant `contents: write` too or GitHub rejects the run at startup (the job remains skipped on non-tag refs).
+- `ci.yml` uses `fail-fast: false` so all three platforms report independently. A green macOS run does not prove Linux/Windows are clean: gate platform-specific `#[cfg(...)]` imports (for example `#[cfg(target_os = "macos")] use std::hash::{Hash, Hasher};`) so unused-import warnings do not fail clippy on other targets.
+- Public tags and release assets are immutable once published; never delete or force-push them without explicit maintainer approval. The MIT-era `v0.1.0` tag/Release were retired before the repository went public under Apache-2.0.
+
+## Local verification
+
+Run before pushing or opening a PR:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
+cargo test --workspace --locked
+python3 dev-loop/audit.py
+python3 packaging/validate.py
+python3 design/gen_theme.py --check
+python3 benches/check_ceilings.py --self-test
+```
+
+`dev-loop/audit.py` enforces section and link parity between `README.md` (English, primary) and `README.zh-CN.md` (Simplified Chinese mirror); update both in the same commit. `packaging/validate.py` checks the four package-manager manifests against `packaging/releases.json`.
+
+## Releasing
+
+1. Bump `Cargo.toml` version, update `CHANGELOG.md`, freeze benchmarks with `python3 benches/baseline.py --label vX.Y.Z --runs 5` and commit `docs/benchmarks/vX.Y.Z.json`.
+2. Tag `vX.Y.Z-rc.1` first to validate real downloadable assets (automatically marked prerelease), then tag `vX.Y.Z` for the public release. The tag's base version must match `Cargo.toml`.
+3. Regenerate `packaging/releases.json` and the Homebrew / Scoop / winget / AUR manifests from the published `SHA256SUMS-*.txt`; `python3 packaging/validate.py` must pass.
+4. Refresh the status line and roadmap table in both READMEs.
+
+Commit messages are short, imperative, one line with a `feat:` / `fix:` / `docs:` / `perf:` / `chore:` / `ci:` prefix (see [CONTRIBUTING.md](CONTRIBUTING.md#commit-messages)).

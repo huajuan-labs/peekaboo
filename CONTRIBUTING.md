@@ -31,7 +31,7 @@ cargo build --release
 python3 dev-loop/dev_loop.py done <ID> --commit <sha> --note "..."
 ```
 
-The cargo commands are exactly what CI runs on ubuntu, windows and macos.
+The cargo commands are exactly what CI runs on ubuntu, windows and macos. For branch/integration policy, local verification commands and the three-layer release automation, see [AGENTS.md](AGENTS.md).
 
 ## Licence and CLA (read before your first PR)
 
