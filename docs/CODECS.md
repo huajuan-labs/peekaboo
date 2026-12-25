@@ -154,14 +154,20 @@ CLI/MCP `unsupported_format` errors; `optional_hints_name_the_pack_size_and_one_
 guards it. RAW names the planned `raw` pack and deliberately prints no install command because
 no such pack exists yet.
 
-Remaining surfaces that still give shorter guidance:
+The other pack-aware surfaces share these facts through
+`peekaboo_core::formats::{CODEC_PACK_SIZE, CODEC_PACK_INSTALL, pack_for_format, pack_unavailable_reason}`:
 
-- `crates/peekaboo-cli/src/assoc.rs:127-130` is the pack-aware mapping (`HEIC`, `AVIF`,
-  `JPEG XL` → `codec`; `RAW` → `raw`). Its JSON names `pack` and says
-  `codec pack 'codec' is not installed` (`assoc.rs:184`, `:261`, `:368`), without the size or
-  install command.
-- The macOS GUI guidance (`crates/peekaboo-app/src/welcome.rs:194-197`) is generic:
-  `安装可选编解码包，或先转换成 PNG / JPEG 再打开` — no pack name, size or command.
+- `crates/peekaboo-cli/src/assoc.rs` (`assoc status` / `install` / `remove`) maps formats with
+  `pack_for_format` and renders skipped rows with `pack_unavailable_reason`, so HEIC/AVIF/JPEG XL
+  now read: codec pack 'codec' is not installed (4.36 MiB); install it with
+  `bash packs/codec/build.sh` (explicit, no download) — the PowerShell command on Windows.
+  RAW reads: codec pack 'raw' is not installed (planned; no published build or size yet).
+- The macOS GUI guidance (`crates/peekaboo-app/src/welcome.rs`) names the `codec` pack, its
+  4.36 MiB size and the single host install command for unsupported formats, and gives RAW an
+  honest conversion route without a size or command. Neither surface auto-downloads or installs.
+
+Remaining gap:
+
 - The `raw` pack is planned only: `packs/` contains `codec` and `ocr`, and no RAW decoder is in
   `Cargo.lock`, so RAW cannot give a working install command or size yet; association must stay
   skipped until a `raw` pack is installed (M3-05d / FMT-02), at which point this table and the
@@ -182,7 +188,7 @@ Files in those families fail cleanly with a structured error instead of a generi
 `decode_error`; the format name is stable for agents to branch on:
 
 ```json
-{"schema_version":1,"error":{"code":"unsupported_format","message":"unsupported format HEIC: HEIC/HEIF is not decoded by this build; install the optional codec pack or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)","format":"HEIC"}}
+{"schema_version":1,"error":{"code":"unsupported_format","message":"unsupported format HEIC: HEIC/HEIF is not decoded by this build; install the optional 'codec' pack (4.36 MiB) with `bash packs/codec/build.sh`, or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)","format":"HEIC"}}
 ```
 
 `peekaboo formats [--pretty]` reports every family with its decoder route and whether

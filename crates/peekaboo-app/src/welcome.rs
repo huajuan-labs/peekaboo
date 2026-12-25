@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use peekaboo_core::formats::{CODEC_PACK_INSTALL, CODEC_PACK_SIZE};
+
 /// Maximum characters shown for a single recent filename (single-line, ellipsised).
 pub const RECENT_NAME_MAX_CHARS: usize = 28;
 /// Maximum characters shown for the abbreviated recent path line.
@@ -24,7 +26,7 @@ pub enum ErrorKind {
 pub struct ErrorGuidance {
     pub title: &'static str,
     pub reason: String,
-    pub action: &'static str,
+    pub action: String,
     pub kind: ErrorKind,
 }
 
@@ -157,6 +159,24 @@ pub fn recent_row_label(path: &Path, now: SystemTime, home: Option<&Path>) -> Re
     }
 }
 
+/// Recovery action for an unsupported format: names the `codec` pack, its measured size and
+/// one host-local install command (FMT-01). RAW has no published pack yet, so it gets an honest
+/// conversion route instead of a fake command or size.
+fn unsupported_format_action(error: &str) -> String {
+    let lower = error.to_lowercase();
+    if lower.contains("camera raw")
+        || lower.contains("raw is not")
+        || lower.contains(": raw")
+        || lower.contains("'raw'")
+    {
+        return "camera RAW 暂无可用编解码包；先用系统「预览」或 darktable 转成 PNG / JPEG 再打开"
+            .to_string();
+    }
+    format!(
+        "安装可选 'codec' 编解码包（{CODEC_PACK_SIZE}）：{CODEC_PACK_INSTALL}（手动执行，不会自动下载），或先转换成 PNG / JPEG 再打开"
+    )
+}
+
 /// Turns a raw open error into a concrete reason plus a recovery action.
 pub fn open_error_guidance(error: &str) -> ErrorGuidance {
     let lower = error.to_lowercase();
@@ -189,18 +209,18 @@ pub fn open_error_guidance(error: &str) -> ErrorGuidance {
     let (title, action) = match kind {
         ErrorKind::MissingPath => (
             "文件不存在或已被移动",
-            "重新选择图片，或从「最近打开」里打开仍可用的位置",
+            "重新选择图片，或从「最近打开」里打开仍可用的位置".to_string(),
         ),
-        ErrorKind::UnsupportedFormat => (
-            "暂不支持这个图片格式",
-            "安装可选编解码包，或先转换成 PNG / JPEG 再打开",
-        ),
+        ErrorKind::UnsupportedFormat => ("暂不支持这个图片格式", unsupported_format_action(error)),
         ErrorKind::EmptyFolder => (
             "这里没有可显示的图片",
-            "打开其他文件夹，或在工具栏切换到「递归子目录」",
+            "打开其他文件夹，或在工具栏切换到「递归子目录」".to_string(),
         ),
-        ErrorKind::Unreadable => ("无法读取这个位置", "检查文件权限，或换一个可访问的文件夹"),
-        ErrorKind::Other => ("无法打开图片", "重试，或打开另一张图片"),
+        ErrorKind::Unreadable => (
+            "无法读取这个位置",
+            "检查文件权限，或换一个可访问的文件夹".to_string(),
+        ),
+        ErrorKind::Other => ("无法打开图片", "重试，或打开另一张图片".to_string()),
     };
     ErrorGuidance {
         title,
@@ -339,6 +359,23 @@ mod tests {
         let unsupported = open_error_guidance("unsupported image format: HEIC");
         assert_eq!(unsupported.kind, ErrorKind::UnsupportedFormat);
         assert!(unsupported.action.contains("编解码包"));
+        assert!(
+            unsupported.action.contains(CODEC_PACK_SIZE),
+            "{}",
+            unsupported.action
+        );
+        assert_eq!(
+            unsupported.action.matches(CODEC_PACK_INSTALL).count(),
+            1,
+            "{}",
+            unsupported.action
+        );
+        let raw = open_error_guidance(
+            "unsupported image format: RAW: camera RAW is not decoded by this build; the planned 'raw' pack has no published build yet",
+        );
+        assert_eq!(raw.kind, ErrorKind::UnsupportedFormat);
+        assert!(!raw.action.contains(CODEC_PACK_INSTALL), "{}", raw.action);
+        assert!(!raw.action.contains("MiB"), "{}", raw.action);
 
         let empty = open_error_guidance("'/tmp/pics' 中没有支持的图片");
         assert_eq!(empty.kind, ErrorKind::EmptyFolder);

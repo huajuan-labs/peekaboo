@@ -12,7 +12,7 @@ use std::error::Error;
 use std::path::Path;
 
 use clap::Subcommand;
-use peekaboo_core::format_capabilities;
+use peekaboo_core::formats::{format_capabilities, pack_for_format, pack_unavailable_reason};
 use peekaboo_packs::store::PackStore;
 use serde::Serialize;
 
@@ -124,14 +124,6 @@ struct ChangeOutput {
     note: &'static str,
 }
 
-fn pack_for_format(format: &str) -> Option<&'static str> {
-    match format {
-        "HEIC" | "AVIF" | "JPEG XL" => Some("codec"),
-        "RAW" => Some("raw"),
-        _ => None,
-    }
-}
-
 fn installed_packs() -> Vec<String> {
     let Ok(store) = PackStore::from_env() else {
         return Vec::new();
@@ -180,10 +172,7 @@ fn select_formats(installed: &[String]) -> (Vec<AssocFormat>, Vec<SkippedFormat>
                 reason: None,
             });
         } else {
-            let reason = match pack {
-                Some(name) => format!("codec pack '{name}' is not installed"),
-                None => "no codec pack provides this format".to_string(),
-            };
+            let reason = pack_unavailable_reason(capability.format);
             skipped.push(SkippedFormat {
                 format: capability.format,
                 extensions,
@@ -257,10 +246,7 @@ fn run_assoc_other(action: AssocCommand, compact: bool) -> Result<(), Box<dyn Er
                     let reason = if available_here {
                         None
                     } else {
-                        Some(match pack {
-                            Some(name) => format!("codec pack '{name}' is not installed"),
-                            None => "no codec pack provides this format".to_string(),
-                        })
+                        Some(pack_unavailable_reason(capability.format))
                     };
                     AssocFormat {
                         format: capability.format,
@@ -364,10 +350,7 @@ fn windows_status() -> Result<StatusOutput, Box<dyn Error>> {
         let reason = if available_here {
             None
         } else {
-            Some(match pack {
-                Some(name) => format!("codec pack '{name}' is not installed"),
-                None => "no codec pack provides this format".to_string(),
-            })
+            Some(pack_unavailable_reason(capability.format))
         };
         all_formats.push(AssocFormat {
             format: capability.format,
@@ -785,5 +768,30 @@ HKEY_CURRENT_USER\\Software\\Scratch\\.png\\OpenWithProgids
         assert!(exts.contains(&".png".to_string()));
         assert!(exts.contains(&".heic".to_string()));
         assert!(exts.contains(&".jxl".to_string()));
+    }
+
+    #[test]
+    fn skipped_optional_formats_name_pack_size_and_install_command() {
+        let (available, skipped) = select_formats(&[]);
+        assert!(available.iter().all(|f| f.available));
+        let heic = skipped.iter().find(|f| f.format == "HEIC").unwrap();
+        assert_eq!(heic.pack, Some("codec"));
+        assert!(heic.reason.contains("4.36 MiB"), "{}", heic.reason);
+        assert_eq!(
+            heic.reason
+                .matches(peekaboo_core::formats::CODEC_PACK_INSTALL)
+                .count(),
+            1,
+            "{}",
+            heic.reason
+        );
+        let raw = skipped.iter().find(|f| f.format == "RAW").unwrap();
+        assert_eq!(raw.pack, Some("raw"));
+        assert!(raw.reason.contains("planned"), "{}", raw.reason);
+        assert!(
+            !raw.reason.contains("build.sh") && !raw.reason.contains("MiB"),
+            "{}",
+            raw.reason
+        );
     }
 }

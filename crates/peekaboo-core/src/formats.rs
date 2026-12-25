@@ -32,6 +32,37 @@ macro_rules! codec_pack_install {
     };
 }
 
+/// Optional pack that supplies HEIC, AVIF and JPEG XL (FMT-01).
+pub const CODEC_PACK: &str = "codec";
+/// Measured size of the complete `codec` pack (release sidecar, macOS arm64, FMT-01).
+pub const CODEC_PACK_SIZE: &str = "4.36 MiB";
+/// The single local install command for the `codec` pack on this host.
+pub const CODEC_PACK_INSTALL: &str = codec_pack_install!();
+
+/// Optional pack that provides a format family named in [`format_capabilities`].
+pub fn pack_for_format(format: &str) -> Option<&'static str> {
+    match format {
+        "HEIC" | "AVIF" | "JPEG XL" => Some(CODEC_PACK),
+        "RAW" => Some("raw"),
+        _ => None,
+    }
+}
+
+/// Why an optional format is unavailable: pack name, measured size and the single host install
+/// command when a published pack exists. RAW names the planned pack without inventing a size or
+/// command. Never suggests an automatic download or silent install.
+pub fn pack_unavailable_reason(format: &str) -> String {
+    match pack_for_format(format) {
+        Some(CODEC_PACK) => format!(
+            "codec pack '{CODEC_PACK}' is not installed ({CODEC_PACK_SIZE}); install it with `{CODEC_PACK_INSTALL}` (explicit, no download)"
+        ),
+        Some(pack) => format!(
+            "codec pack '{pack}' is not installed (planned; no published build or size yet)"
+        ),
+        None => "no codec pack provides this format".to_string(),
+    }
+}
+
 /// Format families that need an optional decoder (OS codec or sidecar pack).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OptionalFormat {
@@ -391,5 +422,32 @@ mod tests {
             !raw.contains("build.sh") && !raw.contains("build.ps1"),
             "no fake install command for an unpublished pack: {raw}"
         );
+    }
+
+    #[test]
+    fn pack_reasons_name_pack_size_and_one_command() {
+        for format in ["HEIC", "AVIF", "JPEG XL"] {
+            let reason = pack_unavailable_reason(format);
+            assert!(
+                reason.contains("codec pack 'codec' is not installed"),
+                "{reason}"
+            );
+            assert!(reason.contains(CODEC_PACK_SIZE), "{reason}");
+            assert!(reason.contains(CODEC_PACK_INSTALL), "{reason}");
+            assert_eq!(reason.matches(CODEC_PACK_INSTALL).count(), 1, "{reason}");
+        }
+        let raw = pack_unavailable_reason("RAW");
+        assert!(raw.contains("codec pack 'raw' is not installed"), "{raw}");
+        assert!(raw.contains("planned"), "{raw}");
+        assert!(
+            !raw.contains("build.sh") && !raw.contains("build.ps1") && !raw.contains("MiB"),
+            "no invented size or command for RAW: {raw}"
+        );
+        assert_eq!(
+            pack_unavailable_reason("JPEG"),
+            "no codec pack provides this format"
+        );
+        assert_eq!(pack_for_format("PNG"), None);
+        assert_eq!(pack_for_format("HEIC"), Some(CODEC_PACK));
     }
 }

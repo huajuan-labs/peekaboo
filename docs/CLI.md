@@ -357,7 +357,7 @@ Inspect, preview and apply opt-in per-user file associations. Windows writes onl
   "launch_command_ok": true,
   "formats": [
     {"format": "JPEG", "extensions": [".jpg", ".jpeg"], "decoder": "builtin", "available": true, "associated": true},
-    {"format": "HEIC", "extensions": [".heic", ".heif"], "decoder": "optional", "available": false, "pack": "codec", "associated": false, "reason": "codec pack 'codec' is not installed"}
+    {"format": "HEIC", "extensions": [".heic", ".heif"], "decoder": "optional", "available": false, "pack": "codec", "associated": false, "reason": "codec pack 'codec' is not installed (4.36 MiB); install it with `bash packs/codec/build.sh` (explicit, no download)"}
   ],
   "associations": [{"extension": ".jpg", "registered": true}],
   "schema_version": 1
