@@ -1,6 +1,6 @@
 # Distribution
 
-Status: pre-1.0, no public tag yet. The early `v0.1.0` tag and GitHub Release (2026-12-23, built under MIT before public release) were retired on 2026-12-24 before making the repository public; the next tag will be the first public Apache-2.0 release. Nothing is packaged by hand: builds are split into three automatic layers (see [CI packaging](#ci-packaging)) — validation on every PR, 7-day snapshot artifacts on every `main` merge, and a public GitHub Release on `v*` tags.
+Status: pre-1.0, no public tag yet. The early `v0.1.0` tag and GitHub Release (2026-12-23, built under MIT before public release) were retired on 2026-12-24 before making the repository public; the next tag will be the first public Apache-2.0 release. Nothing is packaged by hand: builds are split into three automatic layers (see [CI packaging](#ci-packaging)) — validation on every PR, 7-day snapshot artifacts from a nightly/on-demand build, and a public GitHub Release on `v*` tags.
 
 ## Artifacts
 
@@ -26,8 +26,8 @@ The automation layers are:
 
 | Trigger | Workflow | Result |
 | --- | --- | --- |
-| PR / `main` push | `ci.yml`, `dev-loop.yml` | Format, audit, clippy, tests, release build and CLI RSS ceilings; no uploaded packages |
-| `main` push | `snapshot.yml` → `release.yml` (`publish: false`) | Three-platform snapshot packages as workflow artifacts (7-day retention, cancels superseded runs); **no** GitHub Release |
+| PR / `main` push | `ci.yml`, `dev-loop.yml` | Format, audit, clippy, tests, release build and CLI RSS ceilings; no uploaded packages; superseded runs on the same ref are cancelled |
+| nightly `schedule` (03:00 UTC) / `workflow_dispatch` | `snapshot.yml` → `release.yml` (`publish: false`) | Three-platform snapshot packages as workflow artifacts (7-day retention); **no** GitHub Release |
 | `v*` tag push | `release.yml` | Verifies the tag's base version matches `Cargo.toml`, builds all packages, then `publish` creates the GitHub Release with the archives and `SHA256SUMS-*.txt` files. Tags containing `-` (e.g. `v0.2.0-rc.1`) are marked `--prerelease` |
 | `workflow_dispatch` | `ci.yml` or `snapshot.yml` / `release.yml` | Manual validation or 7-day artifacts only; never creates a Release |
 

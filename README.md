@@ -37,7 +37,7 @@ Most image viewers trade your RAM and patience for features you never asked for:
 
 ### Download and install (snapshot builds)
 
-There is no tagged release yet. Every push to `main` produces 7-day snapshot artifacts in the [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) workflow: open the most recent run that lists the artifact for your platform and download it (GitHub login required; ad-hoc signed on macOS, unsigned elsewhere):
+There is no tagged release yet. The [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) workflow runs nightly and on demand from the Actions tab, uploading 7-day artifacts: open the most recent run that lists the artifact for your platform and download it (GitHub login required; ad-hoc signed on macOS, unsigned elsewhere):
 
 - **macOS** — `Peekaboo-macos-universal`: unzip, drag `Peekaboo.app` into Applications. First launch: right-click → Open (or System Settings → Privacy & Security → Open Anyway).
 - **Windows** — `Peekaboo-windows-x86_64`: unzip and run `Peekaboo\peekaboo-gui.exe`; for the SmartScreen warning choose More info → Run anyway.
@@ -72,7 +72,7 @@ Toolchain prerequisites are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); every
 
 ## What works today
 
-- **GUI (macOS, Windows):** opens JPEG/PNG files and folders directly, thumbnail strip, pan/zoom/rotate/fit/1:1, EXIF and histogram sidebars, opt-in file associations
+- **GUI (macOS, Windows):** opens JPEG/PNG files and folders directly, thumbnail strip, pan/zoom/rotate/fit/1:1, EXIF and histogram sidebars, a settings dialog (strip, sidebar, scroll mode, scan scope, grouping, recent, associations), opt-in file associations
 - **CLI (macOS, Windows, Linux):** JSON subcommands for header inspection, thumbnails, EXIF, histograms, pixel sampling, comparison, batch convert/rename, sidecar packs and file associations — see [docs/CLI.md](docs/CLI.md)
 - **MCP stdio server:** 9 read-only tools plus 4 opt-in write tools (`--allow-writes`)
 

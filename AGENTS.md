@@ -16,10 +16,12 @@ See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for artifact details.
 
 | Trigger | Workflow | Result |
 | --- | --- | --- |
-| PR / `main` push | `ci.yml`, `dev-loop.yml` | Format, audit, clippy `-D warnings`, tests, release build, CLI RSS ceilings; no uploaded packages |
-| `main` push | `snapshot.yml` → `release.yml` (`publish: false`) | Three-platform snapshot artifacts (7-day retention, `cancel-in-progress` per ref); **no** GitHub Release |
+| PR / `main` push | `ci.yml`, `dev-loop.yml` | Format, audit, clippy `-D warnings`, tests, release build, CLI RSS ceilings; no uploaded packages; a newer push to the same ref cancels the superseded run (`concurrency`) |
+| nightly `schedule` (03:00 UTC) / `workflow_dispatch` | `snapshot.yml` → `release.yml` (`publish: false`) | Three-platform snapshot artifacts (7-day retention); **no** GitHub Release |
 | `v*` tag push | `release.yml` | Verifies tag base version == `Cargo.toml` version, builds all packages, publishes GitHub Release with `SHA256SUMS-*.txt`; tags containing `-` become `--prerelease` |
 | `workflow_dispatch` | `ci.yml` / `snapshot.yml` / `release.yml` | Manual validation or 7-day artifacts only; never creates a Release |
+
+- Snapshot builds are nightly and on demand, not on every push: packaging three platforms per commit wastes runner time (and leaves partial artifacts when a newer push cancels the run). Use `workflow_dispatch` when you need a fresh download before tagging; the real release path is a `v*` tag.
 
 - `.github/workflows/release.yml` is reusable via `workflow_call`. Because its gated `publish` job declares `contents: write`, callers must grant `contents: write` too or GitHub rejects the run at startup (the job remains skipped on non-tag refs).
 - `ci.yml` uses `fail-fast: false` so all three platforms report independently. A green macOS run does not prove Linux/Windows are clean: gate platform-specific `#[cfg(...)]` imports (for example `#[cfg(target_os = "macos")] use std::hash::{Hash, Hasher};`) so unused-import warnings do not fail clippy on other targets.

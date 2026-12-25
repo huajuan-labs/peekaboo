@@ -1,8 +1,11 @@
 name: Snapshot build
 
+# Snapshot builds are for testing downloadable artifacts before a tagged release.
+# They run nightly and on demand instead of on every push: the three-platform
+# packaging build is expensive and a tag (release.yml) is the real release path.
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: "0 3 * * *" # 03:00 UTC / 11:00 Beijing
   workflow_dispatch:
 
 # Called release.yml declares contents: write on its gated `publish` job; GitHub's

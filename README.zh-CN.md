@@ -37,7 +37,7 @@
 
 ### 下载安装（快照构建）
 
-目前还没有正式 tag。每次推送到 `main` 都会由 [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) 工作流产出保留 7 天的快照产物：打开最近一次列出你所在平台产物的运行并下载即可（需登录 GitHub；macOS 为 ad-hoc 签名，其余平台未签名）：
+目前还没有正式 tag。[Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) 工作流每晚自动运行一次（也可在 Actions 页手动触发），产出保留 7 天的快照产物：打开最近一次列出你所在平台产物的运行并下载即可（需登录 GitHub；macOS 为 ad-hoc 签名，其余平台未签名）：
 
 - **macOS** —— `Peekaboo-macos-universal`：解压后把 `Peekaboo.app` 拖进「应用程序」。首次打开请右键 → 打开（或 系统设置 → 隐私与安全性 → 仍要打开）。
 - **Windows** —— `Peekaboo-windows-x86_64`：解压后运行 `Peekaboo\peekaboo-gui.exe`；出现 SmartScreen 提示时选「更多信息」→「仍要运行」。
@@ -72,7 +72,7 @@ cargo build --release
 
 ## 现在能用哪些功能
 
-- **GUI（macOS、Windows）：** 直接打开 JPEG/PNG 文件与文件夹、缩略图条、平移/缩放/旋转/适应/1:1、EXIF 与直方图侧栏、可选的系统文件关联
+- **GUI（macOS、Windows）：** 直接打开 JPEG/PNG 文件与文件夹、缩略图条、平移/缩放/旋转/适应/1:1、EXIF 与直方图侧栏、设置对话框（缩略图栏、信息栏、滚轮模式、扫描范围、归类、最近打开、文件关联）、可选的系统文件关联
 - **CLI（macOS、Windows、Linux）：** 覆盖文件头检查、缩略图、EXIF、直方图、取色、对比、批量转换/重命名、sidecar 扩展包与文件关联的 JSON 子命令——详见 [docs/CLI.md](docs/CLI.md)
 - **MCP stdio 服务：** 9 个只读工具 + 4 个需 `--allow-writes` 的写入工具
 
