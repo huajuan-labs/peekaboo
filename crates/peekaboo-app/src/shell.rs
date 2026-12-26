@@ -185,7 +185,13 @@ fn app_menus() -> Vec<Menu> {
             ],
         },
         Menu {
-            name: "Window".into(),
+            // macOS `setWindowsMenu:` requires the literal title "Window"; other
+            // platforms use a localised title matching the rest of the menu bar.
+            name: if cfg!(target_os = "macos") {
+                "Window".into()
+            } else {
+                "窗口".into()
+            },
             items: vec![
                 MenuItem::action("简洁工作区", MenuWorkspaceSimple),
                 MenuItem::action("浏览工作区", MenuWorkspaceBrowse),
@@ -463,6 +469,8 @@ struct ShellView {
     /// Cooperative cancel flag shared with the in-flight OCR child process.
     ocr_cancel: Arc<AtomicBool>,
     ocr_scroll: ScrollHandle,
+    /// Last time the user copied the OCR plugin build command (drives button feedback).
+    plugin_hint_copied_at: Option<Instant>,
     /// Locally declared packs shown in the sidebar; refreshed on sidebar open / 刷新.
     packs: plugins::PackDiscovery,
     packs_loaded: bool,
@@ -474,6 +482,8 @@ struct ShellView {
     prefs: crate::prefs::Preferences,
     /// Whether the settings dialog is open (UX-02); not persisted.
     settings_open: bool,
+    /// Whether the narrow-width titlebar overflow menu is open; transient.
+    titlebar_overflow_open: bool,
     /// Section shown in the settings dialog's content column.
     settings_section: SettingsSection,
     /// Throttles window-frame writes while the user is dragging a window edge.
@@ -582,12 +592,14 @@ impl ShellView {
             ocr_epoch: 0,
             ocr_cancel: Arc::new(AtomicBool::new(false)),
             ocr_scroll: ScrollHandle::new(),
+            plugin_hint_copied_at: None,
             packs: plugins::PackDiscovery::default(),
             packs_loaded: false,
             source_tree: None,
             tree_visible: false,
             prefs: crate::prefs::Preferences::default(),
             settings_open: false,
+            titlebar_overflow_open: false,
             settings_section: SettingsSection::Interface,
             last_prefs_save: None,
             last_observed_bounds: None,
@@ -2330,6 +2342,32 @@ impl ShellView {
             }
             return;
         }
+        // Titlebar overflow menu: Esc closes it, Tab / arrows move between its rows,
+        // and Tab never falls through to ToggleSidebar while the menu is open.
+        if self.titlebar_overflow_open {
+            if event.keystroke.key == "escape" {
+                self.dismiss_transient(window, cx);
+                return;
+            }
+            if bare_mods && event.keystroke.key == "tab" {
+                if mods.shift {
+                    window.focus_prev();
+                } else {
+                    window.focus_next();
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if bare_mods && (event.keystroke.key == "down" || event.keystroke.key == "up") {
+                if event.keystroke.key == "down" {
+                    window.focus_next();
+                } else {
+                    window.focus_prev();
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
         // Once a toolbar/sidebar control has focus, Tab / Shift+Tab move between controls;
         // on the bare canvas Tab keeps its documented ToggleSidebar shortcut and Esc
         // returns focus from a control back to the canvas.
@@ -2376,6 +2414,7 @@ impl ShellView {
             mods.control,
             mods.alt,
         ) {
+            self.titlebar_overflow_open = false;
             self.dispatch(command, window, cx);
         }
     }
@@ -2987,10 +3026,11 @@ impl ShellView {
         div().into_any_element()
     }
 
-    fn titlebar(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn titlebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if self.state.immersive() && !self.immersive_reveal {
             return div().h(px(0.0)).into_any_element();
         }
+        let layout = titlebar_layout(window.viewport_size().width.to_f64() as f32);
         // UX-06: dimensions / format / file size appear once here (the old top-left canvas
         // chip is gone); long folder-scan statistics live in the thumbnail-strip header.
         let position = self
@@ -3017,6 +3057,74 @@ impl ShellView {
             }
             None => ("秒看".to_string(), titlebar_subtitle(None, position)),
         };
+        let mut left = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_3))
+            .flex_1()
+            .min_w(px(0.0))
+            .overflow_hidden()
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .flex_shrink()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(theme::TYPE_BODY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .child(title),
+            );
+        if layout.show_subtitle {
+            left = left.child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(subtitle),
+            );
+        }
+        let mut right = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(theme::SPACE_2));
+        if layout.show_workspace_switch {
+            right = right.child(self.workspace_switch(cx));
+        }
+        if layout.show_tree_button {
+            right = right.child(self.tree_toggle_button(cx));
+        }
+        if layout.show_scope_switch {
+            right = right.child(self.scope_switch(cx));
+        }
+        if layout.show_scan_feedback {
+            right = right.child(self.scan_feedback(cx));
+        }
+        right = right.child(self.open_button("titlebar-open", "打开", false, cx));
+        if layout.show_edit_sidebar_button {
+            right = right.child(self.edit_sidebar_button(cx));
+        }
+        if layout.show_info_button {
+            right = right.child(self.toolbar_button(
+                "toggle-sidebar",
+                if self.state.sidebar_visible() {
+                    "收起"
+                } else {
+                    "信息"
+                },
+                Command::ToggleSidebar,
+                cx,
+            ));
+        }
+        right =
+            right.child(self.toolbar_button("open-settings", "设置", Command::OpenSettings, cx));
+        if layout.show_overflow_button {
+            right = right.child(self.overflow_button(cx));
+        }
         div()
             .flex()
             .flex_row()
@@ -3034,112 +3142,294 @@ impl ShellView {
                 theme::SPACE_4
             }))
             .pr(px(theme::SPACE_4))
-            .child(
+            .child(left)
+            .child(right)
+            .into_any_element()
+    }
+
+    fn tree_toggle_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = div()
+            .id("titlebar-tree-toggle")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_LG))
+            .min_w(px(theme::CONTROL_LG))
+            .px(px(theme::SPACE_2))
+            .rounded_md()
+            .bg(rgb(if self.tree_visible {
+                theme::BG_CONTROL_ACTIVE
+            } else {
+                theme::BG_CONTROL
+            }))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_CAPTION))
+            .text_color(rgb(theme::TEXT_PRIMARY))
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .child("目录");
+        focusable_action(
+            button,
+            !self.settings_open,
+            theme::ACCENT,
+            cx,
+            |this, window, cx| {
+                this.dispatch(Command::ToggleSourceTree, window, cx);
+            },
+        )
+    }
+
+    fn edit_sidebar_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = div()
+            .id("open-edit-sidebar")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_LG))
+            .min_w(px(theme::CONTROL_LG))
+            .px(px(theme::SPACE_2))
+            .rounded_md()
+            .bg(rgb(if self.state.sidebar_visible() {
+                theme::BG_CONTROL_ACTIVE
+            } else {
+                theme::BG_CONTROL
+            }))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_CAPTION))
+            .text_color(rgb(theme::TEXT_PRIMARY))
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .child("编辑");
+        focusable_action(
+            button,
+            !self.settings_open,
+            theme::ACCENT,
+            cx,
+            |this, window, cx| {
+                this.state.set_sidebar_visible(true);
+                this.sync_prefs(window);
+                cx.notify();
+            },
+        )
+    }
+
+    fn overflow_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.titlebar_overflow_open;
+        let button = div()
+            .id("titlebar-overflow")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_LG))
+            .min_w(px(theme::CONTROL_LG))
+            .px(px(theme::SPACE_2))
+            .rounded_md()
+            .bg(rgb(if open {
+                theme::BG_CONTROL_ACTIVE
+            } else {
+                theme::BG_CONTROL
+            }))
+            .border_1()
+            .border_color(rgb(if open {
+                theme::BORDER_STRONG
+            } else {
+                theme::BORDER_SUBTLE
+            }))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_BODY))
+            .text_color(rgb(theme::TEXT_PRIMARY))
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .child("⋯");
+        focusable_action(
+            button,
+            !self.settings_open,
+            theme::ACCENT,
+            cx,
+            move |this, window, cx| {
+                if this.titlebar_overflow_open {
+                    this.close_titlebar_overflow(window, cx);
+                } else {
+                    this.titlebar_overflow_open = true;
+                    cx.notify();
+                }
+            },
+        )
+    }
+
+    fn close_titlebar_overflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.titlebar_overflow_open = false;
+        self.focus_handle.focus(window);
+        cx.notify();
+    }
+
+    fn overflow_menu_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        active: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let mut button = div()
+            .id(id)
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .h(px(theme::CONTROL_XL))
+            .px(px(theme::SPACE_2))
+            .rounded_sm()
+            .bg(rgb(if active {
+                theme::BG_CONTROL_ACTIVE
+            } else {
+                theme::BG_PANEL
+            }))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_BODY))
+            .text_color(rgb(theme::TEXT_PRIMARY))
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .child(label);
+        if active {
+            button = button.child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(theme::SPACE_3))
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .min_w(px(0.0))
-                            .flex_shrink()
-                            .overflow_hidden()
-                            .text_size(px(theme::TYPE_BODY))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::TEXT_PRIMARY))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .child(subtitle),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .flex_shrink_0()
-                    .gap(px(theme::SPACE_2))
-                    .child(self.workspace_switch(cx))
-                    .child(
-                        div()
-                            .id("titlebar-tree-toggle")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(px(theme::CONTROL_LG))
-                            .min_w(px(theme::CONTROL_LG))
-                            .px(px(theme::SPACE_2))
-                            .rounded_md()
-                            .bg(rgb(if self.tree_visible {
-                                theme::BG_CONTROL_ACTIVE
-                            } else {
-                                theme::BG_CONTROL
-                            }))
-                            .border_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
-                            .cursor_pointer()
-                            .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
-                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
-                            .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
-                                this.dispatch(Command::ToggleSourceTree, window, cx);
-                            }))
-                            .child("目录"),
-                    )
-                    .child(self.scope_switch(cx))
-                    .child(self.scan_feedback(cx))
-                    .child(self.open_button("titlebar-open", "打开", false, cx))
-                    .child(
-                        div()
-                            .id("open-edit-sidebar")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(px(theme::CONTROL_LG))
-                            .min_w(px(theme::CONTROL_LG))
-                            .px(px(theme::SPACE_2))
-                            .rounded_md()
-                            .bg(rgb(if self.state.sidebar_visible() {
-                                theme::BG_CONTROL_ACTIVE
-                            } else {
-                                theme::BG_CONTROL
-                            }))
-                            .border_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
-                            .cursor_pointer()
-                            .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
-                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
-                            .on_click(cx.listener(|this, _event: &ClickEvent, window, cx| {
-                                this.state.set_sidebar_visible(true);
-                                this.sync_prefs(window);
-                                cx.notify();
-                            }))
-                            .child("编辑"),
-                    )
-                    .child(self.toolbar_button(
-                        "toggle-sidebar",
-                        if self.state.sidebar_visible() {
-                            "收起"
-                        } else {
-                            "信息"
-                        },
-                        Command::ToggleSidebar,
-                        cx,
-                    ))
-                    .child(self.toolbar_button("open-settings", "设置", Command::OpenSettings, cx)),
-            )
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::ACCENT))
+                    .child("✓"),
+            );
+        }
+        focusable_action(button, !self.settings_open, theme::ACCENT, cx, on_click)
+            .into_any_element()
+    }
+
+    fn titlebar_overflow_overlay(
+        &self,
+        layout: TitlebarLayout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut items: Vec<AnyElement> = Vec::new();
+        if !layout.show_workspace_switch {
+            let current_workspace = self.prefs.workspace();
+            for workspace in Workspace::ALL {
+                items.push(self.overflow_menu_row(
+                    match workspace {
+                        Workspace::Simple => "overflow-workspace-simple",
+                        Workspace::Browse => "overflow-workspace-browse",
+                    },
+                    match workspace {
+                        Workspace::Simple => "简洁工作区",
+                        Workspace::Browse => "浏览工作区",
+                    },
+                    current_workspace == Some(workspace),
+                    cx,
+                    move |this, window, cx| {
+                        this.close_titlebar_overflow(window, cx);
+                        this.apply_workspace(workspace, window, cx);
+                    },
+                ));
+            }
+        }
+        if !layout.show_tree_button {
+            items.push(self.overflow_menu_row(
+                "overflow-source-tree",
+                if self.tree_visible {
+                    "隐藏目录树"
+                } else {
+                    "显示目录树"
+                },
+                self.tree_visible,
+                cx,
+                |this, window, cx| {
+                    this.close_titlebar_overflow(window, cx);
+                    this.dispatch(Command::ToggleSourceTree, window, cx);
+                },
+            ));
+        }
+        if !layout.show_scope_switch {
+            let current_scope = self.state.scan_scope();
+            for scope in [ScanScope::Folder, ScanScope::Recursive, ScanScope::Library] {
+                items.push(self.overflow_menu_row(
+                    match scope {
+                        ScanScope::Folder => "overflow-scope-folder",
+                        ScanScope::Recursive => "overflow-scope-recursive",
+                        ScanScope::Library => "overflow-scope-library",
+                    },
+                    scope.label(),
+                    current_scope == scope,
+                    cx,
+                    move |this, window, cx| {
+                        this.close_titlebar_overflow(window, cx);
+                        this.apply_scan_scope(scope, window, cx);
+                    },
+                ));
+            }
+            if current_scope == ScanScope::Library && cfg!(target_os = "macos") {
+                items.push(self.overflow_menu_row(
+                    "overflow-refresh-library",
+                    "刷新全盘图库",
+                    false,
+                    cx,
+                    |this, window, cx| {
+                        this.close_titlebar_overflow(window, cx);
+                        this.refresh_scan_cache(cx);
+                    },
+                ));
+            }
+        }
+        if !layout.show_info_button {
+            items.push(self.overflow_menu_row(
+                "overflow-toggle-info",
+                if self.state.sidebar_visible() {
+                    "收起信息栏"
+                } else {
+                    "显示信息栏"
+                },
+                self.state.sidebar_visible(),
+                cx,
+                |this, window, cx| {
+                    this.close_titlebar_overflow(window, cx);
+                    this.dispatch(Command::ToggleSidebar, window, cx);
+                },
+            ));
+        }
+        let backdrop = div()
+            .id("titlebar-overflow-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                    this.close_titlebar_overflow(window, cx);
+                }),
+            );
+        let panel = div()
+            .id("titlebar-overflow-menu")
+            .absolute()
+            .top(px(theme::TITLEBAR_HEIGHT - theme::SPACE_0_5))
+            .right(px(theme::SPACE_4))
+            .w(px(theme::CONTROL_XL * 7.0))
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_1))
+            .p(px(theme::SPACE_2))
+            .rounded_md()
+            .bg(rgb(theme::BG_PANEL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_STRONG))
+            .children(items);
+        div()
+            .absolute()
+            .inset_0()
+            .child(backdrop)
+            .child(panel)
             .into_any_element()
     }
 
@@ -4026,6 +4316,7 @@ impl ShellView {
     fn ocr_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_image = self.state.info.is_some();
         let running = matches!(self.ocr, OcrPanelState::Running);
+        let ocr_ready = plugins::find_ocr_binary().is_some();
         let mut controls = div()
             .flex()
             .flex_row()
@@ -4038,7 +4329,7 @@ impl ShellView {
                 } else {
                     "提取文字"
                 },
-                has_image && !running,
+                has_image && !running && ocr_ready,
                 cx,
                 |this, _window, cx| this.start_ocr(cx),
             ));
@@ -4075,6 +4366,8 @@ impl ShellView {
                     .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
                     .child("未打开图片"),
             );
+        } else if !ocr_ready {
+            body = body.child(self.ocr_install_hint_block("ocr-copy-install-hint", cx));
         } else {
             match &self.ocr {
                 OcrPanelState::Idle => {
@@ -4135,12 +4428,69 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(theme::TEXT_PRIMARY))
-                            .child(message.clone()),
+                            .child(ocr_error_display(message)),
                     );
                 }
             }
         }
         body.into_any_element()
+    }
+
+    /// User-facing guidance when the optional OCR sidecar pack is missing. Instead of
+    /// dumping a bare shell command into a tiny caption, explains that viewing is
+    /// unaffected and offers a one-click copy of the source build command.
+    fn ocr_install_hint_block(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let label = ocr_install_copy_label(self.plugin_hint_copied_at, Instant::now());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .p(px(theme::SPACE_2))
+            .rounded_md()
+            .bg(rgb(theme::BG_CONTROL))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child("本地 OCR 插件未安装 · 识别完全离线，图片不上传"),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .child("在源码根目录运行构建脚本即可安装，无需联网下载"),
+            )
+            .child(div().flex().justify_end().child(self.sidebar_action(
+                id,
+                label,
+                true,
+                cx,
+                |this, _window, cx| this.copy_ocr_install_hint(cx),
+            )))
+            .into_any_element()
+    }
+
+    fn copy_ocr_install_hint(&mut self, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            plugins::OCR_INSTALL_HINT.to_string(),
+        ));
+        self.plugin_hint_copied_at = Some(Instant::now());
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            this.update(cx, |view, cx| {
+                if let Some(at) = view.plugin_hint_copied_at
+                    && at.elapsed() >= Duration::from_secs(3)
+                {
+                    view.plugin_hint_copied_at = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        task.detach();
     }
 
     fn packs_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -4166,15 +4516,14 @@ impl ShellView {
             );
         }
         if self.packs.packs.is_empty() {
-            body = body.child(
-                div()
-                    .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                    .child(format!(
-                        "未安装本地插件 · 运行 {} 构建本地 OCR 插件",
-                        plugins::OCR_INSTALL_HINT
-                    )),
-            );
+            body = body
+                .child(
+                    div()
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                        .child("未安装本地扩展插件 · 看图、浏览与编辑不依赖插件，均可正常使用"),
+                )
+                .child(self.ocr_install_hint_block("packs-copy-install-hint", cx));
         } else {
             let rows = self.packs.packs.iter().map(|pack| {
                 let (status, status_color) = if pack.installed {
@@ -4269,6 +4618,12 @@ impl ShellView {
     fn dismiss_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.close_settings(window, cx);
+            return;
+        }
+        if self.titlebar_overflow_open {
+            self.titlebar_overflow_open = false;
+            self.focus_handle.focus(window);
+            cx.notify();
             return;
         }
         if self.shortcuts_hint_active() {
@@ -6054,7 +6409,7 @@ impl Render for ShellView {
             .on_mouse_move(cx.listener(Self::on_window_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
-            .child(self.titlebar(cx))
+            .child(self.titlebar(window, cx))
             .child(
                 div()
                     .flex()
@@ -6067,6 +6422,14 @@ impl Render for ShellView {
             );
         if strip_visible && !strip_position.is_vertical() {
             root = root.child(self.thumbnail_strip(cx, win_w, win_h));
+        }
+        if self.titlebar_overflow_open
+            && !self.settings_open
+            && titlebar_layout(win_w).show_overflow_button
+        {
+            root = root.child(self.titlebar_overflow_overlay(titlebar_layout(win_w), cx));
+        } else if self.titlebar_overflow_open {
+            self.titlebar_overflow_open = false;
         }
         if self.settings_open {
             root = root.child(self.settings_overlay(cx));
@@ -6219,6 +6582,75 @@ fn is_activation_key(event: &KeyDownEvent) -> bool {
 /// same handler. When `tab_stop` is true it also joins the Tab order with a visible
 /// accent focus ring and stops Enter/Space propagation so canvas shortcuts (Space =
 /// fit, Enter = apply crop) never fire underneath a focused button.
+/// Which titlebar controls stay inline at a given window width; everything hidden
+/// is reachable through the `⋯` overflow menu so the file title is never squeezed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TitlebarLayout {
+    show_workspace_switch: bool,
+    show_tree_button: bool,
+    show_scope_switch: bool,
+    show_scan_feedback: bool,
+    show_edit_sidebar_button: bool,
+    show_info_button: bool,
+    show_subtitle: bool,
+    show_overflow_button: bool,
+}
+
+fn titlebar_layout(viewport_w: f32) -> TitlebarLayout {
+    if viewport_w >= 1180.0 {
+        TitlebarLayout {
+            show_workspace_switch: true,
+            show_tree_button: true,
+            show_scope_switch: true,
+            show_scan_feedback: true,
+            show_edit_sidebar_button: true,
+            show_info_button: true,
+            show_subtitle: true,
+            show_overflow_button: false,
+        }
+    } else if viewport_w >= 960.0 {
+        TitlebarLayout {
+            show_workspace_switch: true,
+            show_tree_button: true,
+            show_scope_switch: false,
+            show_scan_feedback: false,
+            show_edit_sidebar_button: true,
+            show_info_button: true,
+            show_subtitle: true,
+            show_overflow_button: true,
+        }
+    } else {
+        TitlebarLayout {
+            show_workspace_switch: false,
+            show_tree_button: false,
+            show_scope_switch: false,
+            show_scan_feedback: false,
+            show_edit_sidebar_button: false,
+            show_info_button: false,
+            show_subtitle: viewport_w >= 680.0,
+            show_overflow_button: true,
+        }
+    }
+}
+
+fn ocr_install_copy_label(copied_at: Option<Instant>, now: Instant) -> &'static str {
+    match copied_at {
+        Some(at) if now.saturating_duration_since(at) < Duration::from_secs(3) => "已复制构建命令",
+        _ => "复制构建命令",
+    }
+}
+
+fn ocr_error_display(message: &str) -> String {
+    if message.contains("not installed") {
+        "本地 OCR 插件未安装，暂时无法提取文字。可在下方「本地插件」页复制构建命令安装。"
+            .to_string()
+    } else if message.contains("missing or not executable") {
+        "本地 OCR 插件文件缺失或不可执行，请在「本地插件」页点击「刷新」重新检查。".to_string()
+    } else {
+        message.to_string()
+    }
+}
+
 fn focusable_action(
     el: gpui::Stateful<gpui::Div>,
     tab_stop: bool,
@@ -6359,7 +6791,12 @@ mod tests {
         let menus = app_menus();
         assert_eq!(menus.len(), 5);
         assert_eq!(menus[0].name.as_ref(), "Peekaboo");
-        assert!(menus.iter().any(|m| m.name.as_ref() == "Window"));
+        let window_menu_title = if cfg!(target_os = "macos") {
+            "Window"
+        } else {
+            "窗口"
+        };
+        assert!(menus.iter().any(|m| m.name.as_ref() == window_menu_title));
         assert!(menus.iter().all(|m| !m.items.is_empty()));
         assert!(menus[0].items.iter().any(|item| matches!(
             item,
@@ -6389,6 +6826,64 @@ mod tests {
             item,
             MenuItem::Action { name, .. } if name.as_ref() == "简洁工作区"
         )));
+    }
+
+    #[test]
+    fn titlebar_layout_folds_low_frequency_controls_without_stranding_them() {
+        let full = titlebar_layout(1440.0);
+        assert!(!full.show_overflow_button && full.show_scope_switch && full.show_subtitle);
+
+        let compact = titlebar_layout(1080.0);
+        assert!(compact.show_overflow_button);
+        assert!(!compact.show_scope_switch && !compact.show_scan_feedback);
+        assert!(compact.show_workspace_switch && compact.show_subtitle);
+
+        let narrow = titlebar_layout(820.0);
+        assert!(narrow.show_overflow_button && narrow.show_subtitle);
+        assert!(!narrow.show_workspace_switch && !narrow.show_info_button);
+
+        let tiny = titlebar_layout(520.0);
+        assert!(tiny.show_overflow_button && !tiny.show_subtitle);
+        assert!(!tiny.show_workspace_switch && !tiny.show_scope_switch);
+
+        for w in [320.0, 680.0, 959.0, 960.0, 1179.0, 1180.0] {
+            let layout = titlebar_layout(w);
+            if layout.show_overflow_button {
+                assert!(
+                    !layout.show_scope_switch || !layout.show_workspace_switch,
+                    "overflow must carry collapsed controls at {w}px"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ocr_plugin_copy_feedback_and_error_messages_are_user_friendly() {
+        let now = Instant::now();
+        assert_eq!(ocr_install_copy_label(None, now), "复制构建命令");
+        assert_eq!(
+            ocr_install_copy_label(Some(now), now + Duration::from_millis(2900)),
+            "已复制构建命令"
+        );
+        assert_eq!(
+            ocr_install_copy_label(Some(now), now + Duration::from_secs(3)),
+            "复制构建命令"
+        );
+
+        let missing = plugins::run_ocr_with_binary(
+            None,
+            Path::new("a.png"),
+            Duration::from_secs(1),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(missing.contains("not installed"));
+        assert!(ocr_error_display(&missing).contains("本地 OCR 插件未安装"));
+        assert!(
+            ocr_error_display("OCR pack 'ocr' binary 'x' is missing or not executable")
+                .contains("重新检查")
+        );
+        assert_eq!(ocr_error_display("timeout after 10s"), "timeout after 10s");
     }
 
     #[test]

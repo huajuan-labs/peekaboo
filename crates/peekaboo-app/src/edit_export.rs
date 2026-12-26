@@ -5,11 +5,16 @@ use std::path::{Path, PathBuf};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{ExtendedColorType, ImageEncoder};
+use image::{ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
 use peekaboo_core::{EditOp, EditedImage, TileGrid, compose_from_tiles};
 
 /// Default upper bound for one exported edited image (RGBA bytes).
 pub const MAX_EXPORT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Upper bound on preserved EXIF payload (fits a JPEG APP1 segment with overhead).
+const MAX_SOURCE_EXIF_BYTES: usize = 65_000;
+/// Upper bound on preserved ICC colour profiles.
+const MAX_SOURCE_ICC_BYTES: usize = 4 * 1024 * 1024;
 
 /// Result of a successful export.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +29,8 @@ pub struct ExportResult {
 /// JPEG sources export as JPEG (quality 92, alpha flattened on white); every other
 /// source exports as PNG so transparency and HEIC/AVIF/WebP proxies stay lossless.
 /// Existing files are never overwritten: `name-edited.png`, `name-edited-2.png`, ...
+/// Source ICC colour profiles and EXIF are carried over when readable; EXIF orientation
+/// is normalised to 1 because the prepared tiles are already upright.
 pub fn export_edited_copy(
     tiles_dir: &Path,
     grid: TileGrid,
@@ -39,10 +46,11 @@ pub fn export_edited_copy(
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let jpeg = matches!(ext.as_str(), "jpg" | "jpeg");
+    let metadata = SourceMetadata::from_source(source_path);
     let bytes = if jpeg {
-        encode_jpeg(&edited)?
+        encode_jpeg(&edited, &metadata)?
     } else {
-        encode_png(&edited)?
+        encode_png(&edited, &metadata)?
     };
     let extension = if jpeg { "jpg" } else { "png" };
     let target = unique_target(source_path, extension)?;
@@ -78,9 +86,145 @@ fn unique_target(source_path: &Path, extension: &str) -> Result<PathBuf, String>
     Err("无法找到可用的导出文件名（已有过多同名副本）".into())
 }
 
-fn encode_png(edited: &EditedImage) -> Result<Vec<u8>, String> {
+#[derive(Debug, Default)]
+struct SourceMetadata {
+    icc: Option<Vec<u8>>,
+    exif: Option<Vec<u8>>,
+}
+
+impl SourceMetadata {
+    /// Reads ICC / EXIF from the original container header without decoding pixels.
+    /// Unsupported formats (e.g. HEIC containers outside `image`'s readers) simply
+    /// return empty metadata so export itself never fails.
+    fn from_source(source_path: &Path) -> Self {
+        let mut decoder = ImageReader::open(source_path)
+            .ok()
+            .and_then(|reader| reader.with_guessed_format().ok())
+            .and_then(|reader| reader.into_decoder().ok());
+        let Some(decoder) = decoder.as_mut() else {
+            return Self::default();
+        };
+        let icc = decoder
+            .icc_profile()
+            .ok()
+            .flatten()
+            .filter(|bytes| !bytes.is_empty() && bytes.len() <= MAX_SOURCE_ICC_BYTES);
+        let exif = decoder
+            .exif_metadata()
+            .ok()
+            .flatten()
+            .and_then(|mut bytes| {
+                if bytes.starts_with(b"Exif\0\0") {
+                    bytes.drain(..6);
+                }
+                if bytes.is_empty() || bytes.len() > MAX_SOURCE_EXIF_BYTES {
+                    return None;
+                }
+                normalize_exif_orientation(&mut bytes);
+                Some(bytes)
+            });
+        Self { icc, exif }
+    }
+}
+
+fn tiff_u16(data: &[u8], off: usize, little: bool) -> Option<u16> {
+    let bytes = data.get(off..off.checked_add(2)?)?;
+    Some(if little {
+        u16::from_le_bytes([bytes[0], bytes[1]])
+    } else {
+        u16::from_be_bytes([bytes[0], bytes[1]])
+    })
+}
+
+fn tiff_u32(data: &[u8], off: usize, little: bool) -> Option<u32> {
+    let bytes = data.get(off..off.checked_add(4)?)?;
+    Some(if little {
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    } else {
+        u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+    })
+}
+
+/// Rewrites IFD0's `Orientation` tag (0x0112) to 1 in place so viewers do not apply
+/// the source's rotation a second time onto already-normalised pixels.
+fn normalize_exif_orientation(tiff: &mut [u8]) {
+    let little = match tiff.get(0..4) {
+        Some([b'I', b'I', 42, 0]) => true,
+        Some([b'M', b'M', 0, 42]) => false,
+        _ => return,
+    };
+    let Some(ifd0) = tiff_u32(tiff, 4, little).and_then(|v| usize::try_from(v).ok()) else {
+        return;
+    };
+    let Some(count) = tiff_u16(tiff, ifd0, little) else {
+        return;
+    };
+    for index in 0..usize::from(count).min(256) {
+        let Some(off) = ifd0
+            .checked_add(2)
+            .and_then(|base| base.checked_add(index * 12))
+        else {
+            break;
+        };
+        if tiff_u16(tiff, off, little) != Some(0x0112) {
+            continue;
+        }
+        match (
+            tiff_u16(tiff, off + 2, little),
+            tiff_u32(tiff, off + 4, little),
+        ) {
+            (Some(3), Some(1)) => {
+                let value = if little {
+                    1_u16.to_le_bytes()
+                } else {
+                    1_u16.to_be_bytes()
+                };
+                if let Some(slot) = tiff.get_mut(off + 8..off + 10) {
+                    slot.copy_from_slice(&value);
+                }
+            }
+            (Some(4), Some(1)) => {
+                let value = if little {
+                    1_u32.to_le_bytes()
+                } else {
+                    1_u32.to_be_bytes()
+                };
+                if let Some(slot) = tiff.get_mut(off + 8..off + 12) {
+                    slot.copy_from_slice(&value);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn inject_jpeg_exif(jpeg: &mut Vec<u8>, tiff: &[u8]) {
+    if !jpeg.starts_with(&[0xFF, 0xD8]) {
+        return;
+    }
+    let payload_len = 6 + tiff.len();
+    let Ok(seg_len) = u16::try_from(payload_len + 2) else {
+        return;
+    };
+    let mut segment = Vec::with_capacity(4 + payload_len);
+    segment.extend_from_slice(&[0xFF, 0xE1]);
+    segment.extend_from_slice(&seg_len.to_be_bytes());
+    segment.extend_from_slice(b"Exif\0\0");
+    segment.extend_from_slice(tiff);
+    jpeg.splice(2..2, segment);
+}
+
+fn encode_png(edited: &EditedImage, metadata: &SourceMetadata) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
-    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
+    let mut encoder =
+        PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive);
+    if let Some(icc) = &metadata.icc {
+        let _ = encoder.set_icc_profile(icc.clone());
+    }
+    if let Some(exif) = &metadata.exif {
+        let _ = encoder.set_exif_metadata(exif.clone());
+    }
+    encoder
         .write_image(
             &edited.rgba,
             edited.width,
@@ -91,7 +235,7 @@ fn encode_png(edited: &EditedImage) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn encode_jpeg(edited: &EditedImage) -> Result<Vec<u8>, String> {
+fn encode_jpeg(edited: &EditedImage, metadata: &SourceMetadata) -> Result<Vec<u8>, String> {
     let pixels = (edited.width as usize) * (edited.height as usize);
     let mut rgb = Vec::with_capacity(pixels * 3);
     for pixel in edited.rgba.as_chunks::<4>().0 {
@@ -104,9 +248,15 @@ fn encode_jpeg(edited: &EditedImage) -> Result<Vec<u8>, String> {
     }
     let mut out = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut out, 92);
+    if let Some(icc) = &metadata.icc {
+        let _ = encoder.set_icc_profile(icc.clone());
+    }
     encoder
         .encode(&rgb, edited.width, edited.height, ExtendedColorType::Rgb8)
         .map_err(|err| format!("JPEG 编码失败：{err}"))?;
+    if let Some(exif) = &metadata.exif {
+        inject_jpeg_exif(&mut out, exif);
+    }
     Ok(out)
 }
 
@@ -275,8 +425,86 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn orientation_tiff(little: bool, orientation: u16) -> Vec<u8> {
+        let mut tiff = Vec::new();
+        let u16b = |v: u16| {
+            if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            }
+        };
+        let u32b = |v: u32| {
+            if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            }
+        };
+        tiff.extend_from_slice(if little { b"II" } else { b"MM" });
+        tiff.extend_from_slice(&u16b(42));
+        tiff.extend_from_slice(&u32b(8));
+        tiff.extend_from_slice(&u16b(1));
+        tiff.extend_from_slice(&u16b(0x0112));
+        tiff.extend_from_slice(&u16b(3));
+        tiff.extend_from_slice(&u32b(1));
+        tiff.extend_from_slice(&u16b(orientation));
+        tiff.extend_from_slice(&[0_u8; 2]);
+        tiff.extend_from_slice(&u32b(0));
+        tiff
+    }
+
     #[test]
-    fn export_from_exif_rotated_source_tiles_is_upright_without_orientation_tag() {
+    fn normalize_orientation_handles_endianness_and_truncated_buffers() {
+        for little in [true, false] {
+            let mut tiff = orientation_tiff(little, 6);
+            normalize_exif_orientation(&mut tiff);
+            assert_eq!(tiff_u16(&tiff, 18, little), Some(1));
+            for end in 0..tiff.len() {
+                normalize_exif_orientation(&mut tiff[..end]);
+            }
+        }
+        let mut junk = vec![0_u8; 32];
+        normalize_exif_orientation(&mut junk);
+        assert!(junk.iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn export_png_preserves_icc_and_exif_metadata() {
+        use image::ImageDecoder;
+
+        let (dir, grid) = prepared_fixture("png-meta");
+        let icc = vec![0xAC_u8; 256];
+        let exif = orientation_tiff(true, 1);
+        let mut png_bytes = Vec::new();
+        {
+            let mut encoder = PngEncoder::new(&mut png_bytes);
+            encoder.set_icc_profile(icc.clone()).unwrap();
+            encoder.set_exif_metadata(exif.clone()).unwrap();
+            encoder
+                .write_image(
+                    &vec![128_u8; 1024 * 512 * 4],
+                    1024,
+                    512,
+                    ExtendedColorType::Rgba8,
+                )
+                .unwrap();
+        }
+        let source = dir.join("tagged.png");
+        std::fs::write(&source, &png_bytes).unwrap();
+
+        let exported = export_edited_copy(&dir, grid, &[], &source, MAX_EXPORT_BYTES).unwrap();
+        let mut decoder = ImageReader::open(&exported.path)
+            .unwrap()
+            .into_decoder()
+            .unwrap();
+        assert_eq!(decoder.icc_profile().unwrap(), Some(icc));
+        assert_eq!(decoder.exif_metadata().unwrap(), Some(exif));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn export_from_exif_rotated_source_is_upright_and_normalises_orientation() {
         use peekaboo_core::{IngestCache, Profile, exif::read_orientation, ingest_image};
 
         let dir = temp_dir("exif-orient");
@@ -290,23 +518,16 @@ mod tests {
                 image::Rgb([30, 30, 220])
             }
         });
+        let icc = vec![0x5A_u8; 512];
         let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
-            .encode_image(&raw)
-            .unwrap();
+        {
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95);
+            encoder.set_icc_profile(icc.clone()).unwrap();
+            encoder.encode_image(&raw).unwrap();
+        }
 
         // EXIF Orientation = 6 (display applies 90 deg CW -> 160x300 upright, red on top).
-        let mut tiff = Vec::new();
-        tiff.extend_from_slice(b"II");
-        tiff.extend_from_slice(&42_u16.to_le_bytes());
-        tiff.extend_from_slice(&8_u32.to_le_bytes());
-        tiff.extend_from_slice(&1_u16.to_le_bytes());
-        tiff.extend_from_slice(&0x0112_u16.to_le_bytes());
-        tiff.extend_from_slice(&3_u16.to_le_bytes());
-        tiff.extend_from_slice(&1_u32.to_le_bytes());
-        tiff.extend_from_slice(&6_u16.to_le_bytes());
-        tiff.extend_from_slice(&[0_u8; 2]);
-        tiff.extend_from_slice(&0_u32.to_le_bytes());
+        let tiff = orientation_tiff(false, 6);
         let seg_len = u16::try_from(2 + 6 + tiff.len()).unwrap();
         let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE1];
         bytes.extend_from_slice(&seg_len.to_be_bytes());
@@ -327,7 +548,15 @@ mod tests {
             export_edited_copy(&tiles_dir, grid, &[], &source, MAX_EXPORT_BYTES).unwrap();
         assert_eq!((exported.width, exported.height), (160, 300));
         assert_eq!(read_orientation(&exported.path).to_exif(), 1);
-        assert!(peekaboo_core::read_exif(&exported.path).unwrap().is_none());
+        let exif = peekaboo_core::read_exif(&exported.path)
+            .unwrap()
+            .expect("EXIF metadata preserved");
+        assert_eq!(exif.orientation().to_exif(), 1);
+        let mut decoder = ImageReader::open(&exported.path)
+            .unwrap()
+            .into_decoder()
+            .unwrap();
+        assert_eq!(decoder.icc_profile().unwrap(), Some(icc));
         let decoded = image::open(&exported.path).unwrap().to_rgb8();
         // Under 90 deg CW rotation, raw left column (red) becomes the top row.
         let top = decoded.get_pixel(80, 40).0;
