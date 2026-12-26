@@ -9,7 +9,7 @@ Status: M0/M1/M2/M3/M4. Seventeen subcommands exist today, all emitting JSON on 
 - **stdout carries data only.** Every subcommand emits JSON by default; `--json` is accepted on any subcommand (before or after the name) and forces single-line compact JSON.
 - **Every JSON object carries `schema_version` (currently `1`).** Field names are stable; changes are additive within a minor version.
 - **stderr carries diagnostics as structured error JSON.** On a runtime failure the process prints `{"schema_version":1,"error":{"code":"<code>","message":"<text>"}}` to stderr and exits with code 1; stdout stays empty. Argument-parse errors from clap exit 2 with plain text.
-  - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_error`, `error` (fallback).
+  - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_quarantined`, `pack_digest_mismatch`, `pack_unsupported`, `pack_error`, `error` (fallback).
   - `unsupported_format` errors also carry `"format"` (e.g. `"HEIC"`).
 - **No pixel data is decoded unless the command says so.** `info`, `list`, `budget` and `scan` at L0/L1 are header-only; `compare` and `pick-color` stream non-interlaced PNG and baseline JPEG bands through `RowStream` under `DecodeLimits` and `QuotaManager` `decode_buffers` reservations. `scan` decodes pixels only when its opt-in L2 layer is requested (JPEG scaled IDCT; PNG full decode is the one documented exception to hard rule 1).
 - **Memory profile on pixel commands:** `compare`, `pick-color`, `histogram`, `thumb` and `batch` accept `--profile lean|default|roomy`, or `PEEKABOO_PROFILE` when the flag is omitted (`--profile` wins over the env var; default is `default`). An unknown name exits 1 with `invalid_argument` naming the offending value and source (`--profile` or `PEEKABOO_PROFILE`). Errors from profile-aware operations append `(profile '<name>')` to the message while keeping their normal machine code (`io_error`, `limit_error`, `decode_error`, or `error` for `pick-color` out-of-bounds); `batch --allow-writes` / `batch --apply` / `batch --resume` item error details and the summary error name the profile too.
@@ -405,7 +405,7 @@ byte length on the streaming path or peak tile-cache bytes on the fallback path.
 Exit codes: `0` success, `1` `invalid_argument` for out-of-range options or `io_error` /
 `limit_error` / `decode_error` for the input, `2` usage error.
 
-### `peekaboo pack <list|install|run|remove>` (M4-04)
+### `peekaboo pack <list|install|run|remove|status|reset>` (M4-04 / M4-06)
 
 Opt-in lifecycle for optional AI sidecar packs; see [PACKS.md](PACKS.md). The core
 viewer works fully offline with no packs installed, and no pack is downloaded or
@@ -413,18 +413,25 @@ started unless explicitly requested. The pack store is `PEEKABOO_PACKS_DIR` (or 
 platform data dir) and the manifest is `PEEKABOO_PACKS_MANIFEST` (or `<root>/packs.json`).
 A downloadable pack is an HTTPS single-file payload verified by SHA-256 before
 installation; a locally built pack may omit `url` and be installed with
-`--from-local PATH`.
+`--from-local PATH`. Manifest `binary` values are restricted to a single native
+executable filename inside the pack directory (no absolute paths, separators, `..`
+traversal or script/foreign extensions), and optional `platforms` entries gate the
+pack to `macos` / `windows` / `linux`.
 
 | Subcommand | Result | Opt-in / errors |
 | --- | --- | --- |
-| `pack list [--manifest PATH]` | `{"root":…,"manifest":…,"packs":[{"name","version","installed","path","sha256","idle_secs","timeout_secs","downloadable","description"}],"schema_version":1}` | Read-only and offline; never creates the store or downloads |
-| `pack install <NAME> [--manifest PATH] --allow-writes [--from-local PATH]` | `{"name","version","path","sha256","downloaded","schema_version":1}` (`source` when `--from-local`) | `write_denied` without `--allow-writes`; `pack_not_found` if undeclared; `pack_download_error` on fetch/digest failure; `invalid_argument` for a bad local binary or digest mismatch |
-| `pack run <NAME> --request <JSON> [--manifest PATH] [--allow-download]` | `{"pack","version","downloaded","response":<sidecar JSON>,"schema_version":1}` | `invalid_argument` if `--request` is not a JSON object; `pack_missing` if declared but absent/tampered; `--allow-download` downloads on demand first; `pack_error` on sidecar/protocol failure |
+| `pack list [--manifest PATH]` | `{"root":…,"manifest":…,"packs":[{"name","version","platform","installed","available","quarantined","reason"?,"path","sha256","idle_secs","timeout_secs","downloadable","description"}],"schema_version":1}` | Read-only and offline; never creates the store or downloads |
+| `pack status [NAME] [--manifest PATH]` | `{"root":…,"manifest":…,"platform":<host>,"packs":[<PackStatus>…],"schema_version":1}` | Read-only and offline; reports `available`, `version`, `platform`, `quarantined` and `reason`; `pack_not_found` when `NAME` is undeclared |
+| `pack install <NAME> [--manifest PATH] --allow-writes [--from-local PATH]` | `{"name","version","path","sha256","downloaded","schema_version":1}` (`source` when `--from-local`) | `write_denied` without `--allow-writes`; `pack_not_found` if undeclared; `pack_download_error` on fetch failure; `invalid_argument` for a bad local binary or digest mismatch |
+| `pack run <NAME> --request <JSON> [--manifest PATH] [--allow-download]` | `{"pack","version","downloaded","response":<sidecar JSON>,"schema_version":1}` | `invalid_argument` if `--request` is not a JSON object; `pack_missing` if declared but absent; `pack_digest_mismatch` if installed bytes do not match the pinned SHA-256; `pack_unsupported` on an unsupported host platform; `pack_quarantined` while the crash-loop quarantine is active; `--allow-download` downloads on demand first; `pack_error` on sidecar/protocol failure |
 | `pack remove <NAME> [--manifest PATH] --allow-writes` | `{"name","removed":bool,"schema_version":1}` | `write_denied` without `--allow-writes`; `invalid_argument` for a bad name |
+| `pack reset <NAME> [--manifest PATH]` | `{"name","reset":bool,"schema_version":1}` | Clears only the crash history/quarantine record in `<root>/quarantine/<name>.json`; never touches installed files or the manifest; `invalid_argument` for a bad name |
 
 A sidecar speaks one JSON object per line over stdin/stdout and is killed after
 `idle_secs` (default 30) without requests. A single request waits up to
-`timeout_secs` (default 30, max 300) for a reply. The bundled macOS OCR pack
+`timeout_secs` (default 30, max 300) for a reply. Three crashes within five minutes
+quarantine the pack (spawn failure, non-zero exit, broken pipe, timeout or disconnect)
+until `peekaboo pack reset <NAME>`; the GUI shows the same state and reason. The bundled macOS OCR pack
 uses `timeout_secs: 120` because Vision's first language-model load can take
 longer than 30 s; see [PACKS.md](PACKS.md) and `packs/ocr/build.sh`. The CLI is one-shot, so its sidecar exits
 immediately after the response; long-lived hosts use `peekaboo_packs::PackSupervisor`
@@ -437,7 +444,8 @@ Thin offline alias over an installed OCR sidecar: emits
 `PEEKABOO_OCR_BIN`, `PATH`, then the newest installed `ocr/<version>/peekaboo-ocr`
 (`peekaboo-ocr.exe` on Windows) in the pack store. It never downloads a model,
 spawns a daemon or writes to the image file. When no sidecar is installed it
-returns a structured `pack_missing` error; invalid sidecar output returns
+returns a structured `pack_missing` error; a quarantined sidecar returns
+`pack_quarantined` until `peekaboo pack reset ocr`; invalid sidecar output returns
 `pack_error`. See [PACKS.md](PACKS.md) for per-platform OCR availability.
 
 ### `peekaboo assoc <status|install|remove>` (ASSOC-01)

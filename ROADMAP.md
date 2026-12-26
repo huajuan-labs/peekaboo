@@ -119,7 +119,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [ ] Deterministic natural-order filename sorting shared by strip, list and MCP (BRW-03)
 - [ ] Layered neighbour-image prefetch with a dedicated quota bucket (M1-34)
 - [ ] Batch write journal, resume and receipts with hardened staging (M2-16)
-- [ ] Pack capability status, crash quarantine and manifest path validation (M4-06)
+- [x] Pack capability status, crash quarantine and manifest path validation (M4-06)
 - [ ] Stable Image Info Schema v1 shared by CLI, MCP, index L1 and GUI (INF-09)
 
 ## Performance practice follow-ups (2026-12-26)

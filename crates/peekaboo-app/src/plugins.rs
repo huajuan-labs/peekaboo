@@ -21,13 +21,19 @@ pub const OCR_BINARY_NAME: &str = "peekaboo-ocr";
 /// Local build/install command shown when the OCR pack is missing.
 pub const OCR_INSTALL_HINT: &str = "bash packs/ocr/build.sh";
 
-/// One declared pack from the local manifest and whether it is installed.
+/// One declared pack from the local manifest and whether it is available.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackInfo {
     pub name: String,
     pub version: String,
     pub description: String,
+    /// Executable present on disk (digest is verified by `peekaboo-packs` at launch).
     pub installed: bool,
+    /// Installed, supported on this platform and not quarantined.
+    pub available: bool,
+    pub quarantined: bool,
+    /// Why the pack is unavailable (`None` when `available` is true).
+    pub reason: Option<String>,
 }
 
 /// Result of reading the local pack manifest. Never touches the network.
@@ -144,6 +150,7 @@ fn parse_manifest(text: &str, root: &Path) -> Result<Vec<PackInfo>, String> {
         .get("packs")
         .and_then(Value::as_array)
         .ok_or_else(|| "missing 'packs' array".to_string())?;
+    let platform = std::env::consts::OS;
     let mut packs = Vec::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         let entry = entry
@@ -166,20 +173,60 @@ fn parse_manifest(text: &str, root: &Path) -> Result<Vec<PackInfo>, String> {
         if !safe_component(&version) {
             return Err(format!("packs[{index}].version is not a safe version"));
         }
-        if !safe_component(&binary) {
-            return Err(format!("packs[{index}].binary is not a simple filename"));
+        if !safe_binary_name(&binary) {
+            return Err(format!(
+                "packs[{index}].binary is not a native executable filename inside the pack directory"
+            ));
         }
+        let platforms: Vec<String> = match entry.get("platforms") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(items)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let token = item
+                        .as_str()
+                        .ok_or_else(|| format!("packs[{index}].platforms must contain strings"))?;
+                    if !matches!(token, "macos" | "windows" | "linux") {
+                        return Err(format!(
+                            "packs[{index}].platforms has unknown platform '{token}'"
+                        ));
+                    }
+                    out.push(token.to_string());
+                }
+                out
+            }
+            Some(_) => return Err(format!("packs[{index}].platforms must be an array")),
+        };
         let description = entry
             .get("description")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
         let installed = is_executable(&root.join(&name).join(&version).join(&binary));
+        let supported = platforms.is_empty() || platforms.iter().any(|p| p == platform);
+        let quarantine_reason = quarantine_reason_in(root, &name);
+        let quarantined = quarantine_reason.is_some();
+        let available = installed && supported && !quarantined;
+        let reason = if !supported {
+            Some(format!(
+                "not supported on {platform} (declared for {})",
+                platforms.join(", ")
+            ))
+        } else if let Some(reason) = &quarantine_reason {
+            Some(reason.clone())
+        } else if !installed {
+            Some("not installed".to_string())
+        } else {
+            None
+        };
         packs.push(PackInfo {
             name,
             version,
             description,
             installed,
+            available,
+            quarantined,
+            reason,
         });
     }
     Ok(packs)
@@ -193,6 +240,145 @@ fn safe_component(value: &str) -> bool {
         && !value.contains('/')
         && !value.contains('\\')
         && !value.chars().any(char::is_control)
+}
+
+/// Pack binary filename: a single relative name inside the pack directory with a native
+/// executable extension (M4-06). Mirrors `peekaboo_packs::manifest::validate_filename`
+/// without linking the packs crate.
+fn safe_binary_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 128
+        || name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.ends_with('.')
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return false;
+    }
+    const NON_NATIVE: [&str; 30] = [
+        "exe", "bat", "cmd", "ps1", "psm1", "psd1", "msi", "dll", "com", "scr", "vbs", "vbe",
+        "wsf", "wsh", "hta", "cpl", "lnk", "reg", "jar", "sh", "bash", "zsh", "py", "pl", "rb",
+        "js", "mjs", "cjs", "php", "app",
+    ];
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    if cfg!(target_os = "windows") {
+        if extension.as_deref() != Some("exe") || name.eq_ignore_ascii_case(".exe") {
+            return false;
+        }
+        let stem = &name[..name.len() - 4];
+        if let Some((_, inner)) = stem.rsplit_once('.') {
+            let inner = inner.to_ascii_lowercase();
+            if NON_NATIVE.contains(&inner.as_str()) {
+                return false;
+            }
+        }
+    } else if let Some(ext) = extension
+        && NON_NATIVE.contains(&ext.as_str())
+    {
+        return false;
+    }
+    true
+}
+
+/// Quarantine state shared with `peekaboo-packs` (M4-06): `<root>/quarantine/<name>.json`.
+fn quarantine_path(root: &Path, name: &str) -> PathBuf {
+    root.join("quarantine").join(format!("{name}.json"))
+}
+
+fn quarantine_reason_in(root: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(quarantine_path(root, name)).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    if value.get("quarantined").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    Some(
+        value
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("sidecar '{name}' crashed repeatedly; run `peekaboo pack reset {name}` to allow launching it again")),
+    )
+}
+
+const CRASH_WINDOW_SECS: u64 = 300;
+const CRASH_THRESHOLD: usize = 3;
+
+fn record_crash_in(root: &Path, name: &str) {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let path = quarantine_path(root, name);
+    let previous: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| {
+            serde_json::json!({
+                "schema_version": 1,
+                "name": name,
+                "crashes": [],
+                "quarantined": false,
+                "updated_secs": 0
+            })
+        });
+    let cutoff = now_secs.saturating_sub(CRASH_WINDOW_SECS);
+    let mut crashes: Vec<u64> = previous
+        .get("crashes")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_u64)
+                .filter(|stamp| *stamp > cutoff && *stamp <= now_secs)
+                .collect()
+        })
+        .unwrap_or_default();
+    crashes.push(now_secs);
+    let already = previous
+        .get("quarantined")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let quarantined = already || crashes.len() >= CRASH_THRESHOLD;
+    let mut record = serde_json::json!({
+        "schema_version": 1,
+        "name": name,
+        "crashes": crashes,
+        "quarantined": quarantined,
+        "updated_secs": now_secs
+    });
+    if quarantined {
+        let reason = previous
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "sidecar '{name}' crashed {} times within {CRASH_WINDOW_SECS} seconds; run `peekaboo pack reset {name}` to allow launching it again",
+                    crashes.len()
+                )
+            });
+        record["reason"] = Value::String(reason);
+    }
+    let dir = root.join("quarantine");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, record.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// Quarantine reason for the OCR sidecar, if it is currently quarantined (M4-06).
+pub fn ocr_quarantine_reason() -> Option<String> {
+    let root = packs_root()?;
+    quarantine_reason_in(&root, OCR_PACK_NAME)
 }
 
 /// Locates the local OCR sidecar: `PEEKABOO_OCR_BIN` when set and executable,
@@ -292,16 +478,40 @@ pub fn run_ocr(
     cancel: &AtomicBool,
 ) -> Result<OcrResult, String> {
     let binary = find_ocr_binary();
-    run_ocr_with_binary(binary.as_deref(), image_path, timeout, cancel)
+    run_ocr_in(
+        binary.as_deref(),
+        image_path,
+        timeout,
+        cancel,
+        packs_root().as_deref(),
+    )
 }
 
-/// Same as [`run_ocr`] with an explicit binary (used by tests).
+/// Same as [`run_ocr`] with an explicit binary (used by tests; no quarantine writes).
+#[cfg(test)]
 pub fn run_ocr_with_binary(
     binary: Option<&Path>,
     image_path: &Path,
     timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<OcrResult, String> {
+    run_ocr_in(binary, image_path, timeout, cancel, None)
+}
+
+fn run_ocr_in(
+    binary: Option<&Path>,
+    image_path: &Path,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    quarantine_root: Option<&Path>,
+) -> Result<OcrResult, String> {
+    if let Some(root) = quarantine_root
+        && let Some(reason) = quarantine_reason_in(root, OCR_PACK_NAME)
+    {
+        return Err(format!(
+            "OCR pack '{OCR_PACK_NAME}' is quarantined: {reason}"
+        ));
+    }
     let Some(binary) = binary else {
         return Err(missing_ocr_error());
     };
@@ -311,18 +521,24 @@ pub fn run_ocr_with_binary(
             binary.display()
         ));
     }
-    let mut child = Command::new(binary)
+    let mut child = match Command::new(binary)
         .arg(image_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|err| {
-            format!(
+    {
+        Ok(child) => child,
+        Err(err) => {
+            if let Some(root) = quarantine_root {
+                record_crash_in(root, OCR_PACK_NAME);
+            }
+            return Err(format!(
                 "failed to start OCR pack '{OCR_PACK_NAME}' ('{}'): {err}",
                 binary.display()
-            )
-        })?;
+            ));
+        }
+    };
     let stdout_reader = child.stdout.take().map(spawn_reader);
     let stderr_reader = child.stderr.take().map(spawn_reader);
     let deadline = Instant::now() + timeout;
@@ -354,6 +570,9 @@ pub fn run_ocr_with_binary(
     let stderr_text = String::from_utf8_lossy(&stderr);
     let trimmed = stdout_text.trim();
     if !status.success() {
+        if let Some(root) = quarantine_root {
+            record_crash_in(root, OCR_PACK_NAME);
+        }
         if let Some(message) = error_from_json(trimmed) {
             return Err(format!("OCR pack '{OCR_PACK_NAME}' failed: {message}"));
         }
@@ -545,11 +764,110 @@ mod tests {
                 version: "0.1.0".to_string(),
                 description: "Local OCR".to_string(),
                 installed: true,
+                available: true,
+                quarantined: false,
+                reason: None,
             }
         );
         assert_eq!(discovery.packs[1].name, "codec");
         assert_eq!(discovery.packs[1].description, "");
         assert!(!discovery.packs[1].installed);
+        assert!(!discovery.packs[1].available);
+        assert!(!discovery.packs[1].quarantined);
+        assert_eq!(discovery.packs[1].reason.as_deref(), Some("not installed"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovery_mirrors_quarantine_platform_and_binary_validation() {
+        let root = temp_dir("quarantine");
+        let manifest = root.join("packs.json");
+        std::fs::write(
+            &manifest,
+            r#"{
+                "schema_version": 1,
+                "packs": [
+                    {"name":"ocr","version":"0.1.0","binary":"peekaboo-ocr","description":"Local OCR"},
+                    {"name":"codec","version":"0.2.0","binary":"peekaboo-codec","platforms":["windows"]}
+                ]
+            }"#,
+        )
+        .unwrap();
+        fake_executable(&root.join("ocr/0.1.0/peekaboo-ocr"), "exit 0");
+        fake_executable(&root.join("codec/0.2.0/peekaboo-codec"), "exit 0");
+
+        // Quarantine record written by `peekaboo pack` / MCP is shown in the GUI state.
+        std::fs::create_dir_all(root.join("quarantine")).unwrap();
+        std::fs::write(
+            root.join("quarantine/ocr.json"),
+            r#"{"schema_version":1,"name":"ocr","crashes":[1,2,3],"quarantined":true,"reason":"sidecar 'ocr' crashed 3 times within 300 seconds; run `peekaboo pack reset ocr` to allow launching it again","updated_secs":3}"#,
+        )
+        .unwrap();
+
+        let discovery = discover_packs_in(&root, &manifest);
+        assert!(discovery.warning.is_none(), "{:?}", discovery.warning);
+        let ocr = &discovery.packs[0];
+        assert!(ocr.installed);
+        assert!(!ocr.available);
+        assert!(ocr.quarantined);
+        assert!(
+            ocr.reason
+                .as_deref()
+                .unwrap()
+                .contains("peekaboo pack reset ocr")
+        );
+
+        let codec = &discovery.packs[1];
+        assert!(codec.installed);
+        if std::env::consts::OS == "windows" {
+            assert!(codec.available);
+            assert!(codec.reason.is_none());
+        } else {
+            assert!(!codec.available);
+            assert!(!codec.quarantined);
+            assert!(
+                codec
+                    .reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("not supported on")
+            );
+        }
+
+        // Removing the record clears the quarantine state.
+        std::fs::remove_file(root.join("quarantine/ocr.json")).unwrap();
+        let discovery = discover_packs_in(&root, &manifest);
+        assert!(discovery.packs[0].available);
+        assert!(!discovery.packs[0].quarantined);
+        assert!(discovery.packs[0].reason.is_none());
+
+        // Traversal / non-native executable names are rejected by discovery.
+        for bad in [
+            "\"../evil\"",
+            "\"dir/tool\"",
+            "\"/usr/bin/tool\"",
+            "\"tool.sh\"",
+            "\"tool.exe\"",
+        ] {
+            std::fs::write(
+                &manifest,
+                format!(
+                    r#"{{"schema_version":1,"packs":[{{"name":"ocr","version":"0.1.0","binary":{bad}}}]}}"#
+                ),
+            )
+            .unwrap();
+            let discovery = discover_packs_in(&root, &manifest);
+            assert!(discovery.packs.is_empty(), "binary {bad}");
+            assert!(
+                discovery
+                    .warning
+                    .as_deref()
+                    .is_some_and(|w| w.contains("native executable filename")),
+                "binary {bad}: {:?}",
+                discovery.warning
+            );
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

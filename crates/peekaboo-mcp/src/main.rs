@@ -133,9 +133,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    /// Serialises the two tests that point `PEEKABOO_PACKS_DIR` at a temp store.
+    static ENV_LOCK: &std::sync::Mutex<()> = &crate::ocr::ENV_LOCK;
 
     fn perms() -> Permissions {
         Permissions::new(false)
+    }
+
+    fn with_temp_packs<T>(tag: &str, body: impl FnOnce(&Path) -> T) -> T {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "peekaboo-mcp-packs-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // SAFETY: ENV_LOCK serialises every test that reads or writes this variable.
+        unsafe {
+            std::env::set_var("PEEKABOO_PACKS_DIR", &dir);
+        }
+        let out = body(&dir);
+        unsafe {
+            std::env::remove_var("PEEKABOO_PACKS_DIR");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        out
     }
 
     #[test]
@@ -164,28 +191,72 @@ mod tests {
 
     #[test]
     fn tools_list_and_call_over_stdio_lines() {
-        let list = handle_line(
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
-            &perms(),
-            &Sidecars::default(),
-        )
-        .unwrap();
-        let v: Value = serde_json::from_str(&list).unwrap();
-        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 17);
+        with_temp_packs("list", |_| {
+            let list = handle_line(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+                &perms(),
+                &Sidecars::default(),
+            )
+            .unwrap();
+            let v: Value = serde_json::from_str(&list).unwrap();
+            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 17);
 
-        let call = handle_line(
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget","arguments":{"profile":"roomy"}}}"#,
-            &perms(),
-            &Sidecars::default(),
-        )
-        .unwrap();
-        let v: Value = serde_json::from_str(&call).unwrap();
-        let text = &v["result"]["content"][0]["text"];
-        assert_eq!(
-            serde_json::from_str::<Value>(text.as_str().unwrap()).unwrap()["total_mb"],
-            256
-        );
-        assert_eq!(v["result"]["is_error"], false);
+            let call = handle_line(
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget","arguments":{"profile":"roomy"}}}"#,
+                &perms(),
+                &Sidecars::default(),
+            )
+            .unwrap();
+            let v: Value = serde_json::from_str(&call).unwrap();
+            let text = &v["result"]["content"][0]["text"];
+            assert_eq!(
+                serde_json::from_str::<Value>(text.as_str().unwrap()).unwrap()["total_mb"],
+                256
+            );
+            assert_eq!(v["result"]["is_error"], false);
+        });
+    }
+
+    #[test]
+    fn quarantined_ocr_tool_is_omitted_and_refused_over_stdio() {
+        with_temp_packs("quarantine", |root| {
+            let quarantine = root.join("quarantine");
+            std::fs::create_dir_all(&quarantine).unwrap();
+            std::fs::write(
+                quarantine.join("ocr.json"),
+                r#"{"schema_version":1,"name":"ocr","crashes":[1,2,3],"quarantined":true,"reason":"sidecar 'ocr' crashed 3 times within 300 seconds; run `peekaboo pack reset ocr` to allow launching it again","updated_secs":3}"#,
+            )
+            .unwrap();
+
+            let list = handle_line(
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+                &perms(),
+                &Sidecars::default(),
+            )
+            .unwrap();
+            let v: Value = serde_json::from_str(&list).unwrap();
+            let tools = v["result"]["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), 16);
+            assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{v}");
+
+            let call = handle_line(
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ocr","arguments":{"path":"photo.png"}}}"#,
+                &perms(),
+                &Sidecars::default(),
+            )
+            .unwrap();
+            let v: Value = serde_json::from_str(&call).unwrap();
+            assert_eq!(v["result"]["is_error"], true);
+            let payload: Value =
+                serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["error"]["code"], "pack_quarantined");
+            assert!(
+                payload["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("peekaboo pack reset ocr")
+            );
+        });
     }
 
     #[test]

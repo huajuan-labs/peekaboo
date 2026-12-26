@@ -4316,7 +4316,8 @@ impl ShellView {
     fn ocr_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_image = self.state.info.is_some();
         let running = matches!(self.ocr, OcrPanelState::Running);
-        let ocr_ready = plugins::find_ocr_binary().is_some();
+        let ocr_quarantine = plugins::ocr_quarantine_reason();
+        let ocr_ready = plugins::find_ocr_binary().is_some() && ocr_quarantine.is_none();
         let mut controls = div()
             .flex()
             .flex_row()
@@ -4365,6 +4366,31 @@ impl ShellView {
                     .text_size(px(theme::TYPE_BODY))
                     .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
                     .child("未打开图片"),
+            );
+        } else if let Some(reason) = &ocr_quarantine {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::STATUS_WARN))
+                            .child("本地 OCR 插件已隔离（连续崩溃）"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child("在终端运行 `peekaboo pack reset ocr` 后点「刷新」重新启用。"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                            .child(reason.clone()),
+                    ),
             );
         } else if !ocr_ready {
             body = body.child(self.ocr_install_hint_block("ocr-copy-install-hint", cx));
@@ -4526,12 +4552,14 @@ impl ShellView {
                 .child(self.ocr_install_hint_block("packs-copy-install-hint", cx));
         } else {
             let rows = self.packs.packs.iter().map(|pack| {
-                let (status, status_color) = if pack.installed {
-                    ("已安装", theme::STATUS_OK)
+                let (status, status_color) = if pack.available {
+                    ("可用", theme::STATUS_OK)
+                } else if pack.quarantined {
+                    ("已隔离", theme::STATUS_WARN)
                 } else {
-                    ("未安装", theme::TEXT_TERTIARY)
+                    ("不可用", theme::TEXT_TERTIARY)
                 };
-                div()
+                let mut row = div()
                     .flex()
                     .flex_col()
                     .gap(px(theme::SPACE_0_5))
@@ -4559,7 +4587,16 @@ impl ShellView {
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(theme::TEXT_SECONDARY))
                             .child(pack.description.clone()),
-                    )
+                    );
+                if let Some(reason) = &pack.reason {
+                    row = row.child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                            .child(reason.clone()),
+                    );
+                }
+                row
             });
             body = body.child(
                 div()
@@ -6641,7 +6678,10 @@ fn ocr_install_copy_label(copied_at: Option<Instant>, now: Instant) -> &'static 
 }
 
 fn ocr_error_display(message: &str) -> String {
-    if message.contains("not installed") {
+    if message.contains("quarantined") {
+        "本地 OCR 插件已隔离（连续崩溃），在终端运行 `peekaboo pack reset ocr` 后点「刷新」重试。"
+            .to_string()
+    } else if message.contains("not installed") {
         "本地 OCR 插件未安装，暂时无法提取文字。可在下方「本地插件」页复制构建命令安装。"
             .to_string()
     } else if message.contains("missing or not executable") {

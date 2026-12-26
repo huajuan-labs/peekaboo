@@ -327,8 +327,15 @@ pub fn catalogue() -> Vec<ToolSpec> {
 }
 
 pub fn tools_list() -> Value {
+    tools_list_with_quarantined_ocr(crate::ocr::ocr_quarantine_reason().is_some())
+}
+
+/// `tools/list` with an explicit quarantine flag (M4-06): a quarantined sidecar pack
+/// is omitted from registration so agents do not call into a crash loop.
+fn tools_list_with_quarantined_ocr(ocr_quarantined: bool) -> Value {
     let tools: Vec<Value> = catalogue()
         .into_iter()
+        .filter(|spec| !(ocr_quarantined && spec.name == "ocr"))
         .map(|spec| {
             json!({
                 "name": spec.name,
@@ -750,6 +757,12 @@ pub fn call(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
+            if let Some(reason) = crate::ocr::ocr_quarantine_reason() {
+                return ToolResult::structured_error(
+                    "pack_quarantined",
+                    format!("OCR sidecar is quarantined: {reason}"),
+                );
+            }
             match run_ocr(sidecars, Path::new(path)) {
                 Ok(value) => ToolResult::json(value),
                 Err(e) => ToolResult::error(e),
@@ -1145,7 +1158,7 @@ mod tests {
                 "collection_export"
             ]
         );
-        let list = tools_list();
+        let list = tools_list_with_quarantined_ocr(false);
         let tools = list["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 17);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
@@ -1170,6 +1183,21 @@ mod tests {
                 "{tool}"
             );
         }
+    }
+
+    #[test]
+    fn quarantined_ocr_tool_is_omitted_from_tools_list() {
+        // A quarantined sidecar pack (M4-06) is not advertised to agents.
+        let list = tools_list_with_quarantined_ocr(true);
+        let tools = list["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 16);
+        assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
+
+        // Read-only tools still list ocr when no quarantine is active.
+        let healthy = tools_list_with_quarantined_ocr(false);
+        let tools = healthy["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 17);
+        assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
     }
 
     #[test]
@@ -1457,6 +1485,7 @@ mod tests {
 
     #[test]
     fn ocr_fails_clearly_when_the_optional_sidecar_is_absent() {
+        let _guard = crate::ocr::ENV_LOCK.lock().unwrap();
         let result = read_only_call("ocr", Some(&json!({"path": "photo.png"})));
         assert!(result.is_error);
         assert!(result.content[0].text.contains("peekaboo-ocr"));

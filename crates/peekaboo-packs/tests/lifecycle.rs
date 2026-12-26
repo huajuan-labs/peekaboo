@@ -53,6 +53,14 @@ fn temp_dir() -> PathBuf {
     dir
 }
 
+fn binary_name(base: &str) -> String {
+    if cfg!(target_os = "windows") {
+        format!("{base}.exe")
+    } else {
+        base.to_string()
+    }
+}
+
 fn test_download_on_demand_and_idle_shutdown() {
     let dir = temp_dir();
     let exe = std::env::current_exe().unwrap();
@@ -63,7 +71,8 @@ fn test_download_on_demand_and_idle_shutdown() {
         version: "0.1.0".into(),
         url: Some("https://example.invalid/peekaboo-pack-echo".into()),
         sha256: digest,
-        binary: Some("peekaboo-pack-echo".into()),
+        binary: Some(binary_name("peekaboo-pack-echo")),
+        platforms: vec![],
         args: vec!["--fake-sidecar".into()],
         idle_secs: Some(1),
         timeout_secs: Some(5),
@@ -139,12 +148,92 @@ fn test_supervisor_rejects_non_object_request() {
     drop(supervisor);
 }
 
+fn test_crash_loop_quarantines_until_reset() {
+    let dir = temp_dir();
+    let exe = std::env::current_exe().unwrap();
+    let digest = sha256_file(&exe).unwrap();
+    let store = PackStore::new(dir.join("packs"), dir.join("packs.json"));
+    let spec = PackSpec {
+        name: "crash".into(),
+        version: "0.1.0".into(),
+        url: None,
+        sha256: digest,
+        binary: Some(binary_name("peekaboo-pack-crash")),
+        platforms: vec![],
+        args: vec!["--crash-sidecar".into()],
+        idle_secs: Some(1),
+        timeout_secs: Some(5),
+        description: Some("crashing sidecar".into()),
+    };
+    let manifest = PackManifest {
+        schema_version: 1,
+        packs: vec![spec.clone()],
+    };
+    std::fs::write(
+        store.manifest_path(),
+        serde_json::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
+    store.install_local(&spec, &exe).unwrap();
+    assert!(store.list().unwrap()[0].available);
+
+    let supervisor = PackSupervisor::with_quarantine_root(store.root());
+    let resolved = store.resolve("crash").unwrap();
+    let request = json!({ "op": "ping" });
+    for attempt in 1..=3 {
+        let err = supervisor.call(&resolved, &request).unwrap_err();
+        assert!(
+            err.contains("exited before replying") || err.contains("cannot write"),
+            "attempt {attempt}: {err}"
+        );
+        let status = &store.list().unwrap()[0];
+        assert_eq!(status.platform, std::env::consts::OS);
+        if attempt < 3 {
+            assert!(!status.quarantined, "attempt {attempt}");
+            assert!(status.available, "attempt {attempt}");
+            assert!(status.reason.is_none(), "attempt {attempt}");
+        } else {
+            assert!(status.quarantined, "attempt {attempt}");
+            assert!(!status.available, "attempt {attempt}");
+            let reason = status.reason.as_deref().unwrap();
+            assert!(reason.contains("3 times"), "{reason}");
+            assert!(reason.contains("peekaboo pack reset crash"), "{reason}");
+        }
+    }
+
+    // Quarantined: neither resolve nor the supervisor will launch it again.
+    let err = store.resolve("crash").unwrap_err();
+    assert!(err.contains("quarantined"), "{err}");
+    let err = supervisor.call(&resolved, &request).unwrap_err();
+    assert!(err.contains("quarantined"), "{err}");
+    assert!(!supervisor.is_running("crash"));
+
+    // Explicit reset clears the quarantine; the next call launches (and crashes) again.
+    assert!(store.reset_quarantine("crash").unwrap());
+    assert!(!store.reset_quarantine("crash").unwrap());
+    assert!(store.resolve("crash").is_ok());
+    let status = &store.list().unwrap()[0];
+    assert!(status.available);
+    assert!(!status.quarantined);
+    let err = supervisor.call(&resolved, &request).unwrap_err();
+    assert!(!err.contains("quarantined"), "{err}");
+    let status = &store.list().unwrap()[0];
+    assert!(!status.quarantined, "one crash after reset is not a loop");
+
+    supervisor.shutdown_all();
+    drop(supervisor);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn main() {
     if std::env::args().any(|arg| arg == "--fake-sidecar") {
         run_fake_sidecar();
         return;
     }
-    let cases: [(&str, fn()); 2] = [
+    if std::env::args().any(|arg| arg == "--crash-sidecar") {
+        std::process::exit(1);
+    }
+    let cases: [(&str, fn()); 3] = [
         (
             "download_on_demand_and_idle_shutdown",
             test_download_on_demand_and_idle_shutdown,
@@ -152,6 +241,10 @@ fn main() {
         (
             "supervisor_rejects_non_object_request",
             test_supervisor_rejects_non_object_request,
+        ),
+        (
+            "crash_loop_quarantines_until_reset",
+            test_crash_loop_quarantines_until_reset,
         ),
     ];
     let mut failed = 0;

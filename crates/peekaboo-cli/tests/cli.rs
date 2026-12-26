@@ -924,6 +924,167 @@ fn pack_commands_are_offline_opt_in_and_structured() {
 }
 
 #[test]
+fn cli_pack_status_quarantine_reset_and_digest_mismatch() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-pack-status-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let packs_dir = dir.join("packs");
+    let manifest = dir.join("packs.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = if cfg!(target_os = "windows") {
+        "peekaboo-crash.exe"
+    } else {
+        "peekaboo-crash"
+    };
+    let payload = b"#!/bin/sh\nexit 1\n";
+    let source = dir.join("built-crash");
+    std::fs::write(&source, payload).unwrap();
+    let sha = peekaboo_packs::sha256_file(&source).unwrap();
+    let manifest_json = json!({
+        "schema_version": 1,
+        "packs": [{
+            "name": "crash",
+            "version": "0.1.0",
+            "sha256": sha,
+            "binary": binary,
+            "idle_secs": 1,
+            "timeout_secs": 5,
+            "description": "crash loop fixture"
+        }]
+    });
+    std::fs::write(&manifest, manifest_json.to_string()).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let run = |args: &[&str]| {
+        Command::new(bin)
+            .args(args)
+            .env("PEEKABOO_PACKS_DIR", &packs_dir)
+            .env("PEEKABOO_PACKS_MANIFEST", &manifest)
+            .output()
+            .unwrap()
+    };
+
+    // status before install: declared but unavailable, with a reason and host platform.
+    let status = run(&["pack", "status", "--json"]);
+    assert!(status.status.success(), "stderr: {:?}", status.stderr);
+    let v: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["platform"], std::env::consts::OS);
+    assert_eq!(v["packs"][0]["name"], "crash");
+    assert_eq!(v["packs"][0]["version"], "0.1.0");
+    assert_eq!(v["packs"][0]["platform"], std::env::consts::OS);
+    assert_eq!(v["packs"][0]["available"], false);
+    assert_eq!(v["packs"][0]["quarantined"], false);
+    assert!(
+        v["packs"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not installed")
+    );
+    assert_error_json(&run(&["pack", "status", "ghost"]), "pack_not_found");
+
+    // Install locally, then confirm status flips to available with no reason.
+    let installed = run(&[
+        "pack",
+        "install",
+        "crash",
+        "--allow-writes",
+        "--from-local",
+        source.to_str().unwrap(),
+    ]);
+    assert!(installed.status.success(), "stderr: {:?}", installed.stderr);
+    let status = run(&["pack", "status", "crash"]);
+    let v: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(v["packs"].as_array().unwrap().len(), 1);
+    assert_eq!(v["packs"][0]["installed"], true);
+    assert_eq!(v["packs"][0]["available"], true);
+    assert_eq!(v["packs"][0]["quarantined"], false);
+    assert!(v["packs"][0]["reason"].is_null(), "{v}");
+
+    // A pinned SHA-256 mismatch refuses to launch with a structured error.
+    let installed_bin = packs_dir.join("crash").join("0.1.0").join(binary);
+    std::fs::write(&installed_bin, b"tampered bytes").unwrap();
+    let mismatch = run(&["pack", "run", "crash", "--request", "{}"]);
+    assert_error_json(&mismatch, "pack_digest_mismatch");
+    let status: Value = serde_json::from_slice(&run(&["pack", "status"]).stdout).unwrap();
+    assert_eq!(status["packs"][0]["available"], false);
+    assert!(
+        status["packs"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("digest mismatch")
+    );
+    std::fs::write(&installed_bin, payload).unwrap();
+    let status: Value = serde_json::from_slice(&run(&["pack", "status"]).stdout).unwrap();
+    assert_eq!(status["packs"][0]["available"], true);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&installed_bin).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&installed_bin, perms).unwrap();
+
+        // Three crashes within five minutes quarantine the sidecar.
+        for attempt in 1..=3 {
+            let out = run(&["pack", "run", "crash", "--request", "{}"]);
+            assert_error_json(&out, "pack_error");
+            let status: Value = serde_json::from_slice(&run(&["pack", "status"]).stdout).unwrap();
+            if attempt < 3 {
+                assert_eq!(status["packs"][0]["quarantined"], false);
+                assert_eq!(status["packs"][0]["available"], true);
+            } else {
+                assert_eq!(status["packs"][0]["quarantined"], true);
+                assert_eq!(status["packs"][0]["available"], false);
+                let reason = status["packs"][0]["reason"].as_str().unwrap();
+                assert!(reason.contains("peekaboo pack reset crash"), "{reason}");
+            }
+        }
+
+        // Quarantined: launching is refused with a structured error.
+        let blocked = assert_error_json(
+            &run(&["pack", "run", "crash", "--request", "{}"]),
+            "pack_quarantined",
+        );
+        assert!(
+            blocked["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("peekaboo pack reset crash")
+        );
+
+        // Explicit reset clears the quarantine and allows a launch attempt again.
+        let reset = run(&["pack", "reset", "crash"]);
+        assert!(reset.status.success(), "stderr: {:?}", reset.stderr);
+        let reset_json: Value = serde_json::from_slice(&reset.stdout).unwrap();
+        assert_eq!(reset_json["schema_version"], 1);
+        assert_eq!(reset_json["name"], "crash");
+        assert_eq!(reset_json["reset"], true);
+        let again: Value =
+            serde_json::from_slice(&run(&["pack", "reset", "crash"]).stdout).unwrap();
+        assert_eq!(again["reset"], false);
+
+        let status: Value = serde_json::from_slice(&run(&["pack", "status"]).stdout).unwrap();
+        assert_eq!(status["packs"][0]["quarantined"], false);
+        assert_eq!(status["packs"][0]["available"], true);
+        assert!(status["packs"][0]["reason"].is_null());
+        // Launch is attempted again (and crashes once, which is below the threshold).
+        assert_error_json(
+            &run(&["pack", "run", "crash", "--request", "{}"]),
+            "pack_error",
+        );
+        let status: Value = serde_json::from_slice(&run(&["pack", "status"]).stdout).unwrap();
+        assert_eq!(status["packs"][0]["quarantined"], false);
+    }
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn formats_report_and_unsupported_format_error() {
     let dir = std::env::temp_dir().join(format!(
         "peekaboo-formats-cli-{}-{}",

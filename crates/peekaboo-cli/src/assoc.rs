@@ -132,7 +132,7 @@ fn installed_packs() -> Vec<String> {
         return Vec::new();
     };
     list.into_iter()
-        .filter(|pack| pack.installed)
+        .filter(|pack| pack.available)
         .map(|pack| pack.name)
         .collect()
 }
