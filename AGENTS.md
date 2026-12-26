@@ -15,6 +15,11 @@ Operational rules for human and AI contributors to Peekaboo (秒看). Product ha
 - Before pushing, check `git status` and sync with `origin/main`. On a non-fast-forward rejection, merge with `git merge --no-edit origin/main` and resolve conflicts; never rebase published commits or force-push. Stage only the files you changed — parallel agents may have uncommitted edits in the same worktree.
 - Do not rewrite git author history or change maintainer attribution in `NOTICE` / package manifests.
 
+## Worktree placement
+
+- All `git worktree` directories for parallel agents or feature branches **must live inside this repository** under `.worktrees/<name>` (e.g. `git worktree add -b wb/<id> .worktrees/<id>` from the repo root). Never use sibling paths outside the project such as `../Peekaboo-<id>`.
+- `.worktrees/` is gitignored; clean up a worktree with `git worktree remove .worktrees/<name>` once its branch is merged or abandoned, and keep only the files you changed staged when committing from the main worktree.
+
 ## Automation layers
 
 See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for artifact details.
