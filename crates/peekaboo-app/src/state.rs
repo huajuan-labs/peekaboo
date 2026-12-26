@@ -3,6 +3,7 @@
 //! Every input event is forwarded to a core operation (fit, 1:1, zoom, rotate, pan);
 //! no decoding, caching or viewport math lives here.
 
+use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,18 @@ const DEFAULT_ADJUST: Adjust = Adjust {
     contrast: 0,
     grayscale: false,
 };
+
+/// Maximum distinct images whose unexported edit stacks are kept in memory at once.
+const MAX_EDIT_SESSIONS: usize = 64;
+/// Maximum undo snapshots retained per image.
+const MAX_EDIT_UNDO_DEPTH: usize = 100;
+
+struct SavedEdits {
+    adjust: Adjust,
+    ops: Vec<EditOp>,
+    undo: Vec<(Adjust, Vec<EditOp>)>,
+    redo: Vec<(Adjust, Vec<EditOp>)>,
+}
 
 use crate::theme;
 
@@ -843,6 +856,11 @@ pub struct ShellState {
     edit_adjust: Adjust,
     /// Crop / mosaic ops in source-image pixels, applied after the adjust.
     edit_ops: Vec<EditOp>,
+    /// Source-image path whose edits are currently live in `edit_*` fields.
+    edit_session_path: Option<PathBuf>,
+    /// Per-image edit stacks retained in memory so switching images never drops unexported work.
+    saved_edits: HashMap<PathBuf, SavedEdits>,
+    saved_edits_lru: VecDeque<PathBuf>,
     /// Undo history snapshots of `(edit_adjust, edit_ops)`.
     edit_undo: Vec<(Adjust, Vec<EditOp>)>,
     /// Redo history snapshots.
@@ -926,6 +944,9 @@ impl ShellState {
             zoom_max: MAX_ZOOM,
             edit_adjust: DEFAULT_ADJUST,
             edit_ops: Vec::new(),
+            edit_session_path: None,
+            saved_edits: HashMap::new(),
+            saved_edits_lru: VecDeque::new(),
             edit_undo: Vec::new(),
             edit_redo: Vec::new(),
             pending_crop_overlay: None,
@@ -1092,7 +1113,7 @@ impl ShellState {
         self.histogram = None;
         self.histogram_error = None;
         self.render_errors.clear();
-        self.reset_edits();
+        self.begin_edit_session(source_file);
         self.reset_viewport(width, height);
         self.image = Some(prepared);
         self.dirty = true;
@@ -1199,7 +1220,7 @@ impl ShellState {
         self.histogram = None;
         self.histogram_error = None;
         self.render_errors.clear();
-        self.reset_edits();
+        self.begin_edit_session(Some(source_path));
         self.reset_viewport(width, height);
         self.image = Some(prepared);
         self.dirty = true;
@@ -1218,15 +1239,11 @@ impl ShellState {
             .info
             .as_ref()
             .is_none_or(|current| (current.width, current.height) != (info.width, info.height));
-        let same_source = self
-            .info
-            .as_ref()
-            .is_some_and(|current| current.path == info.path);
         let (width, height) = (info.width, info.height);
         let source_path = PathBuf::from(&info.path);
-        if !same_source {
-            self.reset_edits();
-        }
+        // Edit state is owned by `begin_edit_session` (keyed by the requested source path,
+        // not `info.path`, which may point at an ingest cache proxy). Never reset edits here:
+        // the user may already have edited this image while tiles were still preparing.
         self.info = Some(info);
         self.histogram = None;
         self.histogram_error = None;
@@ -1253,6 +1270,7 @@ impl ShellState {
     ) -> Result<(), Box<dyn Error>> {
         match ingest_first_frame(path, cache, self.profile) {
             Ok(IngestFirstFrame::Cached { info, prepared }) => {
+                self.begin_edit_session(Some(path));
                 self.install_prepared(*prepared, info);
             }
             Ok(IngestFirstFrame::Preview {
@@ -1722,6 +1740,9 @@ impl ShellState {
     }
 
     fn push_edit_history(&mut self) {
+        if self.edit_undo.len() >= MAX_EDIT_UNDO_DEPTH {
+            self.edit_undo.remove(0);
+        }
         self.edit_undo.push(self.edit_snapshot());
         self.edit_redo.clear();
     }
@@ -1800,7 +1821,66 @@ impl ShellState {
         true
     }
 
-    /// Drops the edit stack and history when a different image is opened.
+    /// Switches the live edit stack to `next`'s saved session (or a fresh empty stack).
+    ///
+    /// Idempotent for the same path, so `request_open` followed by `show_preview` /
+    /// `install_prepared` never clobbers edits the user made while tiles loaded.
+    pub fn begin_edit_session(&mut self, next: Option<&Path>) {
+        if self.edit_session_path.as_deref() == next {
+            return;
+        }
+        if let Some(prev) = self.edit_session_path.take() {
+            if self.edits_active() || !self.edit_undo.is_empty() || !self.edit_redo.is_empty() {
+                self.saved_edits.insert(
+                    prev.clone(),
+                    SavedEdits {
+                        adjust: self.edit_adjust,
+                        ops: std::mem::take(&mut self.edit_ops),
+                        undo: std::mem::take(&mut self.edit_undo),
+                        redo: std::mem::take(&mut self.edit_redo),
+                    },
+                );
+                self.saved_edits_lru.retain(|path| path != &prev);
+                self.saved_edits_lru.push_back(prev);
+            } else {
+                self.saved_edits.remove(&prev);
+                self.saved_edits_lru.retain(|path| path != &prev);
+            }
+            while self.saved_edits.len() > MAX_EDIT_SESSIONS {
+                let Some(oldest) = self.saved_edits_lru.pop_front() else {
+                    break;
+                };
+                self.saved_edits.remove(&oldest);
+            }
+        }
+        self.edit_session_path = next.map(Path::to_path_buf);
+        self.pending_crop_overlay = None;
+        let restored = next.and_then(|path| {
+            self.saved_edits.get(path).map(|saved| {
+                (
+                    saved.adjust,
+                    saved.ops.clone(),
+                    saved.undo.clone(),
+                    saved.redo.clone(),
+                )
+            })
+        });
+        if let Some((adjust, ops, undo, redo)) = restored {
+            self.edit_adjust = adjust;
+            self.edit_ops = ops;
+            self.edit_undo = undo;
+            self.edit_redo = redo;
+            if let Some(path) = next {
+                self.saved_edits_lru.retain(|entry| entry != path);
+                self.saved_edits_lru.push_back(path.to_path_buf());
+            }
+        } else {
+            self.reset_edits();
+        }
+        self.mark_edits_changed();
+    }
+
+    /// Drops the current image's live edit stack and history (does not switch session).
     pub fn reset_edits(&mut self) {
         self.edit_adjust = DEFAULT_ADJUST;
         self.edit_ops.clear();
@@ -3289,6 +3369,77 @@ mod tests {
         assert!(!state.can_undo_edit());
         assert!(!state.can_redo_edit());
         assert!(state.pending_crop_overlay.is_none());
+    }
+
+    #[test]
+    fn edits_persist_per_image_across_switches_and_repeated_installs() {
+        let mut state = ShellState::new(Profile::Lean);
+        state.info = Some(test_image_info(1024, 1024));
+        let a = PathBuf::from("/tmp/peekaboo-edit-session-a.png");
+        let b = PathBuf::from("/tmp/peekaboo-edit-session-b.png");
+        let region = EditRect {
+            x: 10,
+            y: 10,
+            width: 200,
+            height: 80,
+        };
+
+        state.begin_edit_session(Some(&a));
+        assert!(state.apply(Command::BrightnessUp));
+        state.add_redact(region, RedactColor::Black).unwrap();
+        assert!(state.apply(Command::BrightnessUp));
+        assert_eq!(state.edit_adjust().brightness, 20);
+        assert!(state.undo_edit());
+        assert_eq!(state.edit_adjust().brightness, 10);
+        assert!(state.can_redo_edit());
+
+        state.begin_edit_session(Some(&b));
+        state.info = Some(test_image_info(1024, 1024));
+        assert!(!state.edits_active());
+        assert!(state.apply(Command::ContrastDown));
+        assert_eq!(state.edit_adjust().contrast, -10);
+
+        state.begin_edit_session(Some(&a));
+        assert_eq!(state.edit_adjust().brightness, 10);
+        assert_eq!(state.edit_ops.len(), 1);
+        assert!(state.can_undo_edit() && state.can_redo_edit());
+        assert!(state.redo_edit());
+        assert_eq!(state.edit_adjust().brightness, 20);
+
+        // Repeated callbacks for the same source path (preview -> full tiles) must not wipe edits.
+        state.begin_edit_session(Some(&a));
+        assert_eq!(state.edit_adjust().brightness, 20);
+        assert_eq!(state.edit_ops.len(), 1);
+
+        state.begin_edit_session(Some(&b));
+        assert_eq!(state.edit_adjust().contrast, -10);
+        assert_eq!(state.edit_adjust().brightness, 0);
+        assert!(state.edit_ops.is_empty());
+    }
+
+    #[test]
+    fn edit_sessions_and_undo_stacks_are_bounded() {
+        let mut state = ShellState::new(Profile::Lean);
+        state.info = Some(test_image_info(1024, 1024));
+        state.begin_edit_session(Some(Path::new("/tmp/undo-cap.png")));
+        for _ in 0..(MAX_EDIT_UNDO_DEPTH + 30) {
+            state.push_edit_history();
+        }
+        assert_eq!(state.edit_undo.len(), MAX_EDIT_UNDO_DEPTH);
+
+        for index in 0..(MAX_EDIT_SESSIONS + 12) {
+            let path = PathBuf::from(format!("/tmp/peekaboo-lru-{index}.png"));
+            state.begin_edit_session(Some(&path));
+            state.edit_ops.push(EditOp::Redact {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+                color: RedactColor::Black,
+            });
+        }
+        assert!(state.saved_edits.len() <= MAX_EDIT_SESSIONS);
+        assert!(state.saved_edits_lru.len() <= MAX_EDIT_SESSIONS);
     }
 
     #[test]
