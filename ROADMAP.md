@@ -63,6 +63,7 @@
 ## M3 — Prosumer workflow
 
 - [x] Batch convert / rename / resize (`peekaboo batch`, JSON plan + dry-run); watermark not implemented
+- [x] Logical archiving and virtual collections (IDX-04): `index groups` by original directory with capture-date / format / resolution / camera / tag overlays, index-stored virtual collections, and batch `copy` export (dry-run unless `--allow-writes`, no overwrite without `--force`)
 - [x] EXIF viewer (M3-02): bounded pure-stdlib JPEG EXIF reader in `core`, `peekaboo exif` JSON and GUI sidebar rows
 - [x] Histogram (M3-03): tile-bounded RGB + luma histogram in `core`, `peekaboo histogram` JSON and GUI sidebar chart computed from prepared tiles
 - [ ] Color metadata in info, index L1, MCP and GUI (M3-04)
