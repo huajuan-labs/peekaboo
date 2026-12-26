@@ -22,7 +22,13 @@ const SUPPORTED_EXTENSIONS: [&str; 23] = [
 ];
 
 /// True when `name` has a supported image extension (case-insensitive).
+///
+/// In-progress batch staging files (`.peekaboo-tmp-*`) are never treated as images, so
+/// scan, index, strip and list ignore them even when hidden names are included.
 pub fn is_supported_image_name(name: &str) -> bool {
+    if crate::batch::is_staging_name(name) {
+        return false;
+    }
     Path::new(name)
         .extension()
         .and_then(|ext| ext.to_str())
@@ -627,6 +633,17 @@ mod tests {
         assert!(is_supported_image_name("vector.svg"));
         assert!(!is_supported_image_name("notes.txt"));
         assert!(!is_supported_image_name("no-extension"));
+    }
+
+    #[test]
+    fn batch_staging_files_are_never_listed_as_images() {
+        assert!(is_supported_image_name("photo.png"));
+        assert!(!is_supported_image_name(
+            ".peekaboo-tmp-00000000-0000-4000-8000-000000000001.png"
+        ));
+        assert!(!is_supported_image_name(
+            ".peekaboo-tmp-00000000-0000-4000-8000-000000000001.jpg"
+        ));
     }
 
     #[test]

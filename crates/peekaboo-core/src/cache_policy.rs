@@ -240,6 +240,10 @@ fn collect_items(root: &Path) -> io::Result<Vec<CacheItem>> {
             Ok(meta) => meta,
             Err(_) => continue,
         };
+        if crate::batch::is_staging_name(&name) {
+            // Batch staging files are transient and ignored by cache accounting.
+            continue;
+        }
         if name == "index.jsonl"
             || name.starts_with("index.jsonl.tmp")
             || name.starts_with(".index.jsonl.tmp")
@@ -257,6 +261,13 @@ fn collect_items(root: &Path) -> io::Result<Vec<CacheItem>> {
         if name == THUMBS_DIR && meta.is_dir() {
             for thumb in fs::read_dir(&path)? {
                 let thumb = thumb?;
+                if thumb
+                    .file_name()
+                    .to_str()
+                    .is_some_and(crate::batch::is_staging_name)
+                {
+                    continue;
+                }
                 let tpath = thumb.path();
                 if let Ok(tmeta) = fs::metadata(&tpath)
                     && tmeta.is_file()
@@ -274,6 +285,13 @@ fn collect_items(root: &Path) -> io::Result<Vec<CacheItem>> {
         if name == ".codec" && meta.is_dir() {
             for proxy in fs::read_dir(&path)? {
                 let proxy = proxy?;
+                if proxy
+                    .file_name()
+                    .to_str()
+                    .is_some_and(crate::batch::is_staging_name)
+                {
+                    continue;
+                }
                 let ppath = proxy.path();
                 if let Ok(pmeta) = fs::metadata(&ppath)
                     && pmeta.is_file()
@@ -793,6 +811,21 @@ mod tests {
         let _ = enforce_budgets(&dir, &budgets, SystemTime::now()).unwrap();
         assert!(!old.exists());
         assert!(new.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_stats_ignore_batch_staging_files() {
+        let dir = test_dir("staging-ignore");
+        let staged = dir.join(".peekaboo-tmp-00000000-0000-4000-8000-000000000001.jpg");
+        fs::write(&staged, vec![1u8; 32]).unwrap();
+        let budgets = CacheBudgets::default();
+        let stats = cache_stats(&dir, &budgets).unwrap();
+        assert_eq!(
+            stats.total_bytes, 0,
+            "batch staging files are ignored by cache accounting"
+        );
+        assert_eq!(stats.tiles.entries, 0);
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -9,18 +9,51 @@
 //! before the first file is modified; `convert` and `resize` refuse to overwrite an
 //! existing destination unless `force` is set, and write through a sibling temp file plus
 //! atomic rename so a failed write never leaves a truncated output.
+//!
+//! M2-16: staging files use the documented `.peekaboo-tmp-<uuid>.<ext>` name in the
+//! destination directory, are fsynced before rename, and are ignored by scan/index/list/cache.
+//! Replacing a destination retries transient sharing/access errors (five attempts, backoff
+//! 50 ms doubling up to 800 ms) and never overwrites under the no-overwrite policy. A
+//! journaled write run (`--apply`) records a per-op journal before the first write and a
+//! `receipt.json` next to it; `--resume <journal>` skips completed ops and continues the rest
+//! (no automatic rollback). Stale staging files (> 10 min) are swept only when an exclusive
+//! open succeeds.
 
 use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::Profile;
-use crate::ops::{convert_image_with_profile, rename_image};
+use crate::ops::convert_image_with_profile;
 use crate::thumb::write_thumbnail_with_profile;
 
+/// Prefix of in-progress batch staging files (hidden, in the destination directory).
+pub const STAGING_PREFIX: &str = ".peekaboo-tmp-";
+/// Staging files older than this (10 minutes) are eligible for [`sweep_stale_staging`].
+pub const STAGING_MAX_AGE_SECS: u64 = 600;
+/// Attempts for replacing a destination that reports a transient sharing/access error.
+pub const REPLACE_ATTEMPTS: u32 = 5;
+/// First retry backoff in milliseconds (doubled per retry, capped at `REPLACE_MAX_BACKOFF_MS`).
+pub const REPLACE_INITIAL_BACKOFF_MS: u64 = 50;
+/// Upper bound for the replace retry backoff in milliseconds.
+pub const REPLACE_MAX_BACKOFF_MS: u64 = 800;
+/// Default per-op journal file written next to the plan file.
+pub const JOURNAL_FILE_NAME: &str = ".peekaboo-batch-journal.json";
+/// Receipt written next to the journal when a journaled run finishes.
+pub const RECEIPT_FILE_NAME: &str = "receipt.json";
+
+/// True when `name` is one of our in-progress batch staging files.
+pub fn is_staging_name(name: &str) -> bool {
+    name.starts_with(STAGING_PREFIX)
+}
+
 /// A parsed batch plan (`{"operations": [...]}`).
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Plan {
     pub operations: Vec<Operation>,
 }
@@ -141,6 +174,15 @@ impl OpResult {
 pub struct BatchReport {
     pub dry_run: bool,
     pub results: Vec<OpResult>,
+    /// Journal file used by a journaled write run (`--apply` / `--resume`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal: Option<String>,
+    /// Receipt written next to the journal when a journaled run finishes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    /// True when this report came from `--resume`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resumed: Option<bool>,
 }
 
 impl BatchReport {
@@ -314,64 +356,501 @@ fn preflight(plan: &Plan, force: bool) -> Vec<Result<TypedOperation, String>> {
     results
 }
 
-/// Sibling temp path with the same extension so core format detection still works.
-fn atomic_temp_path(out: &Path, index: usize) -> PathBuf {
-    let stem = out
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "out".into());
-    let ext = out
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
-    out.with_file_name(format!(
-        ".{stem}.peekaboo-batch-{}-{index}.tmp{ext}",
-        std::process::id()
-    ))
+static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Generates a random UUID v4 string without adding a dependency: `RandomState` seeds
+/// each hash from OS entropy, mixed with time, pid and a process-wide counter.
+fn new_uuid_v4() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let mut bytes = [0u8; 16];
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for chunk in bytes.chunks_mut(8) {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u128(now);
+        hasher.write_u32(std::process::id());
+        hasher.write_u64(STAGING_COUNTER.fetch_add(1, Ordering::Relaxed));
+        chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let b = bytes;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        b[6],
+        b[7],
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
 }
 
-/// Executes one preflighted operation. `convert` and `resize` write to a sibling temp file
-/// and rename into place; `rename_image` is itself an atomic `fs::rename`.
-fn execute_typed(op: &TypedOperation, profile: Profile, index: usize) -> Result<String, String> {
+/// Staging path in the destination directory: `.peekaboo-tmp-<uuid>.<original-extension>`.
+fn staging_path_for(out: &Path) -> PathBuf {
+    let uuid = new_uuid_v4();
+    let name = match out.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if !ext.is_empty() => format!("{STAGING_PREFIX}{uuid}.{ext}"),
+        _ => format!("{STAGING_PREFIX}{uuid}"),
+    };
+    match out.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+        _ => PathBuf::from(name),
+    }
+}
+
+struct StagingFile {
+    path: PathBuf,
+    handle: File,
+}
+
+#[cfg(unix)]
+fn flock_handle(file: &File, operation: std::os::raw::c_int) -> bool {
+    use std::os::unix::io::AsRawFd;
+    unsafe extern "C" {
+        fn flock(fd: std::os::raw::c_int, operation: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    // SAFETY: `file` owns a valid open descriptor for the duration of the call; flock
+    // only updates the kernel lock table for that descriptor.
+    unsafe { flock(file.as_raw_fd(), operation) == 0 }
+}
+
+#[cfg(unix)]
+fn lock_staging_handle(file: &File) {
+    const LOCK_EX: std::os::raw::c_int = 2;
+    let _ = flock_handle(file, LOCK_EX);
+}
+
+#[cfg(not(unix))]
+fn lock_staging_handle(_file: &File) {}
+
+/// Reserves a fresh staging file exclusively (`create_new`) in the destination directory
+/// and holds an advisory lock while it is being written so a concurrent sweep never
+/// removes it.
+fn create_staging_file(out: &Path) -> Result<StagingFile, String> {
+    for _ in 0..8 {
+        let path = staging_path_for(out);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(handle) => {
+                lock_staging_handle(&handle);
+                return Ok(StagingFile { path, handle });
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("could not allocate a unique staging file".to_string())
+}
+
+/// Opens `path` only if no other process currently holds it open/locked.
+fn open_exclusive(path: &Path) -> Option<File> {
+    #[cfg(unix)]
+    {
+        const LOCK_EX: std::os::raw::c_int = 2;
+        const LOCK_NB: std::os::raw::c_int = 4;
+        let file = OpenOptions::new().write(true).open(path).ok()?;
+        if flock_handle(&file, LOCK_EX | LOCK_NB) {
+            Some(file)
+        } else {
+            None
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        OpenOptions::new().write(true).share_mode(0).open(path).ok()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        OpenOptions::new().write(true).open(path).ok()
+    }
+}
+
+fn is_transient_replace_error(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::WouldBlock
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if let Some(code) = err.raw_os_error() {
+        // EBUSY / ETXTBSY
+        if matches!(code, 16 | 26) {
+            return true;
+        }
+    }
+    #[cfg(windows)]
+    if let Some(code) = err.raw_os_error() {
+        // ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
+        if matches!(code, 5 | 32 | 33) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Runs `attempt` up to [`REPLACE_ATTEMPTS`] times, backing off from
+/// [`REPLACE_INITIAL_BACKOFF_MS`] (doubling, capped at [`REPLACE_MAX_BACKOFF_MS`]) while the
+/// error is a transient sharing/access error. Refuses to touch an existing destination when
+/// `allow_replace` is false.
+fn replace_with_retry(
+    allow_replace: bool,
+    destination: &Path,
+    mut attempt: impl FnMut() -> io::Result<()>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<(), String> {
+    if destination.exists() && !allow_replace {
+        return Err(format!(
+            "destination already exists: '{}'",
+            destination.display()
+        ));
+    }
+    let mut backoff_ms = REPLACE_INITIAL_BACKOFF_MS;
+    let mut last_error: Option<io::Error> = None;
+    for attempt_index in 0..REPLACE_ATTEMPTS {
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let transient = is_transient_replace_error(&err);
+                last_error = Some(err);
+                if !transient || attempt_index + 1 >= REPLACE_ATTEMPTS {
+                    break;
+                }
+                sleep(Duration::from_millis(
+                    backoff_ms.min(REPLACE_MAX_BACKOFF_MS),
+                ));
+                backoff_ms = (backoff_ms * 2).min(REPLACE_MAX_BACKOFF_MS);
+            }
+        }
+    }
+    Err(last_error
+        .map(|e| e.to_string())
+        .unwrap_or_else(|| "replace failed".to_string()))
+}
+
+/// Renames `from` to `to`, replacing an existing destination only when `allow_replace` is
+/// true, with the transient-error retry policy.
+fn replace_path(from: &Path, to: &Path, allow_replace: bool) -> Result<(), String> {
+    if to.exists() && !allow_replace {
+        return Err(format!("destination already exists: '{}'", to.display()));
+    }
+    replace_with_retry(
+        allow_replace,
+        to,
+        || {
+            #[cfg(windows)]
+            if to.exists() {
+                fs::remove_file(to)?;
+            }
+            fs::rename(from, to)
+        },
+        std::thread::sleep,
+    )
+}
+
+/// Flushes the staging file, closes its handle and renames it into `out`.
+fn finish_staging(
+    staged: &Path,
+    handle: File,
+    out: &Path,
+    allow_replace: bool,
+) -> Result<(), String> {
+    handle.sync_all().map_err(|e| e.to_string())?;
+    drop(handle);
+    replace_path(staged, out, allow_replace)
+}
+
+/// Executes one preflighted operation. `convert` and `resize` write to a staging file
+/// `.peekaboo-tmp-<uuid>.<ext>` in the destination directory, fsync it and rename it into
+/// place; `rename` uses the same replace-with-retry policy.
+fn execute_typed(
+    op: &TypedOperation,
+    profile: Profile,
+    allow_replace: bool,
+) -> Result<String, String> {
     match op {
         TypedOperation::Convert { path, out, .. } => {
-            let tmp = atomic_temp_path(out, index);
-            let result = convert_image_with_profile(path, &tmp, profile)
-                .map_err(|e| e.to_string())
-                .and_then(|fmt| {
-                    std::fs::rename(&tmp, out).map_err(|e| e.to_string())?;
-                    Ok(format!("wrote {} ({fmt:?})", out.display()))
-                });
+            let StagingFile {
+                path: staged,
+                handle,
+            } = create_staging_file(out)?;
+            let result = match convert_image_with_profile(path, &staged, profile) {
+                Ok(fmt) => finish_staging(&staged, handle, out, allow_replace)
+                    .map(|()| format!("wrote {} ({fmt:?})", out.display())),
+                Err(err) => Err(err.to_string()),
+            };
             if result.is_err() {
-                let _ = std::fs::remove_file(&tmp);
+                let _ = fs::remove_file(&staged);
             }
             result
         }
         TypedOperation::Rename { from, to } => {
-            rename_image(from, to).map_err(|e| e.to_string())?;
+            replace_path(from, to, allow_replace)?;
             Ok(format!("renamed to {}", to.display()))
         }
         TypedOperation::Resize { path, out, size } => {
-            let tmp = atomic_temp_path(out, index);
-            let result = write_thumbnail_with_profile(path, *size, Some(&tmp), profile)
-                .map_err(|e| e.to_string())
-                .and_then(|_| {
-                    std::fs::rename(&tmp, out).map_err(|e| e.to_string())?;
-                    Ok(format!("wrote {}", out.display()))
-                });
+            let StagingFile {
+                path: staged,
+                handle,
+            } = create_staging_file(out)?;
+            let result = match write_thumbnail_with_profile(path, *size, Some(&staged), profile) {
+                Ok(_) => finish_staging(&staged, handle, out, allow_replace)
+                    .map(|()| format!("wrote {}", out.display())),
+                Err(err) => Err(err.to_string()),
+            };
             if result.is_err() {
-                let _ = std::fs::remove_file(&tmp);
+                let _ = fs::remove_file(&staged);
             }
             result
         }
     }
 }
 
+/// Destination directories of every operation in `plan` (used for the stale-staging sweep).
+fn staging_dirs(plan: &Plan) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for op in &plan.operations {
+        let dest = match op.op.as_str() {
+            "convert" | "resize" => op.out.as_deref(),
+            "rename" => op.to.as_deref(),
+            _ => None,
+        };
+        let Some(dest) = dest.filter(|d| !d.is_empty()) else {
+            continue;
+        };
+        let path = Path::new(dest);
+        let dir = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        dirs.push(dir);
+    }
+    dirs
+}
+
+/// Removes staging files older than [`STAGING_MAX_AGE_SECS`] in `dirs` when an exclusive
+/// open succeeds; a file another process is still writing is left untouched.
+pub fn sweep_stale_staging(dirs: &[PathBuf], now: SystemTime) -> usize {
+    let max_age = Duration::from_secs(STAGING_MAX_AGE_SECS);
+    let mut swept = 0;
+    let mut seen = HashSet::new();
+    for dir in dirs {
+        if !seen.insert(dir) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if !is_staging_name(name) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if now.duration_since(modified).unwrap_or_default() <= max_age {
+                continue;
+            }
+            if let Some(guard) = open_exclusive(&path) {
+                #[cfg(windows)]
+                drop(guard);
+                let removed = fs::remove_file(&path).is_ok();
+                #[cfg(unix)]
+                drop(guard);
+                if removed {
+                    swept += 1;
+                }
+            }
+        }
+    }
+    swept
+}
+
+/// Header line of a batch journal (`kind: "batch-journal"`, schema 1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalHeader {
+    pub schema_version: u32,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_path: Option<String>,
+    pub plan: Plan,
+    #[serde(default)]
+    pub force: bool,
+    pub created_at_secs: u64,
+}
+
+/// Per-operation completion line appended to the journal after each operation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub index: usize,
+    pub op: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Parsed journal: header plus every appended completion entry.
+#[derive(Debug, Clone)]
+pub struct LoadedJournal {
+    pub header: JournalHeader,
+    pub entries: Vec<JournalEntry>,
+}
+
+/// One operation listed in a receipt's `done` / `skipped` / `failed` array.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptEntry {
+    pub index: usize,
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// `receipt.json` written next to the journal when a journaled run finishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchReceipt {
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    pub journal: String,
+    /// True when no operation failed (the journal is then removed).
+    pub complete: bool,
+    pub done: Vec<ReceiptEntry>,
+    pub skipped: Vec<ReceiptEntry>,
+    pub failed: Vec<ReceiptEntry>,
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Default journal path for `plan_path`: `.peekaboo-batch-journal.json` next to the plan.
+pub fn journal_path_for(plan_path: &Path) -> PathBuf {
+    match plan_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(JOURNAL_FILE_NAME),
+        _ => PathBuf::from(JOURNAL_FILE_NAME),
+    }
+}
+
+/// Receipt path next to `journal_path`: `receipt.json`.
+pub fn receipt_path_for(journal_path: &Path) -> PathBuf {
+    match journal_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(RECEIPT_FILE_NAME),
+        _ => PathBuf::from(RECEIPT_FILE_NAME),
+    }
+}
+
+fn write_journal_header(journal_path: &Path, header: &JournalHeader) -> Result<(), String> {
+    if let Some(parent) = journal_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let line = serde_json::to_string(header).map_err(|e| e.to_string())?;
+    let mut file = File::create(journal_path).map_err(|e| e.to_string())?;
+    writeln!(file, "{line}").map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())
+}
+
+fn append_journal_entry(journal_path: &Path, entry: &JournalEntry) -> Result<(), String> {
+    let line = serde_json::to_string(entry).map_err(|e| e.to_string())?;
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(journal_path)
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{line}").map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())
+}
+
+/// Reads a batch journal. A torn final line (crash mid-append) is ignored; malformed
+/// earlier lines are an error.
+pub fn load_journal(journal_path: &Path) -> Result<LoadedJournal, String> {
+    let text = fs::read_to_string(journal_path).map_err(|e| e.to_string())?;
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    let header_line = lines
+        .next()
+        .ok_or_else(|| format!("empty batch journal: '{}'", journal_path.display()))?;
+    let header: JournalHeader = serde_json::from_str(header_line)
+        .map_err(|e| format!("invalid batch journal header: {e}"))?;
+    if header.kind != "batch-journal" || header.schema_version != 1 {
+        return Err(format!(
+            "unsupported batch journal format (schema {} kind '{}')",
+            header.schema_version, header.kind
+        ));
+    }
+    let rest: Vec<&str> = lines.collect();
+    let mut entries = Vec::new();
+    for (index, line) in rest.iter().enumerate() {
+        match serde_json::from_str::<JournalEntry>(line) {
+            Ok(entry) => entries.push(entry),
+            Err(err) => {
+                if index + 1 == rest.len() {
+                    break;
+                }
+                return Err(format!("invalid batch journal entry: {err}"));
+            }
+        }
+    }
+    Ok(LoadedJournal { header, entries })
+}
+
+fn write_receipt(receipt_path: &Path, receipt: &BatchReceipt) -> Result<(), String> {
+    if let Some(parent) = receipt_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(receipt).map_err(|e| e.to_string())?;
+    let tmp = receipt_path.with_extension("json.tmp");
+    fs::write(&tmp, format!("{text}\n")).map_err(|e| e.to_string())?;
+    if receipt_path.exists() {
+        let _ = fs::remove_file(receipt_path);
+    }
+    fs::rename(&tmp, receipt_path).map_err(|e| e.to_string())
+}
+
+fn with_profile(detail: String, profile: Profile) -> String {
+    if detail.contains("(profile '") {
+        detail
+    } else {
+        format!("{detail} (profile '{}')", profile.name())
+    }
+}
+
 /// Runs `plan` under `profile` and [`BatchOptions`].
 ///
 /// When `allow_writes` is false, every operation is only validated (`status: "planned"`,
-/// `dry_run: true`). When true, the whole plan is preflighted before the first write;
-/// each item then executes independently, so a runtime failure never aborts the rest.
+/// `dry_run: true`). When true, stale staging files in destination directories are swept,
+/// the whole plan is preflighted before the first write, and each item then executes
+/// independently, so a runtime failure never aborts the rest.
 pub fn run_batch_plan_with_options(
     plan: &Plan,
     allow_writes: bool,
@@ -389,49 +868,196 @@ pub fn run_batch_plan_with_options(
         return BatchReport {
             dry_run: true,
             results,
+            journal: None,
+            receipt: None,
+            resumed: None,
         };
     }
 
+    let dirs = staging_dirs(plan);
+    sweep_stale_staging(&dirs, SystemTime::now());
     let preflighted = preflight(plan, options.force);
     for (index, item) in preflighted.into_iter().enumerate() {
         let result = match item {
-            Ok(typed) => match execute_typed(&typed, profile, index) {
+            Ok(typed) => match execute_typed(&typed, profile, options.force) {
                 Ok(detail) => OpResult::ok(typed.op_name(), detail),
-                Err(e) => {
-                    let detail = if e.contains("(profile '") {
-                        e
-                    } else {
-                        format!("{e} (profile '{}')", profile.name())
-                    };
-                    OpResult::error(typed.op_name(), detail)
-                }
+                Err(e) => OpResult::error(typed.op_name(), with_profile(e, profile)),
             },
-            Err(e) => {
-                let detail = if e.contains("(profile '") {
-                    e
-                } else {
-                    format!("{e} (profile '{}')", profile.name())
-                };
-                OpResult::error(
-                    plan.operations
-                        .get(index)
-                        .map(|op| op.op.as_str())
-                        .unwrap_or("unknown"),
-                    detail,
-                )
-            }
+            Err(e) => OpResult::error(
+                plan.operations
+                    .get(index)
+                    .map(|op| op.op.as_str())
+                    .unwrap_or("unknown"),
+                with_profile(e, profile),
+            ),
         };
         results.push(result);
     }
     BatchReport {
         dry_run: false,
         results,
+        journal: None,
+        receipt: None,
+        resumed: None,
     }
 }
 
 /// Runs `plan` under `profile` with the default (no-force) policy.
 pub fn run_batch_plan(plan: &Plan, allow_writes: bool, profile: Profile) -> BatchReport {
     run_batch_plan_with_options(plan, allow_writes, profile, BatchOptions::default())
+}
+
+fn run_journaled(
+    plan: &Plan,
+    plan_path: Option<&Path>,
+    journal_path: &Path,
+    profile: Profile,
+    options: BatchOptions,
+    resumed: bool,
+    completed: HashSet<usize>,
+) -> Result<BatchReport, String> {
+    let receipt_path = receipt_path_for(journal_path);
+    let dirs = staging_dirs(plan);
+    sweep_stale_staging(&dirs, SystemTime::now());
+
+    let preflighted = preflight(plan, options.force);
+    let mut results = Vec::with_capacity(plan.operations.len());
+    let mut done = Vec::new();
+    let mut skipped = Vec::new();
+    let mut failed = Vec::new();
+
+    for (index, item) in preflighted.into_iter().enumerate() {
+        let op_name = plan
+            .operations
+            .get(index)
+            .map(|op| op.op.as_str())
+            .unwrap_or("unknown");
+        if completed.contains(&index) {
+            let detail = Some("already completed (skipped on resume)".to_string());
+            results.push(OpResult {
+                op: op_name.to_string(),
+                status: "skipped",
+                detail: detail.clone(),
+            });
+            skipped.push(ReceiptEntry {
+                index,
+                op: op_name.to_string(),
+                detail,
+            });
+            continue;
+        }
+        let result = match item {
+            Ok(typed) => match execute_typed(&typed, profile, options.force) {
+                Ok(detail) => OpResult::ok(typed.op_name(), detail),
+                Err(e) => OpResult::error(typed.op_name(), with_profile(e, profile)),
+            },
+            Err(e) => OpResult::error(op_name, with_profile(e, profile)),
+        };
+        let entry = JournalEntry {
+            index,
+            op: result.op.clone(),
+            status: if result.status == "ok" {
+                "ok".to_string()
+            } else {
+                "error".to_string()
+            },
+            detail: result.detail.clone(),
+        };
+        append_journal_entry(journal_path, &entry)?;
+        let receipt_entry = ReceiptEntry {
+            index,
+            op: result.op.clone(),
+            detail: result.detail.clone(),
+        };
+        if result.status == "ok" {
+            done.push(receipt_entry);
+        } else {
+            failed.push(receipt_entry);
+        }
+        results.push(result);
+    }
+
+    let complete = failed.is_empty();
+    let receipt = BatchReceipt {
+        schema_version: 1,
+        plan: plan_path.map(|path| path.display().to_string()),
+        journal: journal_path.display().to_string(),
+        complete,
+        done,
+        skipped,
+        failed,
+    };
+    write_receipt(&receipt_path, &receipt)?;
+    if complete {
+        let _ = fs::remove_file(journal_path);
+    }
+    Ok(BatchReport {
+        dry_run: false,
+        results,
+        journal: Some(journal_path.display().to_string()),
+        receipt: Some(receipt_path.display().to_string()),
+        resumed: Some(resumed),
+    })
+}
+
+/// Runs `plan` as a journaled write batch: writes the journal header before the first
+/// write, appends one completion entry per operation, writes `receipt.json` next to the
+/// journal and removes the journal when no operation failed. No automatic rollback.
+pub fn run_batch_plan_journaled(
+    plan: &Plan,
+    plan_path: Option<&Path>,
+    journal_path: &Path,
+    profile: Profile,
+    options: BatchOptions,
+) -> Result<BatchReport, String> {
+    let header = JournalHeader {
+        schema_version: 1,
+        kind: "batch-journal".to_string(),
+        plan_path: plan_path.map(|path| path.display().to_string()),
+        plan: plan.clone(),
+        force: options.force,
+        created_at_secs: unix_now_secs(),
+    };
+    write_journal_header(journal_path, &header)?;
+    run_journaled(
+        plan,
+        plan_path,
+        journal_path,
+        profile,
+        options,
+        false,
+        HashSet::new(),
+    )
+}
+
+/// Resumes an interrupted journaled batch: completed (`status: "ok"`) operations are
+/// reported as `skipped`, every other operation is executed again, and `receipt.json` is
+/// refreshed (journal removed once nothing failed).
+pub fn resume_batch_plan(
+    journal_path: &Path,
+    profile: Profile,
+    force: bool,
+) -> Result<BatchReport, String> {
+    let loaded = load_journal(journal_path)?;
+    let options = BatchOptions {
+        force: force || loaded.header.force,
+    };
+    let completed: HashSet<usize> = loaded
+        .entries
+        .iter()
+        .filter(|entry| entry.status == "ok")
+        .map(|entry| entry.index)
+        .collect();
+    let plan_path = loaded.header.plan_path.as_deref().map(Path::new);
+    run_journaled(
+        &loaded.header.plan,
+        plan_path,
+        journal_path,
+        profile,
+        options,
+        true,
+        completed,
+    )
 }
 
 #[cfg(test)]
@@ -684,6 +1310,326 @@ mod tests {
             "failed operation leaves no truncated temp file"
         );
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn staging_names_follow_documented_prefix_uuid_and_extension() {
+        let out = Path::new("/tmp/some/photo.JPG");
+        let first = staging_path_for(out);
+        let second = staging_path_for(out);
+        assert_ne!(first, second, "staging names are unique");
+        assert_eq!(first.parent(), out.parent());
+        let name = first.file_name().unwrap().to_str().unwrap();
+        assert!(is_staging_name(name), "{name}");
+        assert!(name.starts_with(".peekaboo-tmp-"), "{name}");
+        assert!(name.ends_with(".JPG"), "{name}");
+        let uuid = name
+            .strip_prefix(".peekaboo-tmp-")
+            .unwrap()
+            .strip_suffix(".JPG")
+            .unwrap();
+        let parts: Vec<&str> = uuid.split('-').collect();
+        assert_eq!(
+            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            vec![8, 4, 4, 4, 12]
+        );
+        assert!(uuid.chars().all(|c| c.is_ascii_hexdigit() || c == '-'));
+        assert_eq!(uuid.as_bytes()[14], b'4', "uuid v4 version nibble");
+        assert!(
+            matches!(uuid.as_bytes()[19], b'8' | b'9' | b'a' | b'b'),
+            "uuid v4 variant nibble"
+        );
+        let bare = staging_path_for(Path::new("/tmp/some/noext"));
+        let bare_name = bare.file_name().unwrap().to_str().unwrap();
+        assert!(is_staging_name(bare_name));
+        assert!(!bare_name.ends_with('.'));
+    }
+
+    #[test]
+    fn replace_retries_transient_errors_with_bounded_backoff() {
+        let dir = temp_dir("retry");
+        let dest = dir.join("out.png");
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        let result = replace_with_retry(
+            true,
+            &dest,
+            || {
+                calls += 1;
+                if calls < 5 {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "sharing violation",
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+            |delay| sleeps.push(delay.as_millis() as u64),
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 5);
+        assert_eq!(sleeps, vec![50, 100, 200, 400]);
+        assert_eq!(REPLACE_MAX_BACKOFF_MS, 800);
+
+        // A permanently failing replacement stops after five attempts with an error.
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        let err = replace_with_retry(
+            true,
+            &dest,
+            || {
+                calls += 1;
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "locked"))
+            },
+            |delay| sleeps.push(delay.as_millis() as u64),
+        )
+        .unwrap_err();
+        assert_eq!(calls, 5);
+        assert_eq!(sleeps, vec![50, 100, 200, 400]);
+        assert!(err.contains("locked"));
+
+        // Non-transient errors are not retried.
+        let mut calls = 0;
+        let mut sleeps = Vec::new();
+        let err = replace_with_retry(
+            true,
+            &dest,
+            || {
+                calls += 1;
+                Err(io::Error::new(io::ErrorKind::NotFound, "gone"))
+            },
+            |delay| sleeps.push(delay.as_millis() as u64),
+        )
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert!(sleeps.is_empty());
+        assert!(err.contains("gone"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replace_refuses_existing_destination_without_force() {
+        let dir = temp_dir("no-overwrite");
+        let src = dir.join("a.png");
+        let dst = dir.join("b.png");
+        write_png(&src);
+        write_png(&dst);
+        let original = fs::read(&dst).unwrap();
+        let mut calls = 0;
+        let err = replace_with_retry(
+            false,
+            &dst,
+            || {
+                calls += 1;
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(
+            calls, 0,
+            "no rename attempted under the no-overwrite policy"
+        );
+        assert_eq!(fs::read(&dst).unwrap(), original);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stale_staging_sweep_removes_only_unlocked_old_files() {
+        let dir = temp_dir("sweep");
+        let old = dir.join(".peekaboo-tmp-00000000-0000-4000-8000-000000000001.png");
+        let fresh = dir.join(".peekaboo-tmp-00000000-0000-4000-8000-000000000002.png");
+        let locked = dir.join(".peekaboo-tmp-00000000-0000-4000-8000-000000000003.png");
+        write_png(&old);
+        write_png(&fresh);
+        write_png(&locked);
+        let stale_time = SystemTime::now() - Duration::from_secs(STAGING_MAX_AGE_SECS + 60);
+        for path in [&old, &locked] {
+            let file = OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(stale_time).unwrap();
+        }
+        // Hold an exclusive lock on `locked` (simulates another process still writing).
+        let guard = {
+            let file = OpenOptions::new().write(true).open(&locked).unwrap();
+            lock_staging_handle(&file);
+            file
+        };
+        let swept = sweep_stale_staging(std::slice::from_ref(&dir), SystemTime::now());
+        assert_eq!(swept, 1);
+        assert!(!old.exists(), "stale unlocked staging file swept");
+        assert!(fresh.exists(), "fresh staging file kept");
+        assert!(locked.exists(), "staging file held by another writer kept");
+        drop(guard);
+        assert_eq!(
+            sweep_stale_staging(std::slice::from_ref(&dir), SystemTime::now()),
+            1
+        );
+        assert!(
+            !locked.exists(),
+            "stale file swept once its writer releases it"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_with_force_replaces_destination_and_no_force_refuses() {
+        let dir = temp_dir("rename-force");
+        let from = dir.join("from.png");
+        let to = dir.join("to.png");
+        write_png(&from);
+        write_png(&to);
+        let original_to = fs::read(&to).unwrap();
+        let original_from = fs::read(&from).unwrap();
+        let plan = Plan {
+            operations: vec![Operation {
+                op: "rename".into(),
+                path: None,
+                out: None,
+                from: Some(from.display().to_string()),
+                to: Some(to.display().to_string()),
+                size: None,
+            }],
+        };
+        let refused = run_batch_plan_with_options(
+            &plan,
+            true,
+            Profile::Default,
+            BatchOptions { force: false },
+        );
+        assert_eq!(refused.results[0].status, "error");
+        assert_eq!(fs::read(&to).unwrap(), original_to);
+        assert!(from.exists());
+        let forced = run_batch_plan_with_options(
+            &plan,
+            true,
+            Profile::Default,
+            BatchOptions { force: true },
+        );
+        assert_eq!(forced.results[0].status, "ok", "{:?}", forced.results);
+        assert!(!from.exists());
+        assert_eq!(fs::read(&to).unwrap(), original_from);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn journaled_batch_writes_receipt_and_resume_skips_completed_ops() {
+        let dir = temp_dir("journal");
+        let good = dir.join("good.png");
+        let broken = dir.join("broken.png");
+        let out_a = dir.join("a.jpg");
+        let out_b = dir.join("b.jpg");
+        let out_c = dir.join("c.png");
+        write_png(&good);
+        fs::write(&broken, b"not an image").unwrap();
+        let op = |kind: &str, path: &Path, out: &Path, size: Option<u32>| Operation {
+            op: kind.into(),
+            path: Some(path.display().to_string()),
+            out: Some(out.display().to_string()),
+            from: None,
+            to: None,
+            size,
+        };
+        let plan = Plan {
+            operations: vec![
+                op("convert", &good, &out_a, None),
+                op("convert", &broken, &out_b, None),
+                op("resize", &good, &out_c, Some(4)),
+            ],
+        };
+        let plan_path = dir.join("plan.json");
+        fs::write(&plan_path, serde_json::to_string(&plan).unwrap()).unwrap();
+        let journal = journal_path_for(&plan_path);
+        let receipt_path = receipt_path_for(&journal);
+
+        let first = run_batch_plan_journaled(
+            &plan,
+            Some(&plan_path),
+            &journal,
+            Profile::Default,
+            BatchOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            first.results.iter().map(|r| r.status).collect::<Vec<_>>(),
+            vec!["ok", "error", "ok"]
+        );
+        assert!(
+            journal.exists(),
+            "failed run keeps the journal for --resume"
+        );
+        let receipt: BatchReceipt =
+            serde_json::from_str(&fs::read_to_string(&receipt_path).unwrap()).unwrap();
+        assert_eq!(receipt.schema_version, 1);
+        assert!(!receipt.complete);
+        assert_eq!(receipt.done.len(), 2);
+        assert_eq!(receipt.failed.len(), 1);
+        assert!(receipt.skipped.is_empty());
+        let loaded = load_journal(&journal).unwrap();
+        assert_eq!(loaded.header.plan.operations.len(), 3);
+        assert_eq!(
+            loaded.entries.iter().filter(|e| e.status == "ok").count(),
+            2
+        );
+
+        // Fix the failing input and resume: completed ops are skipped, the rest runs.
+        write_png(&broken);
+        let resumed = resume_batch_plan(&journal, Profile::Default, false).unwrap();
+        assert_eq!(resumed.resumed, Some(true));
+        assert_eq!(
+            resumed.results.iter().map(|r| r.status).collect::<Vec<_>>(),
+            vec!["skipped", "ok", "skipped"]
+        );
+        assert!(out_a.exists() && out_b.exists() && out_c.exists());
+        let receipt: BatchReceipt =
+            serde_json::from_str(&fs::read_to_string(&receipt_path).unwrap()).unwrap();
+        assert!(receipt.complete);
+        assert_eq!(receipt.schema_version, 1);
+        assert_eq!(
+            receipt.done.iter().map(|e| e.index).collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert_eq!(
+            receipt.skipped.iter().map(|e| e.index).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert!(receipt.failed.is_empty());
+        assert!(!journal.exists(), "journal removed on success");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_journal_ignores_a_torn_trailing_line() {
+        let dir = temp_dir("journal-torn");
+        let journal = dir.join("j.jsonl");
+        let header = JournalHeader {
+            schema_version: 1,
+            kind: "batch-journal".into(),
+            plan_path: None,
+            plan: Plan {
+                operations: Vec::new(),
+            },
+            force: false,
+            created_at_secs: 1,
+        };
+        write_journal_header(&journal, &header).unwrap();
+        append_journal_entry(
+            &journal,
+            &JournalEntry {
+                index: 0,
+                op: "convert".into(),
+                status: "ok".into(),
+                detail: None,
+            },
+        )
+        .unwrap();
+        let mut text = fs::read_to_string(&journal).unwrap();
+        text.push_str("{\"index\":1,\"op\":\"conv");
+        fs::write(&journal, text).unwrap();
+        let loaded = load_journal(&journal).unwrap();
+        assert_eq!(loaded.entries.len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

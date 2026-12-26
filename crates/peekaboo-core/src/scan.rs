@@ -1002,6 +1002,11 @@ fn traversal_worker(
                 stats.skipped.hidden += 1;
                 continue;
             }
+            if crate::batch::is_staging_name(&name) {
+                // Batch staging files are never images, even when hidden names are scanned.
+                stats.skipped.hidden += 1;
+                continue;
+            }
             if matches_any(&config.exclude, &name, &relative) {
                 stats.skipped.excluded += 1;
                 continue;
@@ -1676,6 +1681,31 @@ mod tests {
         );
         assert!(flat.stats.skipped.not_recursive >= 1);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn batch_staging_files_are_skipped_even_when_hidden_names_are_scanned() {
+        let dir = temp_dir("staging-skip");
+        write_png(&dir.join("keep.png"), 8, 8);
+        write_png(
+            &dir.join(".peekaboo-tmp-00000000-0000-4000-8000-000000000001.png"),
+            4,
+            4,
+        );
+        let report = scan_report(ScanOptions {
+            layers: vec![ScanLayer::L0],
+            skip_default_excludes: false,
+            ..options(vec![dir.clone()])
+        })
+        .unwrap();
+        let names: Vec<String> = report
+            .entries
+            .iter()
+            .map(|e| e.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["keep.png"]);
+        assert!(report.stats.skipped.hidden >= 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

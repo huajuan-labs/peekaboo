@@ -2337,3 +2337,140 @@ fn cli_list_natural_sort_and_modes_share_one_comparator() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_batch_apply_journal_resume_receipt_and_staging_ignored() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-cli-batch-resume-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let invoke = |args: &[&str]| Command::new(bin).args(args).output().unwrap();
+    let good = dir.join("good.png");
+    let broken = dir.join("broken.png");
+    image::RgbImage::from_pixel(8, 8, image::Rgb([10, 20, 30]))
+        .save(&good)
+        .unwrap();
+    std::fs::write(&broken, b"not an image").unwrap();
+    // A leftover staging file must be invisible to list and kept while fresh.
+    let staged = dir.join(".peekaboo-tmp-00000000-0000-4000-8000-000000000009.png");
+    image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3]))
+        .save(&staged)
+        .unwrap();
+    let list = invoke(&["list", dir.to_str().unwrap()]);
+    assert!(list.status.success(), "{:?}", list.stderr);
+    let lv: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let listed: Vec<String> = lv["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|img| {
+            Path::new(img["path"].as_str().unwrap())
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert!(listed.contains(&"good.png".to_string()));
+    assert!(
+        !listed.iter().any(|name| name.starts_with(".peekaboo-tmp-")),
+        "staging files must be ignored by list: {listed:?}"
+    );
+
+    let out_a = dir.join("a.jpg");
+    let out_b = dir.join("b.jpg");
+    let out_c = dir.join("c.png");
+    let plan_path = dir.join("plan.json");
+    let plan = json!({ "operations": [
+        {"op":"convert","path":good,"out":out_a},
+        {"op":"convert","path":broken,"out":out_b},
+        {"op":"resize","path":good,"out":out_c,"size":4}
+    ] });
+    std::fs::write(&plan_path, plan.to_string()).unwrap();
+
+    // --apply writes a journal before the first write and a receipt; one op fails.
+    let first = invoke(&["batch", plan_path.to_str().unwrap(), "--apply"]);
+    assert_eq!(first.status.code(), Some(1), "{:?}", first.stderr);
+    let fv: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(fv["dry_run"], false);
+    assert_eq!(fv["resumed"], false);
+    let journal_path = fv["journal"].as_str().unwrap().to_string();
+    let receipt_path = fv["receipt"].as_str().unwrap().to_string();
+    assert_eq!(
+        Path::new(&journal_path).file_name().unwrap(),
+        ".peekaboo-batch-journal.json"
+    );
+    assert_eq!(
+        Path::new(&receipt_path).file_name().unwrap(),
+        "receipt.json"
+    );
+    let statuses: Vec<&str> = fv["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, vec!["ok", "error", "ok"]);
+    assert!(
+        Path::new(&journal_path).is_file(),
+        "failed run keeps the journal"
+    );
+    let receipt: Value =
+        serde_json::from_str(&std::fs::read_to_string(&receipt_path).unwrap()).unwrap();
+    assert_eq!(receipt["schema_version"], 1);
+    assert_eq!(receipt["complete"], false);
+    assert_eq!(receipt["done"].as_array().unwrap().len(), 2);
+    assert_eq!(receipt["failed"].as_array().unwrap().len(), 1);
+    assert_eq!(receipt["skipped"].as_array().unwrap().len(), 0);
+
+    // Fix the broken input and resume: completed ops are skipped, the rest completes.
+    image::RgbImage::from_pixel(8, 8, image::Rgb([70, 80, 90]))
+        .save(&broken)
+        .unwrap();
+    let resumed = invoke(&["batch", "--resume", &journal_path]);
+    assert!(resumed.status.success(), "{:?}", resumed.stderr);
+    let rv: Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(rv["resumed"], true);
+    let statuses: Vec<&str> = rv["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(statuses, vec!["skipped", "ok", "skipped"]);
+    assert!(out_a.exists() && out_b.exists() && out_c.exists());
+    let receipt: Value =
+        serde_json::from_str(&std::fs::read_to_string(&receipt_path).unwrap()).unwrap();
+    assert_eq!(receipt["schema_version"], 1);
+    assert_eq!(receipt["complete"], true);
+    assert_eq!(receipt["done"].as_array().unwrap().len(), 1);
+    assert_eq!(receipt["done"][0]["index"], 1);
+    assert_eq!(receipt["skipped"].as_array().unwrap().len(), 2);
+    assert_eq!(receipt["failed"].as_array().unwrap().len(), 0);
+    assert!(
+        !Path::new(&journal_path).exists(),
+        "journal removed on success"
+    );
+
+    // Fresh staging files are not swept; no new staging file is left by the batch.
+    let leftover_staging = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(".peekaboo-tmp-"))
+        })
+        .count();
+    assert_eq!(
+        leftover_staging, 1,
+        "only the pre-seeded fresh staging file remains"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -245,12 +245,13 @@ enum Command {
         #[arg(long)]
         timeout: Option<u64>,
     },
-    /// Run a JSON batch plan (convert / rename / resize); dry-run unless --allow-writes.
+    /// Run a JSON batch plan (convert / rename / resize); dry-run unless --apply/--allow-writes.
     Batch {
-        /// Path to a JSON plan file
-        plan: PathBuf,
-        /// Explicit opt-in: execute the plan instead of reporting planned changes
-        #[arg(long)]
+        /// Path to a JSON plan file (not needed with --resume)
+        #[arg(required_unless_present = "resume")]
+        plan: Option<PathBuf>,
+        /// Explicit opt-in: execute the plan with a per-op journal and receipt (alias: --apply)
+        #[arg(long, visible_alias = "apply")]
         allow_writes: bool,
         /// Allow overwriting an existing output (never allows overwriting an input)
         #[arg(long)]
@@ -258,6 +259,9 @@ enum Command {
         /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
         #[arg(long)]
         profile: Option<String>,
+        /// Resume an interrupted journaled batch from its journal file
+        #[arg(long)]
+        resume: Option<PathBuf>,
     },
     /// Write a downscaled PNG thumbnail (JPEG uses reduced-scale decoding).
     /// Requires --allow-writes; never overwrites the input file.
@@ -468,6 +472,11 @@ pub(crate) fn collect_images(dir: &Path) -> Result<Vec<peekaboo_core::ImageInfo>
     let mut paths: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|p| p.is_file())
+        .filter(|p| {
+            !p.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(peekaboo_core::batch::is_staging_name)
+        })
         .collect();
     paths.sort_by(|a, b| peekaboo_core::natural_path_compare(a, b));
     Ok(paths
@@ -525,10 +534,22 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             allow_writes,
             force,
             profile,
+            resume,
         } => {
             let profile = resolve_profile(profile)?;
-            if batch::run_batch(&plan, allow_writes, force, profile)? {
-                if allow_writes {
+            let (had_errors, wrote) = if let Some(journal) = resume {
+                (batch::resume_batch(&journal, profile, force)?, true)
+            } else {
+                let plan = plan.ok_or_else(|| {
+                    CliError::boxed("invalid_argument", "missing batch plan path")
+                })?;
+                (
+                    batch::run_batch(&plan, allow_writes, force, profile)?,
+                    allow_writes,
+                )
+            };
+            if had_errors {
+                if wrote {
                     return Err(format!(
                         "batch completed with errors (profile '{}')",
                         profile.name()

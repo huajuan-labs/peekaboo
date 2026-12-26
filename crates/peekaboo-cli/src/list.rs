@@ -35,6 +35,11 @@ pub(crate) fn run_list(
     let mut paths: Vec<_> = entries
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|p| p.is_file())
+        .filter(|p| {
+            !p.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(peekaboo_core::batch::is_staging_name)
+        })
         .collect();
     paths.sort_by(|a, b| peekaboo_core::natural_path_compare(a, b));
     let mut sortable = Vec::with_capacity(paths.len());

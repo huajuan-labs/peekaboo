@@ -12,7 +12,7 @@ Status: M0/M1/M2/M3/M4. Seventeen subcommands exist today, all emitting JSON on 
   - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_error`, `error` (fallback).
   - `unsupported_format` errors also carry `"format"` (e.g. `"HEIC"`).
 - **No pixel data is decoded unless the command says so.** `info`, `list`, `budget` and `scan` at L0/L1 are header-only; `compare` and `pick-color` stream non-interlaced PNG and baseline JPEG bands through `RowStream` under `DecodeLimits` and `QuotaManager` `decode_buffers` reservations. `scan` decodes pixels only when its opt-in L2 layer is requested (JPEG scaled IDCT; PNG full decode is the one documented exception to hard rule 1).
-- **Memory profile on pixel commands:** `compare`, `pick-color`, `histogram`, `thumb` and `batch` accept `--profile lean|default|roomy`, or `PEEKABOO_PROFILE` when the flag is omitted (`--profile` wins over the env var; default is `default`). An unknown name exits 1 with `invalid_argument` naming the offending value and source (`--profile` or `PEEKABOO_PROFILE`). Errors from profile-aware operations append `(profile '<name>')` to the message while keeping their normal machine code (`io_error`, `limit_error`, `decode_error`, or `error` for `pick-color` out-of-bounds); `batch --allow-writes` item error details and the summary error name the profile too.
+- **Memory profile on pixel commands:** `compare`, `pick-color`, `histogram`, `thumb` and `batch` accept `--profile lean|default|roomy`, or `PEEKABOO_PROFILE` when the flag is omitted (`--profile` wins over the env var; default is `default`). An unknown name exits 1 with `invalid_argument` naming the offending value and source (`--profile` or `PEEKABOO_PROFILE`). Errors from profile-aware operations append `(profile '<name>')` to the message while keeping their normal machine code (`io_error`, `limit_error`, `decode_error`, or `error` for `pick-color` out-of-bounds); `batch --allow-writes` / `batch --apply` / `batch --resume` item error details and the summary error name the profile too.
 - Exit codes: `0` success, `1` runtime error, `2` usage/argument error.
 
 ## Commands
@@ -268,22 +268,38 @@ Reports and clears the three bounded caches (IDX-03, VIEWING §9.3). `--cache-di
 
 Caps and tile lifetime can be overridden without recompiling via `PEEKABOO_INDEX_CACHE_MIB`, `PEEKABOO_THUMBS_CACHE_MIB`, `PEEKABOO_TILES_CACHE_MIB`, `PEEKABOO_TILE_TTL_SECS` and `PEEKABOO_CLEAR_TILES_ON_EXIT`; invalid values fall back to the defaults.
 
-### `peekaboo batch <PLAN.json> [--allow-writes] [--force] [--profile lean|default|roomy]`
+### `peekaboo batch <PLAN.json> [--apply|--allow-writes] [--force] [--profile lean|default|roomy]` / `peekaboo batch --resume <JOURNAL>`
 
 Runs a JSON-driven batch of image operations. **Dry-run by default**: every operation is validated
-and reported (`"status": "planned"` or `"error"`) without touching the filesystem. Pass
-`--allow-writes` to execute the plan (`"status": "ok"` / `"error"`). Exit code 1 if any operation
-reports an error, else 0. No background work; all writes go through `peekaboo-core`.
+and reported (`"status": "planned"` or `"error"`) without touching the filesystem. Pass `--apply`
+(alias `--allow-writes`) to execute the plan (`"status": "ok"` / `"skipped"` / `"error"`). Exit
+code 1 if any operation reports an error, else 0. No background work; all writes go through
+`peekaboo-core`.
 
 **Preflight (M2-15).** Plan fields deserialise into typed `TypedOperation` variants before any
 write; the write path never re-parses optional strings and uses no `unwrap()` / `unreachable!()`.
 The entire plan is preflighted before the first write, including cross-op conflicts: two operations
 writing the same destination, an output clobbering an earlier operation's input, or an unknown /
 missing input. Sequential chaining (op A writes X, op B later reads X) is allowed. `convert` and
-`resize` now follow the same no-overwrite policy as `rename` — an existing destination is refused
+`resize` follow the same no-overwrite policy as `rename` — an existing destination is refused
 unless `--force` is passed (`--force` never permits overwriting an input file or a cross-op
-conflict). `convert` and `resize` write to a sibling temp file with the same extension and
-`fs::rename` into place, so a failed write leaves no truncated output or stray temp file.
+conflict).
+
+**Staging, retry and journal (M2-16).** `convert` and `resize` write to a hidden sibling staging
+file named `.peekaboo-tmp-<uuid>.<original-extension>` in the destination directory, fsync it and
+rename it into place; a failed write removes its staging file. Batch staging files are ignored by
+`scan`, `index`, `list` and cache accounting. Replacing an existing destination is only allowed
+with `--force` and retries transient sharing/access errors up to five attempts with exponential
+backoff from 50 ms capped at 800 ms. At the start of a write run, staging files older than 10
+minutes are swept only when an exclusive open succeeds, so a file another process is still
+writing is never removed.
+
+With `--apply` / `--allow-writes` the run writes a per-op journal `.peekaboo-batch-journal.json`
+next to the plan before the first write and appends one entry per completed operation. When the
+run finishes it writes `receipt.json` next to the journal with `schema_version: 1` and the
+`done`, `skipped` and `failed` operation lists. The journal is removed once no operation failed;
+otherwise it is kept so `peekaboo batch --resume <journal>` skips completed operations and
+continues the rest (failed operations are retried). There is no automatic rollback.
 
 On write runs, `--profile` / `PEEKABOO_PROFILE` selects the `DecodeLimits` and `QuotaManager` for
 `convert` and `resize`, and any item error `detail` plus the stderr summary error include
@@ -293,9 +309,9 @@ Plan format — `{"operations": [...]}`, where each item is one of:
 
 | `op` | Fields | Effect |
 | --- | --- | --- |
-| `convert` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`) | convert via `core::convert_image_with_profile` (streams non-interlaced PNG / baseline JPEG; PNG output is encoded with `png::Encoder::stream_writer`, JPEG output encodes forward from a read-only mmap of a temp RGB spool that is unlinked on drop); atomic temp + rename |
-| `rename` | `from`, `to` (must not exist unless `--force`) | rename via `core::rename_image` |
-| `resize` | `path`, `out` (must not exist unless `--force`), `size` (longest edge) | downscale via `core::write_thumbnail_with_profile`; atomic temp + rename |
+| `convert` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`) | convert via `core::convert_image_with_profile` (streams non-interlaced PNG / baseline JPEG; PNG output is encoded with `png::Encoder::stream_writer`, JPEG output encodes forward from a read-only mmap of a temp RGB spool that is unlinked on drop); staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+| `rename` | `from`, `to` (must not exist unless `--force`) | rename with the same replace-with-retry policy |
+| `resize` | `path`, `out` (must not exist unless `--force`), `size` (longest edge) | downscale via `core::write_thumbnail_with_profile`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 
 ```json
 {"operations": [
@@ -304,7 +320,7 @@ Plan format — `{"operations": [...]}`, where each item is one of:
 ]}
 ```
 
-Result: `{"dry_run": true|false, "results": [{"op": ..., "status": "planned"|"ok"|"error", "detail": ...}], "schema_version": 1}`.
+Result: `{"dry_run": true|false, "results": [{"op": ..., "status": "planned"|"ok"|"skipped"|"error", "detail": ...}], "schema_version": 1}`; journaled write runs also include `journal`, `receipt` and `resumed`.
 
 ### `peekaboo budget [--profile lean|default|roomy]`
 
