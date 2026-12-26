@@ -64,8 +64,8 @@ pub use histogram::{
     histogram_tiles_region, histogram_tiles_sampled,
 };
 pub use index::{
-    DEFAULT_INDEX_FILE, INDEX_FORMAT, INDEX_SCHEMA_VERSION, Index, IndexError, IndexRecord,
-    IndexRefresh,
+    Collection, DEFAULT_INDEX_FILE, GROUP_UNKNOWN, GROUP_UNTAGGED, Group, GroupAxis, GroupOverlays,
+    GroupReport, INDEX_FORMAT, INDEX_SCHEMA_VERSION, Index, IndexError, IndexRecord, IndexRefresh,
 };
 pub use ingest::{
     CacheEviction, DEFAULT_CACHE_MAX_BYTES, INGEST_TILE_SIZE, IngestCache, IngestFirstFrame,

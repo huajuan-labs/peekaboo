@@ -92,6 +92,10 @@ pub enum TypedOperation {
         out: PathBuf,
         size: u32,
     },
+    Copy {
+        path: PathBuf,
+        out: PathBuf,
+    },
 }
 
 impl TypedOperation {
@@ -100,13 +104,14 @@ impl TypedOperation {
             Self::Convert { .. } => "convert",
             Self::Rename { .. } => "rename",
             Self::Resize { .. } => "resize",
+            Self::Copy { .. } => "copy",
         }
     }
 
     /// Destination path of this operation, if it writes a new file.
     fn output(&self) -> &Path {
         match self {
-            Self::Convert { out, .. } | Self::Resize { out, .. } => out,
+            Self::Convert { out, .. } | Self::Resize { out, .. } | Self::Copy { out, .. } => out,
             Self::Rename { to, .. } => to,
         }
     }
@@ -114,7 +119,9 @@ impl TypedOperation {
     /// Input path of this operation (used for cross-op conflict detection).
     fn input(&self) -> &Path {
         match self {
-            Self::Convert { path, .. } | Self::Resize { path, .. } => path,
+            Self::Convert { path, .. } | Self::Resize { path, .. } | Self::Copy { path, .. } => {
+                path
+            }
             Self::Rename { from, .. } => from,
         }
     }
@@ -130,6 +137,7 @@ impl TypedOperation {
                 path.display(),
                 out.display()
             ),
+            Self::Copy { path, out } => format!("{} -> {}", path.display(), out.display()),
         }
     }
 }
@@ -285,6 +293,23 @@ pub fn validate_operation_typed(
             }
             TypedOperation::Resize { path, out, size }
         }
+        "copy" => {
+            let path = PathBuf::from(required(&op.path, "path")?);
+            let out = PathBuf::from(required(&op.out, "out")?);
+            if !input_available(&path, produced_inputs)? {
+                return Err(format!("input not found: '{}'", path.display()));
+            }
+            if paths_same(&path, &out)? {
+                return Err(format!(
+                    "refusing to overwrite the input file '{}'",
+                    path.display()
+                ));
+            }
+            if !force && out.exists() {
+                return Err(format!("destination already exists: '{}'", out.display()));
+            }
+            TypedOperation::Copy { path, out }
+        }
         other => return Err(format!("unknown operation '{other}'")),
     };
     Ok(typed)
@@ -306,10 +331,30 @@ fn canonical_path(path: &Path) -> Result<PathBuf, String> {
     if path.exists() {
         return std::fs::canonicalize(path).map_err(|e| e.to_string());
     }
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    Ok(std::fs::canonicalize(parent)
-        .map_err(|e| e.to_string())?
-        .join(path.file_name().unwrap_or_default()))
+    // Walk up to the deepest existing ancestor so a destination inside a folder that will
+    // be created on write (for example a collection export folder) still resolves
+    // consistently during preflight and dry-run.
+    let mut missing: Vec<&std::ffi::OsStr> = Vec::new();
+    let mut cursor = path;
+    let base = loop {
+        if let Some(name) = cursor.file_name() {
+            missing.push(name);
+        }
+        match cursor.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => {
+                if parent.exists() {
+                    break parent;
+                }
+                cursor = parent;
+            }
+            _ => break Path::new("."),
+        }
+    };
+    let mut resolved = std::fs::canonicalize(base).map_err(|e| e.to_string())?;
+    for part in missing.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
 }
 
 fn input_available(path: &Path, produced_inputs: &HashSet<PathBuf>) -> Result<bool, String> {
@@ -618,6 +663,22 @@ fn execute_typed(
             }
             result
         }
+        TypedOperation::Copy { path, out } => {
+            let StagingFile {
+                path: staged,
+                handle,
+            } = create_staging_file(out)?;
+            let result = (|| -> Result<String, String> {
+                let mut source = File::open(path).map_err(|e| e.to_string())?;
+                std::io::copy(&mut source, &mut &handle).map_err(|e| e.to_string())?;
+                finish_staging(&staged, handle, out, allow_replace)?;
+                Ok(format!("copied to {}", out.display()))
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            result
+        }
     }
 }
 
@@ -626,7 +687,7 @@ fn staging_dirs(plan: &Plan) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for op in &plan.operations {
         let dest = match op.op.as_str() {
-            "convert" | "resize" => op.out.as_deref(),
+            "convert" | "resize" | "copy" => op.out.as_deref(),
             "rename" => op.to.as_deref(),
             _ => None,
         };
@@ -1631,5 +1692,76 @@ mod tests {
         let loaded = load_journal(&journal).unwrap();
         assert_eq!(loaded.entries.len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copy_is_opt_in_no_overwrite_and_byte_identical() {
+        let dir = temp_dir("copy-op");
+        let src = dir.join("src.png");
+        let out = dir.join("out").join("copied.png");
+        fs::create_dir_all(out.parent().unwrap()).unwrap();
+        let original = b"\x89PNG\r\n\x1a\n-not-a-real-image-but-bytes".to_vec();
+        fs::write(&src, &original).unwrap();
+        let plan = Plan {
+            operations: vec![Operation {
+                op: "copy".into(),
+                path: Some(src.to_string_lossy().into_owned()),
+                out: Some(out.to_string_lossy().into_owned()),
+                from: None,
+                to: None,
+                size: None,
+            }],
+        };
+
+        // Dry-run never writes.
+        let dry = run_batch_plan(&plan, false, Profile::Default);
+        assert!(dry.dry_run);
+        assert_eq!(dry.results[0].status, "planned");
+        assert!(!out.exists());
+
+        // With writes enabled the copy is byte-identical.
+        let written = run_batch_plan(&plan, true, Profile::Default);
+        assert!(!written.dry_run);
+        assert_eq!(written.results[0].status, "ok", "{:?}", written.results);
+        assert_eq!(fs::read(&out).unwrap(), original);
+        assert_eq!(fs::read(&src).unwrap(), original);
+
+        // No overwrite unless forced.
+        let again = run_batch_plan(&plan, true, Profile::Default);
+        assert_eq!(again.results[0].status, "error");
+        assert!(
+            again.results[0]
+                .detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("destination already exists")
+        );
+        let changed = b"new-bytes".to_vec();
+        fs::write(&src, &changed).unwrap();
+        let forced = run_batch_plan_with_options(
+            &plan,
+            true,
+            Profile::Default,
+            BatchOptions { force: true },
+        );
+        assert_eq!(forced.results[0].status, "ok");
+        assert_eq!(fs::read(&out).unwrap(), changed);
+
+        // Copying onto the input itself is always refused.
+        let self_copy = Plan {
+            operations: vec![Operation {
+                op: "copy".into(),
+                path: Some(src.to_string_lossy().into_owned()),
+                out: Some(src.to_string_lossy().into_owned()),
+                from: None,
+                to: None,
+                size: None,
+            }],
+        };
+        let refused = run_batch_plan(&self_copy, true, Profile::Default);
+        assert_eq!(refused.results[0].status, "error");
+        assert_eq!(fs::read(&src).unwrap(), changed);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

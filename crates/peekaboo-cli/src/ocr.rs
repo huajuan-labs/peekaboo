@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 
 use crate::{CliError, emit};
 
+/// Pack name whose quarantine state guards this alias (shared with the pack store).
+const OCR_PACK_NAME: &str = "ocr";
+
 pub const SIDECAR_ENV: &str = "PEEKABOO_OCR_BIN";
 #[cfg(target_os = "windows")]
 pub const SIDECAR_FILE: &str = "peekaboo-ocr.exe";
@@ -50,14 +53,32 @@ pub(crate) fn resolve_sidecar() -> Result<PathBuf, Box<dyn Error>> {
 }
 
 pub(crate) fn run_ocr(image: &Path, compact: bool) -> Result<(), Box<dyn Error>> {
+    let quarantine = peekaboo_packs::PackStore::default_root()
+        .ok()
+        .map(|root| peekaboo_packs::QuarantineStore::new(&root));
+    if let Some(store) = &quarantine
+        && let Ok(Some(reason)) = store.quarantine_reason(OCR_PACK_NAME)
+    {
+        return Err(CliError::boxed(
+            "pack_quarantined",
+            format!("OCR sidecar is quarantined: {reason}"),
+        ));
+    }
     let sidecar = resolve_sidecar()?;
+    let record_crash = || {
+        if let Some(store) = &quarantine {
+            let _ = store.record_crash(OCR_PACK_NAME, peekaboo_packs::quarantine::now_secs());
+        }
+    };
     let output = Command::new(&sidecar).arg(image).output().map_err(|err| {
+        record_crash();
         CliError::boxed(
             "pack_error",
             format!("failed to run OCR sidecar '{}': {err}", sidecar.display()),
         )
     })?;
     if !output.status.success() {
+        record_crash();
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(CliError::boxed(
             "pack_error",

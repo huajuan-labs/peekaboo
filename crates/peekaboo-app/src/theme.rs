@@ -23,6 +23,7 @@ pub const TEXT_TERTIARY: u32 = 0x6e6e77;
 pub const ACCENT: u32 = 0xf5f5f7;
 pub const ON_ACCENT: u32 = 0x070708;
 pub const STATUS_OK: u32 = 0x22c55e;
+pub const STATUS_WARN: u32 = 0xf59e0b;
 pub const HIST_RED: u32 = 0xef4444;
 pub const HIST_GREEN: u32 = 0x22c55e;
 pub const HIST_BLUE: u32 = 0x3b82f6;

@@ -1,15 +1,15 @@
 # Architecture
 
-> Status: updated 2026-12-23. The Cargo workspace split (`core` / `cli` / `mcp` / `app` / `packs`) is implemented; `core` has viewport math, an RGBA framebuffer with tile/overview blitting, a bounded LRU tile cache (raw tile files mapped read-only via `mmap` so the OS can reclaim clean pages), a streaming renderer that keeps only visible tiles plus a neighbour ring resident and repaints only dirty rectangles (`peekaboo-core::{viewport, render, cache, stream}`), a prepared tile source (`prepared`), an on-demand ingest pipeline that streams arbitrary images into cached tiles (`ingest`), JPEG scaled-decode thumbnails and the virtualised strip model (`thumb`, `strip`) and the quota manager (`quota`). `peekaboo-app` now ships the macOS GPUI shell (window, toolbar, info sidebar, shortcuts, thumbnail strip) that paints the core framebuffer and forwards input, and opens arbitrary JPEG/PNG files through the ingest pipeline. The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)); the M0.5b GPUI spike completed ([report](spikes/m0.5b-report.md)) and **GPUI is the confirmed shell** per [ADR 0001](adr/0001-ui-stack-and-architecture.md). The GPUI shell window becomes visible in 140.2 ms (within the ≤ 150 ms gate; the ≤ 100 ms stretch target remains open). Every number below is a design target until measured.
+> Status: updated 2026-12-26. The Cargo workspace split (`core` / `cli` / `mcp` / `app` / `packs`) is implemented; `core` has viewport math, an RGBA framebuffer with tile/overview blitting, a bounded LRU tile cache (raw tile files mapped read-only via `mmap` so the OS can reclaim clean pages), a streaming renderer that keeps only visible tiles plus a neighbour ring resident and repaints only dirty rectangles (`peekaboo-core::{viewport, render, cache, stream}`), a prepared tile source (`prepared`), an on-demand ingest pipeline that streams arbitrary images into cached tiles (`ingest`), JPEG scaled-decode thumbnails and the virtualised strip model (`thumb`, `strip`) and the quota manager (`quota`). `peekaboo-app` ships the macOS and Windows GPUI shells (window, toolbar, info sidebar, shortcuts, thumbnail strip) that paint the core framebuffer and forward input, and opens arbitrary JPEG/PNG files through the ingest pipeline; Linux remains a stub (M1-17). The M0.5 CPUI gate failed on macOS Retina ([report](spikes/m0.5-report.md)); the M0.5b GPUI spike completed ([report](spikes/m0.5b-report.md)) and **GPUI is the confirmed shell** per [ADR 0001](adr/0001-ui-stack-and-architecture.md). All measured numbers, gates, framework floors and recorded misses live in [BENCHMARKS.md](BENCHMARKS.md); the memory caps below are policy targets.
 
 ## Stack
 
 | Layer | Choice | Why |
 | --- | --- | --- |
 | UI shell | **GPUI** (Zed) — confirmed shell (ADR 0001) after the CPUI M0.5 gate failed on Retina | Shell stays thin and replaceable; the M0.5b spike ported the canvas to GPUI and re-ran the gate (`spikes/m05b-gpui`) |
-| Evaluated and gated out | CPUI 0.4.x (CPU-rendered, immediate mode) | Own Retina full-screen window costs 66 MB of IOSurfaces and 160–222 ms to appear; software renderer still met its 16 ms p95 target (3.83 ms) |
+| Evaluated and gated out | CPUI 0.4.x (CPU-rendered, immediate mode) | Its Retina full-screen window and startup footprint failed the shell gate while the software renderer met the frame-time budget; see [BENCHMARKS.md](BENCHMARKS.md) and [spikes/m0.5-report.md](spikes/m0.5-report.md) |
 | Image canvas | In-house software renderer in `core` (CPU framebuffer, tiled blit) | The canvas is the product; keeping it in `core` makes the shell replaceable |
-| Decoding | `image` for PNG and header/limit abstraction; streaming `zune-jpeg` directly for full JPEG decode (M2-12) and reduced-IDCT thumbnails | Measured −20.6 MB peak RSS on 50 MP JPEG; no new dependency |
+| Decoding | `image` for PNG and header/limit abstraction; streaming `zune-jpeg` directly for full JPEG decode (M2-12) and reduced-IDCT thumbnails | Lowers peak RSS on 50 MP JPEG without a new dependency; numbers in [BENCHMARKS.md](BENCHMARKS.md) |
 | CLI / MCP | Pure Rust, JSON, MCP over stdio, no UI dependency | Agent-native contract |
 | Concurrency | std threads + bounded channels; no async runtime | Fewer moving parts, predictable memory |
 | Config | TOML + serde, `dirs` for paths | No runtime, no background service |
@@ -24,9 +24,9 @@ crates/
   peekaboo-core/   lib   decoding, tile cache, quota manager, viewport math, software framebuffer
   peekaboo-cli/    bin   `peekaboo` — JSON CLI (info, thumb, budget, ...)
   peekaboo-mcp/    bin   `peekaboo-mcp` — thin MCP stdio adapter over core
-  peekaboo-app/    bin   `peekaboo-gui` — GPUI shell: window, toolbar, sidebar, shortcuts (macOS)
-  peekaboo-packs/  lib   M4-04 opt-in sidecar lifecycle: manifest, HTTPS+SHA-256 store, idle-reaping supervisor
-  peekaboo-ai-*/   bin   optional sidecars, separate processes, downloaded on demand
+  peekaboo-app/    bin   `peekaboo-gui` — GPUI shell: window, toolbar, sidebar, shortcuts (macOS, Windows; Linux stub M1-17)
+  peekaboo-packs/  lib   M4-04 opt-in sidecar lifecycle: manifest, SHA-256 verification, offline local install, idle-reaping supervisor
+  peekaboo-ai-*/   bin   optional sidecars, separate processes installed explicitly offline
 ```
 
 Dependency direction is one-way: `app → core`, `cli → core`, `mcp → core`, and `cli → packs`. Nothing in `core` may depend on a UI crate, a windowing crate or a network stack; `core`, `app` and `mcp` never depend on `peekaboo-packs` (verified by `dev-loop/audit.py`). `core` must stay testable headlessly.
@@ -38,7 +38,7 @@ Dependency direction is one-way: `app → core`, `cli → core`, `mcp → core`,
 3. `core` renders the visible tiles into a CPU framebuffer sized to the canvas, repainting dirty regions only (`StreamRenderer::render_dirty`): an unchanged frame decodes and draws nothing and marks no dirty rect, a viewport change repaints only the union of the old and new image rectangles, and pending framebuffer damage is repaired locally on the next frame.
 4. The shell paints that framebuffer and forwards input events back to `core`. It uploads only when core reports a dirty rect (idle frames and commands that leave the viewport unchanged do no work); rapid partial dirty frames are coalesced by `FrameCoalescer` to at most one render + upload per 33 ms (full repaints and the first frame after idle stay immediate, with a timer flush). Composition reuses the previous `RenderImage` bytes and converts only dirty rows RGBA → BGRA — there is no persistent staging buffer — and unrotated tile blits use precomputed source-column runs and same-source-row `copy_within`. GPUI 0.2.2 `RenderImage`s are immutable and expose no partial texture update, so a changed frame still swaps in a fresh GPU texture.
 
-Because of this split, swapping the shell touches window setup, widgets and event plumbing — nothing else. The M0.5 CPUI gate proved this: the renderer cleared the 16 ms p95 budget on Retina (3.83 ms) while the shell's own baseline failed two other gate criteria.
+Because of this split, swapping the shell touches window setup, widgets and event plumbing — nothing else. The M0.5 CPUI gate proved this: the renderer cleared the frame-time budget on Retina while the shell's own baseline failed two other gate criteria ([BENCHMARKS.md](BENCHMARKS.md)).
 
 ### Ingest pipeline
 
@@ -86,7 +86,7 @@ Idle window memory target: per-platform absolute ceiling plus same-build bare-GP
 4. **`core` must not depend on any UI or windowing crate.**
 5. **New dependencies must be justified in the PR** with their binary-size and memory impact. Prefer `zune-*` over general-purpose `image` features where benchmarks support it.
 6. **Any capability added to the GUI must have a CLI/JSON equivalent.**
-7. **AI features are opt-in sidecars.** The core viewer must work fully offline with no downloads; packs are declared in a local manifest, fetched on demand over HTTPS with SHA-256 verification, and killed after idle ([PACKS.md](PACKS.md)).
+7. **AI features are opt-in sidecars.** The core viewer must work fully offline with no downloads; bundled sidecar packs are installed explicitly from local builds with a local manifest and SHA-256 verification, a manifest `url` pack is fetched only with explicit `--allow-download`, and sidecars run as separate processes killed after idle ([PACKS.md](PACKS.md)).
 8. **Write operations from agent interfaces are opt-in.** Default to read-only.
 
 ## Verification

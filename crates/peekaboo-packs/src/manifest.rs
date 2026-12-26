@@ -18,6 +18,29 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 pub const MAX_TIMEOUT_SECS: u64 = 300;
 const MAX_URL_LEN: usize = 2048;
 
+/// Host platform tokens accepted in the manifest `platforms` list and reported by
+/// `PackStatus::platform` (matches `std::env::consts::OS`).
+pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
+
+/// Executable naming family used to validate a pack binary filename.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    /// macOS and Linux: native executables have no extension (or an arbitrary one);
+    /// Windows-only and script extensions are rejected.
+    Unix,
+    /// Windows: native executables must end with `.exe`.
+    Windows,
+}
+
+/// The executable naming family of the current host.
+pub fn current_executable_platform() -> Platform {
+    if cfg!(target_os = "windows") {
+        Platform::Windows
+    } else {
+        Platform::Unix
+    }
+}
+
 /// One optional sidecar pack. Downloaded only when explicitly requested.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackSpec {
@@ -32,6 +55,11 @@ pub struct PackSpec {
     /// Filename of the executable inside the installed pack directory.
     #[serde(default)]
     pub binary: Option<String>,
+    /// Platforms this pack supports (`macos`, `windows`, `linux`). Empty means every
+    /// platform; a pack declared for other platforms reports `available: false` with a
+    /// reason instead of being launched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
     /// Fixed arguments passed to the sidecar on every launch.
     #[serde(default)]
     pub args: Vec<String>,
@@ -46,8 +74,19 @@ pub struct PackSpec {
 }
 
 impl PackSpec {
-    pub fn binary_name(&self) -> &str {
-        self.binary.as_deref().unwrap_or(&self.name)
+    /// Executable filename inside the installed pack directory. When `binary` is omitted
+    /// it defaults to the pack name, with `.exe` appended on Windows.
+    pub fn binary_name(&self) -> String {
+        match &self.binary {
+            Some(name) => name.clone(),
+            None if cfg!(target_os = "windows") => format!("{}.exe", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// Whether this pack declares support for `platform` (a `PLATFORMS` token).
+    pub fn supports_platform(&self, platform: &str) -> bool {
+        self.platforms.is_empty() || self.platforms.iter().any(|p| p == platform)
     }
 
     pub fn idle_secs(&self) -> u64 {
@@ -66,7 +105,25 @@ impl PackSpec {
             validate_url(url)?;
         }
         validate_sha256(&self.sha256)?;
-        validate_filename(self.binary_name())?;
+        validate_filename(&self.binary_name())?;
+        for platform in &self.platforms {
+            if !PLATFORMS.contains(&platform.as_str()) {
+                return Err(format!(
+                    "pack '{}': unknown platform '{platform}' (expected one of {})",
+                    self.name,
+                    PLATFORMS.join(", ")
+                ));
+            }
+        }
+        if self.platforms.len()
+            != self
+                .platforms
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        {
+            return Err(format!("pack '{}': duplicate platform entry", self.name));
+        }
         if self.args.len() > 16
             || self
                 .args
@@ -179,19 +236,76 @@ pub fn validate_version(version: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates a pack binary filename for the current host platform.
+///
+/// Only a single relative filename inside the installed pack directory is accepted:
+/// absolute paths, directory separators (`/`, `\`), drive prefixes (`:`), `..`
+/// traversal and non-native executable extensions are rejected (M4-06).
 pub fn validate_filename(name: &str) -> Result<(), String> {
-    if name.is_empty()
-        || name.len() > 128
-        || name == "."
-        || name == ".."
-        || !name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    validate_executable_filename(name, current_executable_platform())
+}
+
+/// Platform-explicit form of [`validate_filename`] (deterministically testable on any OS).
+pub fn validate_executable_filename(name: &str, platform: Platform) -> Result<(), String> {
+    let invalid = |reason: &str| format!("invalid pack binary filename '{name}': {reason}");
+    if name.is_empty() || name.len() > 128 {
+        return Err(invalid("expected 1-128 characters"));
+    }
+    if name.contains('/') || name.contains('\\') || name.contains(':') {
+        return Err(invalid(
+            "absolute paths and directory separators are not allowed",
+        ));
+    }
+    if name.contains("..") {
+        return Err(invalid("'..' traversal is not allowed"));
+    }
+    if name.ends_with('.') {
+        return Err(invalid("trailing '.' is not allowed"));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     {
-        return Err(format!("invalid pack binary filename '{name}'"));
+        return Err(invalid("expected ASCII letters, digits, '.', '_' or '-'"));
+    }
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match platform {
+        Platform::Windows => {
+            if extension.as_deref() != Some("exe") || name.eq_ignore_ascii_case(".exe") {
+                return Err(invalid("Windows executables must end with .exe"));
+            }
+            let stem = &name[..name.len() - 4];
+            if let Some((_, inner)) = stem.rsplit_once('.') {
+                let inner = inner.to_ascii_lowercase();
+                if NON_NATIVE_EXTENSIONS.contains(&inner.as_str()) {
+                    return Err(invalid(&format!(
+                        "'.{inner}' before .exe is not a native executable extension"
+                    )));
+                }
+            }
+        }
+        Platform::Unix => {
+            if let Some(ext) = extension
+                && NON_NATIVE_EXTENSIONS.contains(&ext.as_str())
+            {
+                return Err(invalid(&format!(
+                    "'.{ext}' is not a native executable extension on this platform"
+                )));
+            }
+        }
     }
     Ok(())
 }
+
+/// Extensions that are never a native sidecar executable on the platform being validated:
+/// Windows/DOS binary and script types plus common script wrappers.
+const NON_NATIVE_EXTENSIONS: [&str; 30] = [
+    "exe", "bat", "cmd", "ps1", "psm1", "psd1", "msi", "dll", "com", "scr", "vbs", "vbe", "wsf",
+    "wsh", "hta", "cpl", "lnk", "reg", "jar", "sh", "bash", "zsh", "py", "pl", "rb", "js", "mjs",
+    "cjs", "php", "app",
+];
 
 pub fn validate_url(url: &str) -> Result<(), String> {
     if url.len() > MAX_URL_LEN
@@ -225,6 +339,7 @@ mod tests {
             url: Some("https://example.invalid/peekaboo-ocr-0.1.0".into()),
             sha256: "a".repeat(64),
             binary: None,
+            platforms: vec![],
             args: vec![],
             idle_secs: None,
             timeout_secs: None,
@@ -241,7 +356,12 @@ mod tests {
         manifest.validate().unwrap();
         let json = serde_json::to_string(&manifest).unwrap();
         assert_eq!(PackManifest::from_json(&json).unwrap(), manifest);
-        assert_eq!(manifest.find("ocr").unwrap().binary_name(), "ocr");
+        let expected_binary = if cfg!(target_os = "windows") {
+            "ocr.exe"
+        } else {
+            "ocr"
+        };
+        assert_eq!(manifest.find("ocr").unwrap().binary_name(), expected_binary);
         assert_eq!(manifest.find("ocr").unwrap().idle_secs(), DEFAULT_IDLE_SECS);
         assert_eq!(
             manifest.find("ocr").unwrap().timeout_secs(),
@@ -277,7 +397,21 @@ mod tests {
             spec.sha256 = bad.into();
             assert!(spec.validate().is_err(), "sha256 len {}", bad.len());
         }
-        for bad in ["", "..", "../bin", "a/b", "a\\b"] {
+        for bad in [
+            "",
+            "..",
+            "../bin",
+            "a/b",
+            "a\\b",
+            "/usr/bin/ocr",
+            "C:\\packs\\ocr.exe",
+            "C:ocr",
+            "foo/../bar",
+            "..hidden",
+            "tool..exe",
+            "tool.",
+            "bad name",
+        ] {
             let mut spec = valid_spec();
             spec.binary = Some(bad.into());
             assert!(spec.validate().is_err(), "binary {bad:?}");
@@ -321,5 +455,97 @@ mod tests {
             packs: vec![],
         };
         assert!(bad.validate().unwrap_err().contains("schema_version"));
+    }
+
+    #[test]
+    fn executable_validation_rejects_traversal_and_non_native_extensions() {
+        // Windows: only `.exe` is a native executable; scripts and bare names are rejected.
+        for ok in ["peekaboo-ocr.exe", "PEEKABOO-OCR.EXE", "tool-v2.exe"] {
+            validate_executable_filename(ok, Platform::Windows).unwrap();
+        }
+        for bad in [
+            "peekaboo-ocr",
+            "tool.sh",
+            "tool.bat",
+            "tool.cmd",
+            "tool.ps1",
+            "tool.dll",
+            "tool.exe.exe",
+            "tool.sh.exe",
+            "../tool.exe",
+            "dir/tool.exe",
+            "C:\\tool.exe",
+            "..\\tool.exe",
+            "tool.exe.",
+        ] {
+            assert!(
+                validate_executable_filename(bad, Platform::Windows).is_err(),
+                "windows binary {bad:?}"
+            );
+        }
+
+        // Unix: native binaries have no extension; Windows/script extensions are rejected.
+        for ok in ["peekaboo-ocr", "peekaboo-codec", "tool-v2", "tool.bin"] {
+            validate_executable_filename(ok, Platform::Unix).unwrap();
+        }
+        for bad in [
+            "tool.exe",
+            "tool.EXE",
+            "tool.bat",
+            "tool.cmd",
+            "tool.ps1",
+            "tool.dll",
+            "tool.msi",
+            "tool.sh",
+            "tool.py",
+            "tool.js",
+            "tool.jar",
+            "tool.app",
+            "/usr/local/bin/tool",
+            "dir/tool",
+            "dir\\tool",
+            "C:tool",
+            "../tool",
+            "a/../tool",
+            "tool..",
+            "",
+            "tool.",
+        ] {
+            assert!(
+                validate_executable_filename(bad, Platform::Unix).is_err(),
+                "unix binary {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn platforms_filter_support_and_reject_unknown_entries() {
+        let mut spec = valid_spec();
+        spec.platforms = vec!["macos".into(), "windows".into()];
+        spec.validate().unwrap();
+        assert!(spec.supports_platform("macos"));
+        assert!(spec.supports_platform("windows"));
+        assert!(!spec.supports_platform("linux"));
+        let json = serde_json::to_string(&spec).unwrap();
+        assert!(json.contains("\"platforms\":[\"macos\",\"windows\"]"));
+        let roundtrip: PackSpec = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, spec);
+
+        // Empty means every platform and is omitted from JSON.
+        let mut any = valid_spec();
+        any.platforms = vec![];
+        any.validate().unwrap();
+        assert!(any.supports_platform("linux"));
+        assert!(!serde_json::to_string(&any).unwrap().contains("platforms"));
+
+        for bad in [
+            vec!["macos".to_string(), "macos".to_string()],
+            vec!["ios".to_string()],
+            vec!["".to_string()],
+        ] {
+            let mut spec = valid_spec();
+            spec.platforms = bad;
+            assert!(spec.validate().is_err(), "platforms {:?}", spec.platforms);
+        }
     }
 }

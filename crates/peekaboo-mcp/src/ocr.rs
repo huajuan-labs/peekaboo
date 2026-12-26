@@ -9,6 +9,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -18,6 +19,18 @@ pub const SIDECAR_ENV: &str = "PEEKABOO_OCR_BIN";
 pub const SIDECAR_FILE: &str = "peekaboo-ocr.exe";
 #[cfg(not(target_os = "windows"))]
 pub const SIDECAR_FILE: &str = "peekaboo-ocr";
+
+/// Pack name whose quarantine state guards the `ocr` MCP tool (M4-06).
+const OCR_PACK_NAME: &str = "ocr";
+
+/// Serialises tests that point `PEEKABOO_PACKS_DIR` at a temporary store with tests
+/// that read the pack store through the `ocr` tool.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Mirrors `peekaboo_packs::quarantine`: `<root>/quarantine/<name>.json`.
+const QUARANTINE_DIR: &str = "quarantine";
+const CRASH_WINDOW_SECS: u64 = 300;
+const CRASH_THRESHOLD: usize = 3;
 
 /// Sidecar binaries resolved at startup.
 #[derive(Debug, Clone, Default)]
@@ -36,10 +49,9 @@ impl Sidecars {
     }
 }
 
-/// Returns the newest installed `ocr/<version>/<SIDECAR_FILE>` executable, if any.
-/// Purely local filesystem discovery: no manifest lookup, no network, no spawn.
-fn installed_ocr_pack() -> Option<PathBuf> {
-    let root = std::env::var_os("PEEKABOO_PACKS_DIR")
+/// Platform pack store root (`PEEKABOO_PACKS_DIR` or the data directory).
+fn packs_root() -> Option<PathBuf> {
+    std::env::var_os("PEEKABOO_PACKS_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
@@ -58,8 +70,117 @@ fn installed_ocr_pack() -> Option<PathBuf> {
                 .unwrap_or_else(|| home.join(".local/share"))
                 .join("peekaboo/packs");
             Some(base)
-        })?;
+        })
+}
+
+/// Returns the newest installed `ocr/<version>/<SIDECAR_FILE>` executable, if any.
+/// Purely local filesystem discovery: no manifest lookup, no network, no spawn.
+fn installed_ocr_pack() -> Option<PathBuf> {
+    let root = packs_root()?;
     installed_ocr_pack_in(&root)
+}
+
+fn quarantine_path(root: &Path, name: &str) -> PathBuf {
+    root.join(QUARANTINE_DIR).join(format!("{name}.json"))
+}
+
+/// Reads `<root>/quarantine/<name>.json` (same format as `peekaboo_packs::quarantine`).
+fn quarantine_reason_in(root: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(quarantine_path(root, name)).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    if value.get("quarantined").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    Some(
+        value
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| default_reason(name, 0)),
+    )
+}
+
+fn default_reason(name: &str, crashes: usize) -> String {
+    let detail = if crashes > 0 {
+        format!("crashed {crashes} times within {CRASH_WINDOW_SECS} seconds")
+    } else {
+        "crashed repeatedly".to_string()
+    };
+    format!(
+        "sidecar '{name}' {detail}; run `peekaboo pack reset {name}` to allow launching it again"
+    )
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+/// Records one crash in the shared quarantine record (best effort). Reaching three
+/// crashes inside five minutes sets `quarantined: true`.
+fn record_crash_in(root: &Path, name: &str, at_secs: u64) {
+    let path = quarantine_path(root, name);
+    let previous: Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| {
+            json!({
+                "schema_version": 1,
+                "name": name,
+                "crashes": [],
+                "quarantined": false,
+                "updated_secs": 0
+            })
+        });
+    let cutoff = at_secs.saturating_sub(CRASH_WINDOW_SECS);
+    let mut crashes: Vec<u64> = previous
+        .get("crashes")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_u64)
+                .filter(|stamp| *stamp > cutoff && *stamp <= at_secs)
+                .collect()
+        })
+        .unwrap_or_default();
+    crashes.push(at_secs);
+    let already = previous
+        .get("quarantined")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let quarantined = already || crashes.len() >= CRASH_THRESHOLD;
+    let mut record = json!({
+        "schema_version": 1,
+        "name": name,
+        "crashes": crashes,
+        "quarantined": quarantined,
+        "updated_secs": at_secs
+    });
+    if quarantined {
+        let reason = previous
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| default_reason(name, crashes.len()));
+        record["reason"] = json!(reason);
+    }
+    let dir = root.join(QUARANTINE_DIR);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, record.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// Quarantine reason for the OCR sidecar, if it is currently quarantined.
+pub fn ocr_quarantine_reason() -> Option<String> {
+    let root = packs_root()?;
+    quarantine_reason_in(&root, OCR_PACK_NAME)
 }
 
 fn installed_ocr_pack_in(root: &Path) -> Option<PathBuf> {
@@ -99,7 +220,24 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Runs the OCR sidecar on `image` and returns `{"path": ..., "result": <sidecar JSON>}`.
+///
+/// Refuses to launch a quarantined sidecar (shared crash-loop state with the pack
+/// store) and records spawn failures / non-zero exits as crashes (M4-06).
 pub fn run_ocr(sidecars: &Sidecars, image: &Path) -> Result<Value, String> {
+    run_ocr_in(sidecars, image, packs_root().as_deref())
+}
+
+/// Same as [`run_ocr`] with an explicit quarantine root (used by tests).
+fn run_ocr_in(
+    sidecars: &Sidecars,
+    image: &Path,
+    quarantine_root: Option<&Path>,
+) -> Result<Value, String> {
+    if let Some(root) = quarantine_root
+        && let Some(reason) = quarantine_reason_in(root, OCR_PACK_NAME)
+    {
+        return Err(format!("OCR sidecar is quarantined: {reason}"));
+    }
     let sidecar = sidecars.ocr.as_ref().ok_or_else(|| {
         format!(
             "OCR sidecar '{SIDECAR_FILE}' is not installed; run 'bash packs/ocr/build.sh' (macOS), 'powershell -File packs\\ocr-windows\\build.ps1' (Windows) or set {SIDECAR_ENV}"
@@ -111,11 +249,22 @@ pub fn run_ocr(sidecars: &Sidecars, image: &Path) -> Result<Value, String> {
             sidecar.display()
         ));
     }
-    let output = Command::new(sidecar)
-        .arg(image)
-        .output()
-        .map_err(|err| format!("failed to run OCR sidecar '{}': {err}", sidecar.display()))?;
+    let output = match Command::new(sidecar).arg(image).output() {
+        Ok(output) => output,
+        Err(err) => {
+            if let Some(root) = quarantine_root {
+                record_crash_in(root, OCR_PACK_NAME, now_secs());
+            }
+            return Err(format!(
+                "failed to run OCR sidecar '{}': {err}",
+                sidecar.display()
+            ));
+        }
+    };
     if !output.status.success() {
+        if let Some(root) = quarantine_root {
+            record_crash_in(root, OCR_PACK_NAME, now_secs());
+        }
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.trim();
         return Err(format!(
@@ -254,7 +403,7 @@ mod tests {
                 r#"printf '{"text":"hello","blocks":[]}'"#,
             )),
         };
-        let result = run_ocr(&ok, &image).unwrap();
+        let result = run_ocr_in(&ok, &image, None).unwrap();
         assert_eq!(result["path"], image.display().to_string());
         assert_eq!(result["result"]["text"], "hello");
 
@@ -262,7 +411,7 @@ mod tests {
             ocr: Some(fake_sidecar(&dir, "printf 'not json'")),
         };
         assert!(
-            run_ocr(&invalid, &image)
+            run_ocr_in(&invalid, &image, None)
                 .unwrap_err()
                 .contains("invalid JSON")
         );
@@ -270,9 +419,76 @@ mod tests {
         let failing = Sidecars {
             ocr: Some(fake_sidecar(&dir, "echo boom >&2; exit 3")),
         };
-        let err = run_ocr(&failing, &image).unwrap_err();
+        let err = run_ocr_in(&failing, &image, None).unwrap_err();
         assert!(err.contains("exit") && err.contains("boom"), "{err}");
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_loop_quarantines_the_ocr_sidecar_and_refuses_launch() {
+        let dir = temp_dir("quarantine");
+        let root = dir.join("packs");
+        let image = dir.join("shot.png");
+        std::fs::write(&image, b"fake").unwrap();
+        let failing = Sidecars {
+            ocr: Some(fake_sidecar(&dir, "echo boom >&2; exit 3")),
+        };
+
+        // Three crashes inside five minutes quarantine the sidecar.
+        for attempt in 1..=3 {
+            let err = run_ocr_in(&failing, &image, Some(&root)).unwrap_err();
+            assert!(err.contains("exit"), "attempt {attempt}: {err}");
+            if attempt < 3 {
+                assert_eq!(quarantine_reason_in(&root, OCR_PACK_NAME), None);
+            }
+        }
+        let reason = quarantine_reason_in(&root, OCR_PACK_NAME).expect("quarantined");
+        assert!(reason.contains("3 times"), "{reason}");
+        assert!(reason.contains("peekaboo pack reset ocr"), "{reason}");
+
+        // The shared record matches the peekaboo-packs quarantine schema.
+        let record: Value = serde_json::from_str(
+            &std::fs::read_to_string(quarantine_path(&root, OCR_PACK_NAME)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["schema_version"], 1);
+        assert_eq!(record["name"], "ocr");
+        assert_eq!(record["quarantined"], true);
+        assert_eq!(record["crashes"].as_array().unwrap().len(), 3);
+
+        // Quarantined: the sidecar is not launched at all, even if it would succeed.
+        let healthy = Sidecars {
+            ocr: Some(fake_sidecar(&dir, r#"printf '{"text":"ok"}'"#)),
+        };
+        let err = run_ocr_in(&healthy, &image, Some(&root)).unwrap_err();
+        assert!(err.contains("quarantined"), "{err}");
+        assert!(err.contains("peekaboo pack reset ocr"), "{err}");
+
+        // Explicit reset (removing the shared record) allows launching again.
+        std::fs::remove_file(quarantine_path(&root, OCR_PACK_NAME)).unwrap();
+        assert_eq!(quarantine_reason_in(&root, OCR_PACK_NAME), None);
+        let ok = run_ocr_in(&healthy, &image, Some(&root)).unwrap();
+        assert_eq!(ok["result"]["text"], "ok");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn crashes_outside_the_window_do_not_quarantine() {
+        let dir = temp_dir("window");
+        let root = dir.join("packs");
+        record_crash_in(&root, OCR_PACK_NAME, 1_000);
+        record_crash_in(&root, OCR_PACK_NAME, 1_100);
+        // The crash at 1_000 falls outside the 300 s window (cutoff 1_001).
+        record_crash_in(&root, OCR_PACK_NAME, 1_301);
+        assert_eq!(quarantine_reason_in(&root, OCR_PACK_NAME), None);
+        let record: Value = serde_json::from_str(
+            &std::fs::read_to_string(quarantine_path(&root, OCR_PACK_NAME)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["quarantined"], false);
+        assert_eq!(record["crashes"].as_array().unwrap().len(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

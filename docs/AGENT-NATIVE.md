@@ -1,6 +1,6 @@
 # Agent-native contract
 
-Peekaboo is built so that an AI agent can do everything a human can, without screen scraping or simulated input: a JSON CLI today, an MCP server in M2.
+Peekaboo is built so that an AI agent can do everything a human can, without screen scraping or simulated input: a JSON CLI and an MCP stdio server over the same core.
 
 ## Principles
 
@@ -9,15 +9,15 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 3. **No pixel decode unless asked.** Metadata commands read headers only, so an agent can inspect thousands of files cheaply.
 4. **GUI parity.** Every capability added to the GUI must have a CLI/JSON equivalent.
 5. **No network in the core.** No telemetry, no update checks, no background service.
-6. **AI features are sidecars.** OCR, upscaling and similar packs are separate processes, downloaded on demand, killed after idle, never linked into the core binary. See [PACKS.md](PACKS.md) for the M4-04 lifecycle (HTTPS + SHA-256, `--allow-writes` / `--allow-download`, no telemetry or update checks).
+6. **AI features are sidecars.** OCR, upscaling and similar packs are separate processes, never linked into the core binary; bundled packs are installed explicitly from local builds with no automatic download or update check, and a manifest `url` pack is fetched only with explicit `--allow-download`. Sidecars are killed after idle. See [PACKS.md](PACKS.md) for the M4-04 lifecycle (SHA-256 verification, `--allow-writes` / `--allow-download`, no telemetry or update checks).
 
 ## Surfaces
 
 | Surface | Status |
 | --- | --- |
-| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2 — 9 read-only + 4 opt-in write tools; see below |
-| GUI (`peekaboo-gui`) | M1/M3 — macOS shell with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar |
+| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / groups / collections), `cache`; see [CLI.md](CLI.md) |
+| MCP server (`peekaboo-mcp`, stdio) | M2 — 11 read-only + 8 opt-in write tools; see below |
+| GUI (`peekaboo-gui`) | M1/M3 — macOS and Windows GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar (Linux stub M1-17) |
 
 ## MCP tools (M2)
 
@@ -35,11 +35,15 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache; optional `region` must contain the point, `profile` optional (`core::pick_color_region_with_profile`) |
 | `exif` | yes | EXIF entries from JPEG APP1 header without pixel decode; empty `entries` when absent/non-JPEG (`core::read_exif`) |
 | `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile` (`core::histogram_file_region_with_profile`) |
-| `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed |
+| `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed, and is omitted from `tools/list` and refused with `pack_quarantined` while crash-loop quarantine is active |
 | `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
 | `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
-| `batch` | **no** | runs a `convert`/`rename`/`resize` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
+| `batch` | **no** | runs a `convert`/`rename`/`resize`/`copy` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
+| `browse_groups` | yes | group live index records (IDX-04) by `directory` (default) or `capture-date` / `format` / `resolution` / `camera` / `tags`, with per-group counts, bytes and overlay facets; `index` optional |
+| `collections` | yes | list virtual collections stored in the index, or show one collection's member paths (`name` optional); collections reference indexed paths only and never copy, move or rename files |
+| `collection_edit` | **no** | `action` = `create` / `add` / `remove` / `delete` on a virtual collection in the index (`name`, `paths` for create/add/remove, `index` optional); edits only the rebuildable index file, never user images; disabled unless `--allow-writes` |
+| `collection_export` | **no** | copy every member of a collection into `to` through the batch write path (`copy` ops, byte-identical, colliding names suffixed `-2`, `-3`, destination folder created on write, existing files refused unless `force: true`); disabled unless `--allow-writes` |
 
 All write tools are off by default; a denied write returns a structured `is_error: true` tool
 result, never a silent no-op.
@@ -70,8 +74,18 @@ M4-01) and Windows OCR pack (`powershell -File packs\ocr-windows\build.ps1`, bac
 `Windows.Media.Ocr`, M4-05) need no model download; the CLI alias `peekaboo ocr <PATH>`
 uses the same discovery. When no sidecar is installed the call returns a structured
 `is_error` naming the sidecar and `PEEKABOO_OCR_BIN`. The pack lifecycle
-(`peekaboo pack`, HTTPS + SHA-256 download on demand, idle shutdown) is implemented in
-M4-04 — [PACKS.md](PACKS.md).
+(`peekaboo pack`, explicit local `--from-local` install or `--allow-download` for `url`
+packs, SHA-256 verification, idle shutdown) is implemented in M4-04 — [PACKS.md](PACKS.md).
+
+**Crash-loop quarantine (M4-06).** The MCP server mirrors the shared quarantine record
+`<pack store root>/quarantine/ocr.json` written by `peekaboo-packs` and the CLI/GUI. Three
+OCR sidecar crashes (spawn failure or non-zero exit) within five minutes quarantine `ocr`:
+`tools/list` omits the `ocr` tool so agents cannot call into the crash loop, and a direct
+`ocr` call returns `is_error: true` with structured JSON `{"error":{"code":"pack_quarantined",
+"message":…},"schema_version":1}` naming `peekaboo pack reset ocr`. The state persists until
+that explicit reset. Manifest executable path validation and platform gating are enforced by
+`peekaboo-packs` and mirrored by the GUI pack list (`available` / `quarantined` / `reason`);
+the MCP server never links `peekaboo-packs`.
 
 ## Agent skill
 
@@ -84,11 +98,12 @@ M4-04 — [PACKS.md](PACKS.md).
 - Every tool returns JSON with stable field names; changes are additive within a minor version.
 - Long operations either report progress or fail fast. No hidden background processes.
 
-## What agents must not rely on yet
+## Contract guarantees
 
-- All three CLI subcommands (`info`, `thumb`, `budget`) emit JSON on stdout; diagnostics stay on stderr.
+- All CLI subcommands emit JSON on stdout; diagnostics stay on stderr.
 - Failures emit structured error JSON on stderr (`{"schema_version":1,"error":{"code":…,"message":…}}`), stdout stays empty, exit code 1.
 - Every JSON object carries `schema_version: 1` (CLI outputs and MCP tool results).
+- Known gaps are listed in [README.md](../README.md#known-limitations) and tracked in [ROADMAP.md](../ROADMAP.md).
 
 ## Why this matters for the product
 

@@ -26,7 +26,7 @@ priority = "P1"
 status = "done"
 source = "ROADMAP.md §M0"
 acceptance = ["LICENSE is present (MIT at M0; relicensed to Apache-2.0 before public release)", "README states status, stack and how to run the CLI"]
-verify = ["test -f LICENSE", "test -f README.md"]
+verify = ["python -c \"from pathlib import Path; assert Path('LICENSE').is_file()\"", "python -c \"from pathlib import Path; assert Path('README.md').is_file()\""]
 
 [[requirement]]
 id = "M0-02"
@@ -81,7 +81,7 @@ priority = "P0"
 status = "done"
 source = "ROADMAP.md §M0; docs/adr/0001-ui-stack-and-architecture.md"
 acceptance = ["ADR records candidates, decision, rejected alternatives and gate criteria", "Gate result appended after the M0.5 spike ran (failed on macOS Retina, shell switched to GPUI)"]
-verify = ["test -f docs/adr/0001-ui-stack-and-architecture.md"]
+verify = ["python -c \"from pathlib import Path; assert Path('docs/adr/0001-ui-stack-and-architecture.md').is_file()\""]
 
 [[requirement]]
 id = "M0-07"
@@ -103,7 +103,7 @@ priority = "P1"
 status = "done"
 source = "ROADMAP.md §M0; docs/BENCHMARKS.md; benches/"
 acceptance = ["benches/mem.ps1, benches/mem.sh, benches/gen_fixture.py exist", "CLI binary size and peak RSS numbers published with platform and commit"]
-verify = ["test -f benches/mem.sh", "test -f benches/mem.ps1", "test -f benches/gen_fixture.py"]
+verify = ["python -c \"from pathlib import Path; assert all(Path(p).is_file() for p in ['benches/mem.sh', 'benches/mem.ps1', 'benches/gen_fixture.py'])\""]
 
 [[requirement]]
 id = "M0-09"
@@ -221,7 +221,7 @@ notes = "benches/ceilings.json + check_ceilings.py enforce per-command, per-plat
 depends_on = ["M0-08"]
 source = "docs/ARCHITECTURE.md §Verification"
 acceptance = ["A CI job runs benches/mem.sh (or equivalent) and fails when a CLI peak-RSS ceiling is exceeded", "Ceilings are stated per command in docs/BENCHMARKS.md"]
-verify = ["test -f benches/mem.sh"]
+verify = ["python -c \"from pathlib import Path; assert Path('benches/mem.sh').is_file()\""]
 
 [[requirement]]
 id = "BENCH-02"
@@ -350,7 +350,7 @@ notes = "Confirmed proposed tokens via WCAG contrast + CoreText font metrics of 
 depends_on = ["M1-10"]
 source = "docs/DESIGN-TOKENS.md §How to use"
 acceptance = ["Hover, focus, disabled and motion values marked (proposed) are confirmed against real rendering and font metrics", "design/tokens.json and docs/DESIGN-TOKENS.md agree"]
-verify = ["test -f design/tokens.json"]
+verify = ["python -c \"from pathlib import Path; assert Path('design/tokens.json').is_file()\""]
 
 # ---------------------------------------------------------------------------
 # M0.5 — CPUI spike (gate for M1) — FAILED on macOS Retina
@@ -389,7 +389,7 @@ status = "done"
 depends_on = ["M05-02"]
 source = "ROADMAP.md §M0.5; docs/spikes/m0.5-report.md"
 acceptance = ["5 runs per scenario on macOS Retina and on the Windows pre-check", "Report states environment, CPUI version, commands and verdict", "External window-visible measurement tool committed under spikes/m05-cpui/tools"]
-verify = ["test -f docs/spikes/m0.5-report.md", "test -f spikes/m05-cpui/tools/measure_window_visible.swift"]
+verify = ["python -c \"from pathlib import Path; assert all(Path(p).is_file() for p in ['docs/spikes/m0.5-report.md', 'spikes/m05-cpui/tools/measure_window_visible.swift'])\""]
 
 [[requirement]]
 id = "M05-04"
@@ -515,7 +515,7 @@ notes = "GPUI 0.2.2 minimal 800x600 baseline: window visible 170.5 ms median (5 
 depends_on = ["M05-04"]
 source = "docs/spikes/m0.5-report.md §M0.5b; ROADMAP.md §M0.5b"
 acceptance = ["Minimal GPUI window built and run on the Retina Mac", "Process start to window visible measured externally with tools/measure_window_visible.swift (5 runs)", "Idle phys_footprint recorded with footprint -p"]
-verify = ["cargo build --locked --release --manifest-path spikes/m05b-gpui/Cargo.toml", "test -f docs/spikes/m0.5b-report.md", "grep -q 'measure_window_visible' docs/spikes/m0.5b-report.md", "grep -q 'phys_footprint' docs/spikes/m0.5b-report.md"]
+verify = ["cargo build --locked --release --manifest-path spikes/m05b-gpui/Cargo.toml", "python -c \"from pathlib import Path; p = Path('docs/spikes/m0.5b-report.md'); t = p.read_text(); assert p.is_file() and 'measure_window_visible' in t and 'phys_footprint' in t\""]
 
 [[requirement]]
 id = "M05B-02"
@@ -533,7 +533,7 @@ notes = "GPUI full-display window + 3024x1842 framebuffer: visible 140.7 ms medi
 depends_on = ["M05B-01"]
 source = "docs/spikes/m0.5-report.md §M0.5b"
 acceptance = ["Peak phys_footprint measured for a full-screen Retina window showing our software framebuffer", "vmmap breakdown separates shell surfaces from our framebuffer and tiles", "Result compared with the CPUI baseline (66 MB IOSurface + 160-222 ms hello window)"]
-verify = ["cargo build --locked --release --manifest-path spikes/m05b-gpui/Cargo.toml --bin gpui_fullscreen", "test -f docs/spikes/m0.5b-report.md", "grep -q 'IOSurface' docs/spikes/m0.5b-report.md", "grep -q 'vmmap' docs/spikes/m0.5b-report.md"]
+verify = ["cargo build --locked --release --manifest-path spikes/m05b-gpui/Cargo.toml --bin gpui_fullscreen", "python -c \"from pathlib import Path; p = Path('docs/spikes/m0.5b-report.md'); t = p.read_text(); assert p.is_file() and 'IOSurface' in t and 'vmmap' in t\""]
 
 [[requirement]]
 id = "M05B-03"
@@ -552,7 +552,7 @@ notes = "ADR 0001 amended with dated baseline-relative footprint criterion (imag
 depends_on = ["M05B-02"]
 source = "docs/adr/0001-ui-stack-and-architecture.md §Gate result"
 acceptance = ["If GPUI's Retina swapchain alone exceeds 60 MB, ADR 0001 states a baseline-relative or realistic Retina budget with the measured evidence", "Amendment is a new dated section, not a silent rewrite of the gate"]
-verify = ["grep -q 'Amendment 2026-12-23' docs/adr/0001-ui-stack-and-architecture.md", "grep -q 'baseline-relative' docs/adr/0001-ui-stack-and-architecture.md", "grep -q '199 MB' docs/adr/0001-ui-stack-and-architecture.md"]
+verify = ["python -c \"from pathlib import Path; t = Path('docs/adr/0001-ui-stack-and-architecture.md').read_text(); assert all(s in t for s in ['Amendment 2026-12-23', 'baseline-relative', '199 MB'])\""]
 
 [[requirement]]
 id = "M05B-04"
@@ -571,7 +571,7 @@ notes = "M0.5 canvas/tile cache/viewport ported to GPUI (lib + gpui_viewer); 8 l
 depends_on = ["M05B-02"]
 source = "docs/spikes/m0.5-report.md §M0.5b"
 acceptance = ["Tile cache, viewport math and software framebuffer render through the GPUI shell", "The three fixed rendering bugs (fit zoom, 1 px seams, eviction-before-draw) stay covered by tests"]
-verify = ["cargo test --locked --manifest-path spikes/m05b-gpui/Cargo.toml --lib", "cargo build --locked --release --manifest-path spikes/m05b-gpui/Cargo.toml --bin gpui_viewer", "grep -q 'no_seams_between_tiles_at_fractional_offsets' docs/spikes/m0.5b-report.md", "grep -q 'visible_tiles_larger_than_quota_are_all_drawn' docs/spikes/m0.5b-report.md", "grep -q 'fit_zoom_uses_laid_out_rect' docs/spikes/m0.5b-report.md"]
+verify = ["cargo test --locked --manifest-path spikes/m05b-gpui/Cargo.toml --lib", "cargo build --locked --release --manifest-path spikes/m05b-gpui/Cargo.toml --bin gpui_viewer", "python -c \"from pathlib import Path; t = Path('docs/spikes/m0.5b-report.md').read_text(); assert all(s in t for s in ['no_seams_between_tiles_at_fractional_offsets', 'visible_tiles_larger_than_quota_are_all_drawn', 'fit_zoom_uses_laid_out_rect'])\""]
 
 [[requirement]]
 id = "M05B-05"
@@ -590,7 +590,7 @@ notes = "GPUI gate re-run: render p95 4.14 ms PASS; image working set 12 MB PASS
 depends_on = ["M05B-04"]
 source = "docs/spikes/m0.5-report.md §M0.5b; docs/adr/0001-ui-stack-and-architecture.md §Gate"
 acceptance = ["Same scenarios and tools as the CPUI run (5 runs each, Retina full-screen, synthetic 50 MP)", "Report section appended to docs/spikes/m0.5-report.md with pass / fail per criterion"]
-verify = ["grep -q 'M0.5b GPUI gate re-run' docs/spikes/m0.5-report.md", "grep -q '4.14 ms' docs/spikes/m0.5-report.md", "grep -q '183.1 ms' docs/spikes/m0.5-report.md", "grep -q '12 MB peak' docs/spikes/m0.5-report.md"]
+verify = ["python -c \"from pathlib import Path; t = Path('docs/spikes/m0.5-report.md').read_text(); assert all(s in t for s in ['M0.5b GPUI gate re-run', '4.14 ms', '183.1 ms', '12 MB peak'])\""]
 
 [[requirement]]
 id = "M05B-06"
@@ -609,7 +609,7 @@ notes = "GPUI confirmed in ADR 0001 + README/ARCHITECTURE/DEVELOPMENT/SPIKE/DESI
 depends_on = ["M05B-05"]
 source = "ROADMAP.md §M0.5b"
 acceptance = ["All docs name the confirmed shell and no longer say CPUI is pending", "Spike code stays under spikes/ and out of the main workspace"]
-verify = ["grep -q 'shell confirmed: GPUI' README.md", "grep -q 'GPUI is the confirmed shell' docs/ARCHITECTURE.md", "grep -q 'confirmed after the CPUI M0.5 gate failed' docs/DEVELOPMENT.md", "grep -q 'Shell confirmed: GPUI' docs/adr/0001-ui-stack-and-architecture.md", "! grep -qi 'confirmation pending' README.md docs/ARCHITECTURE.md docs/DEVELOPMENT.md", "cargo metadata --no-deps --format-version 1 | python3 -c \"import json,sys; pkgs=json.load(sys.stdin)['packages']; assert pkgs and all('/spikes/' not in p['manifest_path'] for p in pkgs), pkgs\""]
+verify = ["python -c \"from pathlib import Path; assert 'UI shell: GPUI (Zed)' in Path('README.md').read_text(); assert 'GPUI is the confirmed shell' in Path('docs/ARCHITECTURE.md').read_text(); assert 'confirmed after the CPUI M0.5 gate failed' in Path('docs/DEVELOPMENT.md').read_text(); assert 'Shell confirmed: GPUI' in Path('docs/adr/0001-ui-stack-and-architecture.md').read_text(); assert all('confirmation pending' not in Path(p).read_text().lower() for p in ['README.md', 'docs/ARCHITECTURE.md', 'docs/DEVELOPMENT.md'])\"", "cargo metadata --no-deps --format-version 1 | python3 -c \"import json,sys; pkgs=json.load(sys.stdin)['packages']; assert pkgs and all('/spikes/' not in p['manifest_path'] for p in pkgs), pkgs\""]
 
 # ---------------------------------------------------------------------------
 # M1 — Viewer core
@@ -1174,7 +1174,7 @@ notes = "host-neutral skills/peekaboo/SKILL.md + MCP stdio registration guide; d
 depends_on = ["M2-01", "M2-04"]
 source = "docs/AGENT-NATIVE.md §Surfaces; ROADMAP.md §M2"
 acceptance = ["A standard SKILL.md teaches any skill-capable agent when and how to use the CLI and MCP tools, including the read-only default and --allow-writes", "Host-neutral instructions explain how to register peekaboo-mcp over stdio without binding to a single agent product"]
-verify = ["test -f skills/peekaboo/SKILL.md", "grep -q 'allow-writes' skills/peekaboo/SKILL.md", "grep -q 'peekaboo-mcp' skills/peekaboo/SKILL.md", "grep -q 'mcpServers' skills/peekaboo/SKILL.md", "python3 dev-loop/dev_loop.py lint"]
+verify = ["python -c \"from pathlib import Path; p = Path('skills/peekaboo/SKILL.md'); t = p.read_text(); assert p.is_file() and all(s in t for s in ['allow-writes', 'peekaboo-mcp', 'mcpServers'])\"", "python3 dev-loop/dev_loop.py lint"]
 
 # ---------------------------------------------------------------------------
 # M3 — Prosumer workflow
@@ -1568,7 +1568,12 @@ title = "Documentation truth pass and known-limitations section"
 milestone = "INF"
 area = "docs"
 priority = "P1"
-status = "open"
+status = "done"
+session = "workbuddy-inf06"
+claimed_at = "2026-12-26"
+verified_at = "2026-12-26"
+verified_head = "4e58853"
+done_at = "2026-12-26"
 source = "docs/DESIGN-REVIEW-2026-12-24.md §9"
 acceptance = [
   "ARCHITECTURE, AGENT-NATIVE, CLI, README, ROADMAP and DISTRIBUTION match tested behaviour after M3-06",
@@ -2032,7 +2037,13 @@ title = "Logical archiving by original directory plus virtual collections"
 milestone = "M3"
 area = "cli"
 priority = "P1"
-status = "open"
+status = "done"
+session = "workbuddy-main"
+claimed_at = "2026-12-26"
+verified_at = "2026-12-26"
+verified_head = "4d10c37"
+done_at = "2026-12-26"
+notes = "Index::group + virtual collections in index header; CLI index groups/collections, batch copy op, MCP browse_groups/collections/collection_edit/collection_export; dry-run export by default"
 depends_on = ["IDX-02"]
 source = "docs/VIEWING.md §9.4"
 acceptance = [
@@ -2778,7 +2789,12 @@ title = "Pack capability status, crash quarantine and manifest path validation"
 milestone = "M4"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
+session = "workbuddy-main"
+claimed_at = "2026-12-26"
+verified_at = "2026-12-26"
+verified_head = "4e58853"
+done_at = "2026-12-26"
 depends_on = ["M4-04"]
 source = "docs/PACKS.md; docs/AGENT-NATIVE.md"
 acceptance = [
