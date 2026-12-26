@@ -315,6 +315,14 @@ impl Index {
         if result.is_err() {
             let _ = fs::remove_file(&tmp);
         }
+        if let Some(parent) = parent {
+            // Keep the cache directory inside the configured caps (IDX-03).
+            let _ = crate::cache_policy::enforce_budgets(
+                parent,
+                &crate::cache_policy::CacheBudgets::from_env(),
+                std::time::SystemTime::now(),
+            );
+        }
         result
     }
 

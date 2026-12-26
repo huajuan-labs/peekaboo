@@ -171,6 +171,7 @@ Principles: offline, read-only, never moves or renames user files, no background
 - Thumbnails are stored as JPEG or WebP, never PNG (5–10× larger), and nothing is pre-generated for images that are not near the visible window.
 - `peekaboo cache stats` and `peekaboo cache purge --what index|thumbs|tiles` emit JSON; the settings surface shows the same numbers with a one-click clear.
 - Everything lives in the platform cache directory (`%LOCALAPPDATA%`, `~/Library/Caches`, `$XDG_CACHE_HOME`). Deleting that directory is always safe.
+- **Implemented in `IDX-03` (`peekaboo-core::cache_policy`):** defaults are 64 MiB (`index.jsonl`), 256 MiB (`thumbs/*.jpg`) and 512 MiB (prepared `<key>/` tile entries plus `.codec/*` OS-codec proxies), with a 7-day tile TTL and an optional `退出时清空图块缓存` preference. Every cache write enforces the caps by LRU (oldest last-used first); tile expiry runs before LRU. On-disk thumbnails are always JPEG (`q=82`, atomic temp + rename), never PNG. `peekaboo cache stats` and `peekaboo cache purge --what index|thumbs|tiles|all` emit JSON with `schema_version: 1`, and the GUI settings dialog shows the same per-category numbers with one-click clear buttons.
 
 ### 9.4 Archiving is logical grouping, never moving files
 

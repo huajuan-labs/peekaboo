@@ -490,6 +490,8 @@ struct ShellView {
     export_in_flight: bool,
     /// Note shown when missing recent entries were pruned (OPEN-03).
     recent_note: Option<String>,
+    /// Result of the last one-click cache purge (IDX-03).
+    cache_note: Option<String>,
     /// 36 px recent-entry thumbnails decoded on the background executor (UX-04).
     recent_thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     pending_recent_thumbs: HashSet<PathBuf>,
@@ -594,6 +596,7 @@ impl ShellView {
             edit_message: None,
             export_in_flight: false,
             recent_note: None,
+            cache_note: None,
             recent_thumbs: HashMap::new(),
             pending_recent_thumbs: HashSet::new(),
             failed_recent_thumbs: HashSet::new(),
@@ -3111,6 +3114,7 @@ impl ShellView {
             SettingsSection::Browsing => self.settings_browsing(cx),
             SettingsSection::Recent => self.settings_recent(cx),
             SettingsSection::Associations => self.settings_associations(cx),
+            SettingsSection::Cache => self.settings_cache(cx),
             SettingsSection::About => self.settings_about(cx),
         };
         div()
@@ -3365,6 +3369,153 @@ impl ShellView {
                     .into_any_element(),
             ],
         )]
+    }
+
+    fn settings_cache(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use peekaboo_core::{CacheBudgets, CacheKind, cache_stats};
+
+        let budgets = CacheBudgets::from_env();
+        let root = peekaboo_core::cache_root().ok();
+        let stats = root
+            .as_deref()
+            .and_then(|path| cache_stats(path, &budgets).ok());
+        let mib = |bytes: u64| format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0));
+        let mut usage = Vec::new();
+        match stats {
+            Some(stats) => {
+                usage.push(
+                    info_row("缓存目录", display_path_short(&root.unwrap_or_default()))
+                        .into_any_element(),
+                );
+                usage.push(
+                    info_row(
+                        "索引",
+                        format!(
+                            "{} / {} · {} 项",
+                            mib(stats.index.bytes),
+                            mib(stats.index.cap_bytes),
+                            stats.index.entries
+                        ),
+                    )
+                    .into_any_element(),
+                );
+                usage.push(
+                    info_row(
+                        "缩略图（JPEG）",
+                        format!(
+                            "{} / {} · {} 项",
+                            mib(stats.thumbs.bytes),
+                            mib(stats.thumbs.cap_bytes),
+                            stats.thumbs.entries
+                        ),
+                    )
+                    .into_any_element(),
+                );
+                usage.push(
+                    info_row(
+                        "图块与格式代理",
+                        format!(
+                            "{} / {} · {} 项",
+                            mib(stats.tiles.bytes),
+                            mib(stats.tiles.cap_bytes),
+                            stats.tiles.entries
+                        ),
+                    )
+                    .into_any_element(),
+                );
+                usage.push(info_row("合计", mib(stats.total_bytes)).into_any_element());
+            }
+            None => usage.push(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .child("缓存目录不可用")
+                    .into_any_element(),
+            ),
+        }
+        let mut children: Vec<AnyElement> = vec![self.settings_card(
+            "缓存占用",
+            Some("三个目录各自有上限，超出后按最近最少使用清理；图块另有 7 天有效期。删除整个缓存目录也是安全的，不会触碰原图。"),
+            usage,
+        )];
+        children.push(self.settings_card(
+            "一键清理",
+            Some("只清理缓存，不修改、移动或删除任何原始图片。"),
+            vec![
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(theme::SPACE_2))
+                    .child(self.sidebar_action(
+                        "settings-cache-clear-index",
+                        "清空索引",
+                        true,
+                        cx,
+                        |this, _window, cx| this.purge_cache_kind(CacheKind::Index, cx),
+                    ))
+                    .child(self.sidebar_action(
+                        "settings-cache-clear-thumbs",
+                        "清空缩略图",
+                        true,
+                        cx,
+                        |this, _window, cx| this.purge_cache_kind(CacheKind::Thumbs, cx),
+                    ))
+                    .child(self.sidebar_action(
+                        "settings-cache-clear-tiles",
+                        "清空图块",
+                        true,
+                        cx,
+                        |this, _window, cx| this.purge_cache_kind(CacheKind::Tiles, cx),
+                    ))
+                    .into_any_element(),
+                self.settings_toggle_row(
+                    "settings-clear-tiles-on-exit",
+                    "退出时清空图块缓存",
+                    "关闭应用时删除已生成的 512 px 图块和格式代理；原图与索引不受影响",
+                    self.prefs.clear_tiles_on_exit.unwrap_or(false),
+                    cx,
+                    |this, _window, cx| {
+                        let next = !this.prefs.clear_tiles_on_exit.unwrap_or(false);
+                        this.prefs.clear_tiles_on_exit = Some(next);
+                        if let Err(err) = this.prefs.save() {
+                            eprintln!("peekaboo-gui: could not save cache preference: {err}");
+                        }
+                        cx.notify();
+                    },
+                ),
+            ],
+        ));
+        if let Some(note) = &self.cache_note {
+            children.push(
+                div()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child(note.clone())
+                    .into_any_element(),
+            );
+        }
+        children
+    }
+
+    fn purge_cache_kind(&mut self, kind: peekaboo_core::CacheKind, cx: &mut Context<Self>) {
+        let root = match peekaboo_core::cache_root() {
+            Ok(root) => root,
+            Err(err) => {
+                self.cache_note = Some(format!("无法定位缓存目录：{err}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.cache_note = Some(match peekaboo_core::purge_cache(&root, kind) {
+            Ok(report) => format!(
+                "已清理 {}：{} 项，释放 {:.1} MiB",
+                kind.label(),
+                report.removed,
+                report.freed_bytes as f64 / (1024.0 * 1024.0)
+            ),
+            Err(err) => format!("清理 {} 失败：{err}", kind.label()),
+        });
+        cx.notify();
     }
 
     fn settings_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -5337,6 +5488,9 @@ impl ShellView {
 impl Drop for ShellView {
     fn drop(&mut self) {
         self.ocr_cancel.store(true, Ordering::Relaxed);
+        if self.prefs.clear_tiles_on_exit.unwrap_or(false) {
+            let _ = peekaboo_core::purge_cache(self.cache.root(), peekaboo_core::CacheKind::Tiles);
+        }
         let _ = self.cache.remove_ephemeral();
     }
 }

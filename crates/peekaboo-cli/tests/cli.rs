@@ -2210,3 +2210,55 @@ fn cli_batch_preflight_conflicts_force_and_atomic_writes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_cache_stats_and_purge_report_json_and_respect_categories() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("peekaboo-cli-cache-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(dir.join("thumbs")).unwrap();
+    std::fs::create_dir_all(dir.join("entry_a")).unwrap();
+    std::fs::write(dir.join("index.jsonl"), vec![9u8; 32]).unwrap();
+    std::fs::write(dir.join("thumbs").join("a.jpg"), vec![8u8; 64]).unwrap();
+    std::fs::write(dir.join("entry_a").join("tile_0_0.rgba"), vec![7u8; 128]).unwrap();
+    let cache = dir.to_str().unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let invoke = |args: &[&str]| Command::new(bin).args(args).output().unwrap();
+
+    let stats = invoke(&["cache", "stats", "--cache-dir", cache]);
+    assert!(stats.status.success(), "{:?}", stats.stderr);
+    let v: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["index"]["bytes"], 32);
+    assert_eq!(v["index"]["cap_bytes"], 64 * 1024 * 1024);
+    assert_eq!(v["thumbs"]["bytes"], 64);
+    assert_eq!(v["thumbs"]["cap_bytes"], 256 * 1024 * 1024);
+    assert_eq!(v["tiles"]["bytes"], 128);
+    assert_eq!(v["tiles"]["cap_bytes"], 512 * 1024 * 1024);
+    assert_eq!(v["total_bytes"], 224);
+
+    let purge = invoke(&["cache", "purge", "--what", "thumbs", "--cache-dir", cache]);
+    assert!(purge.status.success(), "{:?}", purge.stderr);
+    let p: Value = serde_json::from_slice(&purge.stdout).unwrap();
+    assert_eq!(p["schema_version"], 1);
+    assert_eq!(p["what"], "thumbs");
+    assert_eq!(p["removed"], 1);
+    assert_eq!(p["freed_bytes"], 64);
+    assert_eq!(p["after"]["total_bytes"], 160);
+    assert!(dir.join("index.jsonl").exists());
+    assert!(dir.join("entry_a").exists());
+
+    let all = invoke(&["cache", "purge", "--what", "all", "--cache-dir", cache]);
+    assert!(all.status.success(), "{:?}", all.stderr);
+    let a: Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert_eq!(a["removed"], 2);
+    assert_eq!(a["after"]["total_bytes"], 0);
+
+    let bad = invoke(&["cache", "purge", "--what", "bogus", "--cache-dir", cache]);
+    assert_error_json(&bad, "invalid_argument");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

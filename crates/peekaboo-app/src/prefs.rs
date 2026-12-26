@@ -110,6 +110,8 @@ pub struct Preferences {
     /// always hold the concrete layout restored on next launch.
     pub workspace: Option<String>,
     pub window_bounds: Option<WindowBounds>,
+    /// Clear prepared tile entries on exit (IDX-03).
+    pub clear_tiles_on_exit: Option<bool>,
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
     /// Stored locally only; never uploaded or shared.
     pub recent: Vec<PathBuf>,
@@ -359,6 +361,9 @@ impl Preferences {
         }
         if let Some(workspace) = self.workspace() {
             fields.push(format!("\"workspace\": {}", json_string(workspace.token())));
+        }
+        if let Some(value) = self.clear_tiles_on_exit {
+            fields.push(format!("\"clear_tiles_on_exit\": {value}"));
         }
         if let Some(bounds) = self.window_bounds.filter(WindowBounds::is_valid) {
             fields.push(format!(
@@ -633,6 +638,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "window_bounds" => reader
                     .parse_window_bounds()
                     .map(|value| prefs.window_bounds = Some(value)),
+                "clear_tiles_on_exit" => reader
+                    .parse_bool()
+                    .map(|value| prefs.clear_tiles_on_exit = Some(value)),
                 "recent" => reader
                     .parse_string_array()
                     .map(|values| prefs.recent = normalise_recent(values)),
@@ -700,6 +708,7 @@ fn is_known_key(key: &str) -> bool {
             | "tree_visible"
             | "workspace"
             | "window_bounds"
+            | "clear_tiles_on_exit"
             | "recent"
             | "recent_opened"
     )
@@ -1137,6 +1146,7 @@ mod tests {
             sidebar_visible: Some(true),
             tree_visible: Some(true),
             workspace: Some("browse".to_string()),
+            clear_tiles_on_exit: Some(true),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
                 y: 48.0,

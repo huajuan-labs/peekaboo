@@ -250,6 +250,20 @@ Storage is a single atomic JSONL snapshot: a header line (`schema_version: 1`, `
 
 `stats` reports `format`, `roots`, `live`, `tombstones` and on-disk `bytes` without modifying anything. Exit codes: `0` success; `1` runtime error (`invalid_argument` for a corrupt index or invalid options, `io_error` for an unreadable index path, or the underlying scan error code); `2` clap usage error.
 
+### `peekaboo cache stats [--cache-dir PATH] [--pretty]` / `peekaboo cache purge --what index|thumbs|tiles|all [--cache-dir PATH] [--pretty]`
+
+Reports and clears the three bounded caches (IDX-03, VIEWING §9.3). `--cache-dir` defaults to `PEEKABOO_CACHE_DIR` or the platform user cache directory; all output is JSON with `schema_version: 1`. Only cache data is deleted — no user image is ever read, modified, moved or renamed.
+
+| Category | On disk | Default cap | Eviction |
+| --- | --- | --- | --- |
+| `index` | `index.jsonl` (+ temp files) | 64 MiB | compact / rebuild / purge |
+| `thumbs` | `thumbs/*.jpg` (JPEG, never PNG) | 256 MiB | LRU |
+| `tiles` | `<key>/` prepared tiles + `.codec/*` proxies | 512 MiB | 7-day TTL + LRU |
+
+`stats` returns `cache_root`, `index`, `thumbs`, `tiles` (each `{bytes, entries, cap_bytes}`), `total_bytes` and `clear_tiles_on_exit`. `purge` returns `what`, `removed`, `freed_bytes`, `cache_root` and `after` (a `stats` object after the deletion). An invalid `--what` returns structured `invalid_argument`; `--what all` clears all three categories.
+
+Caps and tile lifetime can be overridden without recompiling via `PEEKABOO_INDEX_CACHE_MIB`, `PEEKABOO_THUMBS_CACHE_MIB`, `PEEKABOO_TILES_CACHE_MIB`, `PEEKABOO_TILE_TTL_SECS` and `PEEKABOO_CLEAR_TILES_ON_EXIT`; invalid values fall back to the defaults.
+
 ### `peekaboo batch <PLAN.json> [--allow-writes] [--force] [--profile lean|default|roomy]`
 
 Runs a JSON-driven batch of image operations. **Dry-run by default**: every operation is validated

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 mod assoc;
 mod batch;
+mod cache;
 mod index;
 mod ocr;
 mod pack;
@@ -368,8 +369,38 @@ enum Command {
         #[command(subcommand)]
         action: IndexCommand,
     },
+    /// Inspect or purge the bounded index, thumbnail and tile caches (IDX-03).
+    Cache {
+        #[command(subcommand)]
+        action: CacheCommand,
+    },
     /// Run the installed offline OCR sidecar on an image and emit its JSON.
     Ocr { path: PathBuf },
+}
+
+#[derive(Subcommand, Debug)]
+enum CacheCommand {
+    /// Show byte usage and caps for index, thumbnails and tiles.
+    Stats {
+        /// Cache directory (default: PEEKABOO_CACHE_DIR or the OS user cache dir)
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Delete one cache category (or all) without touching source images.
+    Purge {
+        /// Category to clear: index, thumbs, tiles or all
+        #[arg(long)]
+        what: String,
+        /// Cache directory (default: PEEKABOO_CACHE_DIR or the OS user cache dir)
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -737,6 +768,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             IndexCommand::Stats { index, pretty } => {
                 index::run_stats(index, pretty, compact)?;
             }
+        },
+        Command::Cache { action } => match action {
+            CacheCommand::Stats { cache_dir, pretty } => {
+                cache::run_stats(cache_dir, pretty, compact)?;
+            }
+            CacheCommand::Purge {
+                what,
+                cache_dir,
+                pretty,
+            } => cache::run_purge(&what, cache_dir, pretty, compact)?,
         },
         Command::Ocr { path } => {
             ocr::run_ocr(&path, compact)?;

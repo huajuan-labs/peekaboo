@@ -31,7 +31,7 @@ pub const INGEST_TILE_SIZE: u32 = 512;
 /// Longest edge of the reduced preview used for the first frame.
 pub const PREVIEW_MAX_EDGE: u32 = 1024;
 /// Default cap for the on-disk ingest cache (1 GiB, least-recently-used eviction).
-pub const DEFAULT_CACHE_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = crate::cache_policy::DEFAULT_TILES_CAP_BYTES;
 /// Manifest schema version written by this pipeline. Bumped to 2 for EXIF
 /// orientation normalisation (M1-20) so pre-normalisation cached tiles are never reused.
 const CACHE_SCHEMA: u32 = 2;
@@ -139,7 +139,7 @@ impl IngestCache {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
-            max_bytes: DEFAULT_CACHE_MAX_BYTES,
+            max_bytes: crate::cache_policy::CacheBudgets::from_env().tiles_bytes,
             ephemeral: false,
         }
     }
@@ -160,7 +160,7 @@ impl IngestCache {
             std::env::temp_dir().join(format!("peekaboo-cache-{}-{stamp}", std::process::id()));
         Self {
             root,
-            max_bytes: DEFAULT_CACHE_MAX_BYTES,
+            max_bytes: crate::cache_policy::CacheBudgets::from_env().tiles_bytes,
             ephemeral: true,
         }
     }
@@ -253,7 +253,13 @@ impl IngestCache {
         }
         let _ = touch_entry(&final_dir);
         let prepared = PreparedImage::open(&final_dir, quota_bytes)?;
-        let _ = self.evict(Some(&key));
+        let _ = crate::cache_policy::enforce_tiles_budget(
+            &self.root,
+            self.max_bytes,
+            crate::cache_policy::CacheBudgets::from_env().tile_ttl_secs,
+            SystemTime::now(),
+            Some(&key),
+        );
         Ok(prepared)
     }
 
@@ -556,15 +562,36 @@ fn touch_entry(dir: &Path) -> io::Result<()> {
     file.set_modified(SystemTime::now())
 }
 
-fn entry_last_used(dir: &Path) -> SystemTime {
+pub(crate) fn entry_last_used(dir: &Path) -> SystemTime {
     let used = dir.join("used");
-    std::fs::metadata(&used)
-        .and_then(|meta| meta.modified())
-        .or_else(|_| std::fs::metadata(dir).and_then(|meta| meta.modified()))
+    if let Ok(when) = std::fs::metadata(&used).and_then(|meta| meta.modified()) {
+        return when;
+    }
+    // Without an explicit `used` marker (for example a synthetic test entry), fall back
+    // to the most recent mtime among descendant files; the directory's own mtime is its
+    // creation time and would mask the age of the files inside.
+    fn newest_descendant(path: &Path) -> Option<SystemTime> {
+        let meta = std::fs::metadata(path).ok()?;
+        if meta.is_dir() {
+            let mut latest = None;
+            if let Ok(entries) = std::fs::read_dir(path) {
+                for entry in entries.flatten() {
+                    if let Some(when) = newest_descendant(&entry.path()) {
+                        latest = Some(latest.map_or(when, |cur: SystemTime| cur.max(when)));
+                    }
+                }
+            }
+            latest
+        } else {
+            meta.modified().ok()
+        }
+    }
+    newest_descendant(dir)
+        .or_else(|| std::fs::metadata(dir).and_then(|meta| meta.modified()).ok())
         .unwrap_or(UNIX_EPOCH)
 }
 
-fn directory_bytes(dir: &Path) -> u64 {
+pub(crate) fn directory_bytes(dir: &Path) -> u64 {
     let mut total = 0;
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {

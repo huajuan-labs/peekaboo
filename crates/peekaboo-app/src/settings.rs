@@ -14,17 +14,19 @@ pub enum SettingsSection {
     Browsing,
     Recent,
     Associations,
+    Cache,
     About,
 }
 
 impl SettingsSection {
     /// Navigation order shown in the dialog's left column.
-    pub const ALL: [SettingsSection; 6] = [
+    pub const ALL: [SettingsSection; 7] = [
         SettingsSection::Interface,
         SettingsSection::Interaction,
         SettingsSection::Browsing,
         SettingsSection::Recent,
         SettingsSection::Associations,
+        SettingsSection::Cache,
         SettingsSection::About,
     ];
 
@@ -36,6 +38,7 @@ impl SettingsSection {
             Self::Browsing => "浏览",
             Self::Recent => "最近打开",
             Self::Associations => "文件关联",
+            Self::Cache => "缓存",
             Self::About => "关于",
         }
     }
@@ -48,6 +51,7 @@ impl SettingsSection {
             Self::Browsing => "浏览",
             Self::Recent => "最近打开",
             Self::Associations => "默认查看器",
+            Self::Cache => "缓存与空间",
             Self::About => "关于秒看",
         }
     }
@@ -212,13 +216,15 @@ mod tests {
                 section.label()
             );
         }
-        assert_eq!(SettingsSection::ALL.len(), 6);
+        assert_eq!(SettingsSection::ALL.len(), 7);
         for section in SettingsSection::ALL {
             assert_eq!(section.next().prev(), section);
             assert_eq!(section.prev().next(), section);
         }
         assert_eq!(SettingsSection::Interface.prev(), SettingsSection::About);
         assert_eq!(SettingsSection::About.next(), SettingsSection::Interface);
+        assert_eq!(SettingsSection::Cache.next(), SettingsSection::About);
+        assert_eq!(SettingsSection::Cache.prev(), SettingsSection::Associations);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod batch;
 pub mod cache;
+pub mod cache_policy;
 pub mod decode;
 pub mod edit;
 pub mod exif;
@@ -33,6 +34,12 @@ pub use analysis::{
 pub use cache::{
     DEFAULT_CACHE_QUOTA_BYTES, RawTileDecoder, RegionDecoder, TileCache, TileData, TileDecoder,
     TileGrid,
+};
+pub use cache_policy::{
+    CACHE_BUDGET_SCHEMA, CacheBudgets, CacheEvictionReport, CacheKind, CachePurge, CacheStats,
+    CategoryStats, DEFAULT_INDEX_CAP_BYTES, DEFAULT_THUMBS_CAP_BYTES, DEFAULT_TILE_TTL_SECS,
+    DEFAULT_TILES_CAP_BYTES, THUMBS_DIR, cache_root, cache_stats, disk_thumbnail_path,
+    enforce_budgets, enforce_tiles_budget, purge_cache, safe_thumb_key, write_disk_thumbnail,
 };
 pub use decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 pub use edit::{
