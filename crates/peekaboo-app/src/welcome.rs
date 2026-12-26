@@ -233,10 +233,12 @@ pub fn open_error_guidance(error: &str) -> ErrorGuidance {
 /// Short, product-facing bottom hint for the welcome state. Never contains CLI
 /// flags, `0 / 0` strip counters or image-edit shortcuts.
 pub fn welcome_hint(has_recents: bool) -> &'static str {
-    if has_recents {
-        "⌘O 打开 · ⌘, 设置 · 也可把图片或文件夹拖进窗口"
-    } else {
-        "把图片或文件夹拖进窗口 · ⌘O 打开 · ⌘, 设置"
+    let macos = cfg!(target_os = "macos");
+    match (macos, has_recents) {
+        (true, true) => "⌘O 打开 · ⌘, 设置 · 也可把图片或文件夹拖进窗口",
+        (true, false) => "把图片或文件夹拖进窗口 · ⌘O 打开 · ⌘, 设置",
+        (false, true) => "Ctrl+O 打开 · Ctrl+, 设置 · 也可把图片或文件夹拖进窗口",
+        (false, false) => "把图片或文件夹拖进窗口 · Ctrl+O 打开 · Ctrl+, 设置",
     }
 }
 

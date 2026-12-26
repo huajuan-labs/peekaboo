@@ -97,7 +97,11 @@ pub const SCROLL_MODES: [Choice<ScrollMode>; 3] = [
     Choice {
         value: ScrollMode::Smart,
         label: ScrollMode::Smart.short_label(),
-        detail: "滚轮 / 双指滚动切换图片；按住 ⌘ 滚动缩放",
+        detail: if cfg!(target_os = "macos") {
+            "滚轮 / 双指滚动切换图片；按住 Ctrl 或 ⌘ 滚动缩放"
+        } else {
+            "滚轮 / 双指滚动切换图片；按住 Ctrl 滚动缩放"
+        },
     },
     Choice {
         value: ScrollMode::Zoom,

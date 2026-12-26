@@ -65,6 +65,9 @@ pub enum Command {
     WorkspaceSimple,
     WorkspaceBrowse,
     ToggleSourceTree,
+    /// Esc: close transient overlays, cancel an active edit tool or leave immersive
+    /// fullscreen. Never quits the application.
+    Dismiss,
     Quit,
 }
 
@@ -420,9 +423,88 @@ impl Command {
             "x" => Some(Command::ClearEdits),
             "e" => Some(Command::ExportEdited),
             "," => Some(Command::OpenSettings),
-            "escape" => Some(Command::Quit),
+            "escape" => Some(Command::Dismiss),
             _ => None,
         }
+    }
+
+    /// Maps a key press without ⌘/Ctrl/Alt to a viewer command.
+    ///
+    /// Menu-bound or OS shortcuts (`secondary-*`, Ctrl/Alt combos) are handled by key
+    /// bindings or the OS and must never fall through to bare-key actions such as `S`
+    /// (toggle strip) or `E` (export copy). Shift is allowed so uppercase `F`/`G`/`N`/`Z`
+    /// still reach their Shift+key commands.
+    pub fn from_bare_key(
+        key: &str,
+        key_char: Option<&str>,
+        platform: bool,
+        control: bool,
+        alt: bool,
+    ) -> Option<Self> {
+        if platform || control || alt {
+            return None;
+        }
+        Self::from_key(key).or_else(|| key_char.and_then(Self::from_key))
+    }
+}
+
+/// Renders a shortcut glyph string (e.g. `⌥T`, `⇧⌘Z`) for the current platform.
+/// macOS keeps symbol glyphs; other platforms use `Ctrl+` / `Alt+` / `Shift+` text.
+pub fn platform_key_label(key: &str) -> String {
+    platform_key_label_for(key, cfg!(target_os = "macos"))
+}
+
+fn platform_key_label_for(key: &str, macos: bool) -> String {
+    if macos {
+        return key.to_string();
+    }
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut rest = key;
+    loop {
+        if let Some(r) = rest.strip_prefix('⌘') {
+            ctrl = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix('⌥') {
+            alt = true;
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix('⇧') {
+            shift = true;
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    let mut out = String::new();
+    if ctrl {
+        out.push_str("Ctrl+");
+    }
+    if alt {
+        out.push_str("Alt+");
+    }
+    if shift {
+        out.push_str("Shift+");
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Label for the primary (menu) modifier: `⌘` on macOS, `Ctrl+` elsewhere.
+pub const fn primary_mod_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl+"
+    }
+}
+
+/// Label for primary modifier + Shift: `⇧⌘` on macOS, `Ctrl+Shift+` elsewhere.
+pub const fn shift_primary_mod_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⇧⌘"
+    } else {
+        "Ctrl+Shift+"
     }
 }
 
@@ -662,8 +744,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         key: "Esc",
-        label: "关闭",
-        command: Command::Quit,
+        label: "关闭浮层 / 取消编辑 / 退出全屏",
+        command: Command::Dismiss,
     },
 ];
 
@@ -1408,6 +1490,7 @@ impl ShellState {
     pub fn apply(&mut self, command: Command) -> bool {
         match command {
             Command::Quit
+            | Command::Dismiss
             | Command::OpenSettings
             | Command::WorkspaceSimple
             | Command::WorkspaceBrowse
@@ -1552,6 +1635,7 @@ impl ShellState {
             | Command::WorkspaceSimple
             | Command::WorkspaceBrowse
             | Command::ToggleSourceTree
+            | Command::Dismiss
             | Command::Quit => unreachable!("handled above"),
         }
         self.viewport.clamp_center(
@@ -2243,13 +2327,15 @@ mod tests {
             Command::WorkspaceSimple,
             Command::WorkspaceBrowse,
             Command::ToggleSourceTree,
-            Command::Quit,
+            Command::Dismiss,
         ] {
             assert!(
                 SHORTCUTS.iter().any(|shortcut| shortcut.command == command),
                 "{command:?} has no discoverable shortcut"
             );
         }
+        // Quit is intentionally not a single key: it lives in the app menu (⌘Q / Ctrl+Q).
+        assert!(!SHORTCUTS.iter().any(|s| s.command == Command::Quit));
         assert_eq!(Command::from_key("space"), Some(Command::Fit));
         assert_eq!(Command::from_key("1"), Some(Command::ActualSize));
         assert_eq!(Command::from_key("="), Some(Command::ZoomIn));
@@ -2264,8 +2350,68 @@ mod tests {
         assert_eq!(Command::from_key("]"), Some(Command::NextThumbnail));
         assert_eq!(Command::from_key("tab"), Some(Command::ToggleSidebar));
         assert_eq!(Command::from_key(","), Some(Command::OpenSettings));
-        assert_eq!(Command::from_key("escape"), Some(Command::Quit));
+        assert_eq!(Command::from_key("escape"), Some(Command::Dismiss));
         assert_eq!(Command::from_key("q"), None);
+    }
+
+    #[test]
+    fn bare_key_guard_blocks_platform_ctrl_and_alt_combos() {
+        // Plain keys and Shift-uppercase keys still work.
+        assert_eq!(
+            Command::from_bare_key("s", Some("s"), false, false, false),
+            Some(Command::ToggleStrip)
+        );
+        assert_eq!(
+            Command::from_bare_key("F", Some("F"), false, false, false),
+            Some(Command::ToggleFullscreen)
+        );
+        assert_eq!(
+            Command::from_bare_key("=", Some("+"), false, false, false),
+            Some(Command::ZoomIn)
+        );
+        // Unbound ⌘/Ctrl combinations must not fall through to bare-key actions.
+        for (key, ch) in [
+            ("s", "s"),
+            ("p", "p"),
+            ("w", "w"),
+            ("f", "f"),
+            ("g", "g"),
+            ("t", "t"),
+            ("c", "c"),
+            ("e", "e"),
+            ("x", "x"),
+        ] {
+            assert_eq!(
+                Command::from_bare_key(key, Some(ch), true, false, false),
+                None,
+                "platform+{key} must not trigger a bare command"
+            );
+            assert_eq!(
+                Command::from_bare_key(key, Some(ch), false, true, false),
+                None,
+                "ctrl+{key} must not trigger a bare command"
+            );
+            assert_eq!(
+                Command::from_bare_key(key, Some(ch), false, false, true),
+                None,
+                "alt+{key} must not trigger a bare command"
+            );
+        }
+        assert_eq!(
+            Command::from_bare_key("escape", None, true, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn platform_key_labels_translate_glyphs_off_macos() {
+        assert_eq!(platform_key_label_for("⌥1", true), "⌥1");
+        assert_eq!(platform_key_label_for("⇧Z", true), "⇧Z");
+        assert_eq!(platform_key_label_for("⌥1", false), "Alt+1");
+        assert_eq!(platform_key_label_for("⇧B", false), "Shift+B");
+        assert_eq!(platform_key_label_for("⇧⌘Z", false), "Ctrl+Shift+Z");
+        assert_eq!(platform_key_label_for("Esc", false), "Esc");
+        assert_eq!(platform_key_label_for(",", false), ",");
     }
 
     #[test]

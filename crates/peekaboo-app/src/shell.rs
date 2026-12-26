@@ -39,8 +39,8 @@ use crate::source_tree::{SourceTree, TreeRow};
 use crate::state::zoom_factor_from_magnification;
 use crate::state::{
     Command, Grouping, OverlayInputs, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition,
-    Workspace, scroll_navigation_step, strip_scan_summary, titlebar_subtitle,
-    zoom_factor_from_scroll,
+    Workspace, platform_key_label, primary_mod_label, scroll_navigation_step,
+    shift_primary_mod_label, strip_scan_summary, titlebar_subtitle, zoom_factor_from_scroll,
 };
 use crate::theme;
 use crate::welcome;
@@ -372,6 +372,7 @@ struct ShellView {
     bench_started: bool,
     bench_started_at: Option<Instant>,
     strip_scroll: ScrollHandle,
+    sidebar_scroll: ScrollHandle,
     /// GPU textures for cached strip thumbnails, keyed by core cache entry key.
     thumb_images: HashMap<u64, Arc<RenderImage>>,
     /// Strip indices with a background decode in flight.
@@ -480,6 +481,7 @@ impl ShellView {
             bench_started: false,
             bench_started_at: None,
             strip_scroll: ScrollHandle::new(),
+            sidebar_scroll: ScrollHandle::new(),
             thumb_images: HashMap::new(),
             pending_thumbs: HashSet::new(),
             failed_thumbs: HashSet::new(),
@@ -1021,6 +1023,10 @@ impl ShellView {
             }
             _ => {}
         }
+        if command == Command::Dismiss {
+            self.dismiss_transient(window, cx);
+            return;
+        }
         if command == Command::OpenSettings {
             self.toggle_settings(cx);
             return;
@@ -1056,20 +1062,17 @@ impl ShellView {
             return;
         }
         if command == Command::Quit {
-            if self.state.immersive() {
-                window.toggle_fullscreen();
-                self.state.set_immersive(false);
-                self.immersive_reveal = false;
-                self.immersive_reveal_hold_until = None;
-                self.immersive_toggle_at = Some(Instant::now());
-                cx.notify();
-                return;
-            }
             self.sync_prefs(window);
             cx.quit();
             return;
         }
         if self.state.apply(command) {
+            if command == Command::ClearEdits {
+                self.edit_message = Some(format!(
+                    "已清除全部编辑 · 按 Z 或 {}Z 撤销",
+                    primary_mod_label()
+                ));
+            }
             if matches!(
                 command,
                 Command::ToggleStrip
@@ -2020,59 +2023,50 @@ impl ShellView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // The settings dialog is modal: Esc closes it, arrows/Tab switch sections and
-        // viewer shortcuts never fire behind it (UX-02).
+        let mods = event.keystroke.modifiers;
+        let bare_mods = !mods.platform && !mods.control && !mods.alt;
+        // The settings dialog is modal: Esc closes it, unmodified arrows/Tab switch
+        // sections and viewer shortcuts never fire behind it (UX-02).
         if self.settings_open {
-            let comma =
-                event.keystroke.key == "," || event.keystroke.key_char.as_deref() == Some(",");
+            let comma = bare_mods
+                && (event.keystroke.key == "," || event.keystroke.key_char.as_deref() == Some(","));
             if event.keystroke.key == "escape" || comma {
-                self.close_settings(cx);
+                self.dismiss_transient(window, cx);
                 return;
             }
-            match event.keystroke.key.as_str() {
-                "down" | "right" | "tab" => {
-                    self.settings_section = self.settings_section.next();
-                    cx.notify();
+            if bare_mods {
+                match event.keystroke.key.as_str() {
+                    "down" | "right" | "tab" => {
+                        self.settings_section = self.settings_section.next();
+                        cx.notify();
+                    }
+                    "up" | "left" => {
+                        self.settings_section = self.settings_section.prev();
+                        cx.notify();
+                    }
+                    _ => {}
                 }
-                "up" | "left" => {
-                    self.settings_section = self.settings_section.prev();
-                    cx.notify();
-                }
-                _ => {}
             }
             return;
         }
-        if event.keystroke.key == "?" || event.keystroke.key_char.as_deref() == Some("?") {
+        if bare_mods
+            && (event.keystroke.key == "?" || event.keystroke.key_char.as_deref() == Some("?"))
+        {
             self.trigger_shortcuts_hint(cx);
             return;
         }
-        if event.keystroke.key == "escape" && self.shortcuts_hint_active() {
-            self.shortcuts_hint_until = None;
-            cx.notify();
+        if bare_mods
+            && event.keystroke.key == "enter"
+            && self.edit_tool == Some(EditTool::Crop)
+            && self.edit_selection.is_some()
+        {
+            self.apply_pending_crop(window, cx);
             return;
         }
-        if self.edit_tool.is_some() || self.state.pending_crop_overlay.is_some() {
-            if event.keystroke.key == "escape" {
-                self.cancel_edit_tool(cx);
-                return;
-            }
-            if event.keystroke.key == "enter"
-                && self.edit_tool == Some(EditTool::Crop)
-                && self.edit_selection.is_some()
-            {
-                self.apply_pending_crop(window, cx);
-                return;
-            }
-        }
-        let command = Command::from_key(event.keystroke.key.as_str()).or_else(|| {
-            event
-                .keystroke
-                .key_char
-                .as_deref()
-                .and_then(Command::from_key)
-        });
         // ⌥1 / ⌥2 / ⌥T fallback when menu key bindings are not active (e.g. non-macOS menus).
-        if event.keystroke.modifiers.alt
+        if mods.alt
+            && !mods.platform
+            && !mods.control
             && let Some(command) = match event.keystroke.key.as_str() {
                 "1" => Some(Command::WorkspaceSimple),
                 "2" => Some(Command::WorkspaceBrowse),
@@ -2083,7 +2077,13 @@ impl ShellView {
             self.dispatch(command, window, cx);
             return;
         }
-        if let Some(command) = command {
+        if let Some(command) = Command::from_bare_key(
+            event.keystroke.key.as_str(),
+            event.keystroke.key_char.as_deref(),
+            mods.platform,
+            mods.control,
+            mods.alt,
+        ) {
             self.dispatch(command, window, cx);
         }
     }
@@ -2636,6 +2636,18 @@ impl ShellView {
                 .into_any_element();
         }
         if self.state.scan_scope() == ScanScope::Library {
+            if !cfg!(target_os = "macos") {
+                return div()
+                    .flex()
+                    .items_center()
+                    .h(px(theme::CONTROL_LG))
+                    .px(px(theme::SPACE_2))
+                    .rounded_sm()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .child("全盘图库仅支持 macOS")
+                    .into_any_element();
+            }
             return div()
                 .id("titlebar-scan-refresh")
                 .flex()
@@ -2703,7 +2715,11 @@ impl ShellView {
             .bg(rgb(theme::BG_PANEL))
             .border_b_1()
             .border_color(rgb(theme::BORDER_SUBTLE))
-            .pl(px(theme::TRAFFIC_LIGHT_INSET))
+            .pl(px(if cfg!(target_os = "macos") {
+                theme::TRAFFIC_LIGHT_INSET
+            } else {
+                theme::SPACE_4
+            }))
             .pr(px(theme::SPACE_4))
             .child(
                 div()
@@ -2711,8 +2727,14 @@ impl ShellView {
                     .flex_row()
                     .items_center()
                     .gap(px(theme::SPACE_3))
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
                     .child(
                         div()
+                            .min_w(px(0.0))
+                            .flex_shrink()
+                            .overflow_hidden()
                             .text_size(px(theme::TYPE_BODY))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme::TEXT_PRIMARY))
@@ -2720,6 +2742,7 @@ impl ShellView {
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(theme::TEXT_SECONDARY))
                             .child(subtitle),
@@ -2730,6 +2753,7 @@ impl ShellView {
                     .flex()
                     .flex_row()
                     .items_center()
+                    .flex_shrink_0()
                     .gap(px(theme::SPACE_2))
                     .child(self.workspace_switch(cx))
                     .child(
@@ -3539,7 +3563,11 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(theme::TEXT_TERTIARY))
-                            .child("本地 Apple Vision 识别 · 点击后运行"),
+                            .child(if cfg!(target_os = "macos") {
+                                "本地 Apple Vision 识别 · 点击后运行"
+                            } else {
+                                "本地 Windows OCR 识别 · 点击后运行"
+                            }),
                     );
                 }
                 OcrPanelState::Running => {
@@ -3714,6 +3742,33 @@ impl ShellView {
         self.state.set_pending_crop_overlay(None);
         self.edit_message = None;
         cx.notify();
+    }
+
+    /// Esc semantics: peel back one transient layer at a time (settings dialog, shortcut
+    /// hint, active edit tool / pending crop, immersive fullscreen) and otherwise do
+    /// nothing. Quitting the app is only via the app menu / `secondary-q` / close window.
+    fn dismiss_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.close_settings(cx);
+            return;
+        }
+        if self.shortcuts_hint_active() {
+            self.shortcuts_hint_until = None;
+            cx.notify();
+            return;
+        }
+        if self.edit_tool.is_some() || self.state.pending_crop_overlay.is_some() {
+            self.cancel_edit_tool(cx);
+            return;
+        }
+        if self.state.immersive() {
+            window.toggle_fullscreen();
+            self.state.set_immersive(false);
+            self.immersive_reveal = false;
+            self.immersive_reveal_hold_until = None;
+            self.immersive_toggle_at = Some(Instant::now());
+            cx.notify();
+        }
     }
 
     fn apply_pending_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4108,14 +4163,14 @@ impl ShellView {
             .gap(px(theme::SPACE_2))
             .child(self.sidebar_action(
                 "edit-undo",
-                "撤销 ⌘Z",
+                format!("撤销 {}Z", primary_mod_label()),
                 self.state.can_undo_edit(),
                 cx,
                 |this, window, cx| this.dispatch(Command::UndoEdit, window, cx),
             ))
             .child(self.sidebar_action(
                 "edit-redo",
-                "重做 ⇧⌘Z",
+                format!("重做 {}Z", shift_primary_mod_label()),
                 self.state.can_redo_edit(),
                 cx,
                 |this, window, cx| this.dispatch(Command::RedoEdit, window, cx),
@@ -4518,23 +4573,21 @@ impl ShellView {
         }
 
         if overlay_plan.shortcut_hint {
+            let undo_hint = format!("{}Z 撤销", primary_mod_label());
             let hint = match self.edit_tool {
-                Some(EditTool::Crop) => {
-                    "裁剪：在图片上拖拽框选 · Enter / 点「应用裁剪」确认 · Esc 取消 · ⌘Z 撤销"
-                        .to_string()
-                }
+                Some(EditTool::Crop) => format!(
+                    "裁剪：在图片上拖拽框选 · Enter / 点「应用裁剪」确认 · Esc 取消 · {undo_hint}"
+                ),
                 Some(EditTool::Mosaic) => format!(
                     "马赛克（{}档 · U 换粗细）：拖拽区域松手打码 · 文字/密码请改用 B 黑条遮挡 · Esc 退出",
                     self.state.mosaic_level().label()
                 ),
-                Some(EditTool::Redact(RedactColor::Black)) => {
-                    "黑条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · ⌘Z 撤销"
-                        .to_string()
-                }
-                Some(EditTool::Redact(RedactColor::White)) => {
-                    "白条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · ⌘Z 撤销"
-                        .to_string()
-                }
+                Some(EditTool::Redact(RedactColor::Black)) => format!(
+                    "黑条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · {undo_hint}"
+                ),
+                Some(EditTool::Redact(RedactColor::White)) => format!(
+                    "白条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · {undo_hint}"
+                ),
                 None => "空格适应 · 1 原尺寸 · R 旋转 · C 裁剪 · M 马赛克 · B 黑条 · Tab 详情 · Esc 隐藏提示"
                     .to_string(),
             };
@@ -4651,7 +4704,7 @@ impl ShellView {
                         .text_color(rgb(theme::TEXT_SECONDARY))
                         .child(shortcut.label),
                 )
-                .child(keycap(shortcut.key))
+                .child(keycap(platform_key_label(shortcut.key)))
         });
 
         let settings_body = div()
@@ -4727,15 +4780,28 @@ impl ShellView {
             .bg(rgb(theme::BG_PANEL))
             .border_l_1()
             .border_color(rgb(theme::BORDER_SUBTLE))
-            .p(px(theme::SPACE_4))
-            .gap(px(theme::SPACE_5))
-            .children(sections)
-            .child(div().flex_1())
+            .pt(px(theme::SPACE_4))
+            .px(px(theme::SPACE_4))
+            .pb(px(theme::SPACE_3))
+            .gap(px(theme::SPACE_3))
+            .child(
+                div()
+                    .id("sidebar-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_5))
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .children(sections),
+            )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
+                    .flex_shrink_0()
                     .gap(px(theme::SPACE_2))
                     .child(
                         div()
@@ -4747,7 +4813,7 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(theme::TEXT_TERTIARY))
-                            .child("只读模式 · AI 侧车未启用"),
+                            .child("原图只读 · 修改导出为副本"),
                     ),
             )
     }
@@ -5479,12 +5545,14 @@ fn info_row(label: impl Into<String>, value: String) -> impl IntoElement {
         )
 }
 
-fn keycap(key: &'static str) -> impl IntoElement {
+fn keycap(key: impl Into<String>) -> impl IntoElement {
+    let key: String = key.into();
     div()
         .flex()
         .items_center()
         .justify_center()
         .h(px(theme::CONTROL_XS))
+        .flex_shrink_0()
         .px(px(theme::SPACE_2))
         .rounded_sm()
         .bg(rgb(theme::BG_CONTROL))
