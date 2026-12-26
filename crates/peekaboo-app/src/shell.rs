@@ -376,9 +376,9 @@ struct ShellView {
     /// GPU textures for cached strip thumbnails, keyed by core cache entry key.
     thumb_images: HashMap<u64, Arc<RenderImage>>,
     /// Strip indices with a background decode in flight.
-    pending_thumbs: HashSet<usize>,
+    pending_thumbs: HashSet<PathBuf>,
     /// Strip indices whose decode failed or did not fit the cache (no retry loop).
-    failed_thumbs: HashSet<usize>,
+    failed_thumbs: HashSet<(PathBuf, u32)>,
     /// Folder and scan scope for which a scan is already in flight (prevents duplicates).
     strip_requested: Option<(PathBuf, ScanScope)>,
     /// Bumped for every new folder scan so stale async results are ignored.
@@ -446,7 +446,6 @@ struct ShellView {
     export_in_flight: bool,
     /// Note shown when missing recent entries were pruned (OPEN-03).
     recent_note: Option<String>,
-    last_recent_prune: Option<Instant>,
     /// 36 px recent-entry thumbnails decoded on the background executor (UX-04).
     recent_thumbs: HashMap<PathBuf, Arc<RenderImage>>,
     pending_recent_thumbs: HashSet<PathBuf>,
@@ -521,7 +520,6 @@ impl ShellView {
             edit_message: None,
             export_in_flight: false,
             recent_note: None,
-            last_recent_prune: None,
             recent_thumbs: HashMap::new(),
             pending_recent_thumbs: HashSet::new(),
             failed_recent_thumbs: HashSet::new(),
@@ -617,29 +615,35 @@ impl ShellView {
 
     /// Records an opened file or folder in the local recent list (OPEN-03).
     fn record_recent_path(&mut self, path: &Path) {
-        if self.prefs.record_recent(path.to_path_buf()) {
+        if path.as_os_str().is_empty() {
+            return;
+        }
+        self.prefs.record_recent(path.to_path_buf());
+        if let Err(err) = self.prefs.save() {
+            eprintln!("peekaboo-gui: could not save recent list: {err}");
+        }
+        self.recent_note = None;
+        self.confirm_clear_recent = false;
+    }
+
+    /// Explicit single-entry removal; missing entries stay visible until the user
+    /// removes them instead of vanishing on a background timer.
+    fn remove_recent_entry(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.prefs.remove_recent(path) {
+            self.recent_thumbs.remove(path);
             if let Err(err) = self.prefs.save() {
                 eprintln!("peekaboo-gui: could not save recent list: {err}");
             }
-            self.recent_note = None;
-            self.confirm_clear_recent = false;
         }
+        self.recent_note = None;
+        self.confirm_clear_recent = false;
+        cx.notify();
     }
 
-    /// Throttled check for recently opened paths that have since been deleted.
-    fn prune_recent_if_needed(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
-        if self
-            .last_recent_prune
-            .is_some_and(|last| now.duration_since(last) < Duration::from_secs(5))
-        {
-            return;
-        }
-        self.last_recent_prune = Some(now);
-        let dropped = self.prefs.prune_missing_recent();
-        if dropped > 0 {
-            self.recent_note = Some(format!("已自动忽略 {dropped} 条已删除的最近项"));
-            let _ = self.prefs.save();
+    /// Clears failed thumbnail markers so the next render pass retries decoding them.
+    fn retry_failed_thumbnails(&mut self, cx: &mut Context<Self>) {
+        if !self.failed_thumbs.is_empty() {
+            self.failed_thumbs.clear();
             cx.notify();
         }
     }
@@ -1916,26 +1920,35 @@ impl ShellView {
                 }
                 continue;
             }
-            if self.pending_thumbs.contains(&index) || self.failed_thumbs.contains(&index) {
-                continue;
-            }
+            // Keyed by stable path (and pixel size for failures), never by strip index:
+            // grouping/sorting shifts indices, and a size change must re-try failures.
             let Some(path) = self.state.strip().and_then(|strip| strip.path(index)) else {
                 continue;
             };
-            self.pending_thumbs.insert(index);
+            if self.pending_thumbs.contains(&path)
+                || self.failed_thumbs.contains(&(path.clone(), thumb_px))
+            {
+                continue;
+            }
+            self.pending_thumbs.insert(path.clone());
             let epoch = self.strip_epoch;
             let task = cx.spawn(async move |this, cx| {
+                let decode_path = path.clone();
                 let decoded = cx
                     .background_executor()
                     .spawn(async move {
-                        codec_bridge::thumbnail_rgba(&path, thumb_px, DecodeLimits::default())
+                        codec_bridge::thumbnail_rgba(
+                            &decode_path,
+                            thumb_px,
+                            DecodeLimits::default(),
+                        )
                     })
                     .await;
                 this.update(cx, |view, cx| {
                     if view.strip_epoch != epoch {
                         return;
                     }
-                    view.pending_thumbs.remove(&index);
+                    view.pending_thumbs.remove(&path);
                     match decoded {
                         Ok(image) => {
                             let stored = view.state.strip_mut().and_then(|strip| {
@@ -1951,12 +1964,14 @@ impl ShellView {
                                     .strip()
                                     .is_some_and(|strip| strip.thumb_px() == thumb_px)
                                 {
-                                    view.failed_thumbs.insert(index);
+                                    view.failed_thumbs.insert((path, thumb_px));
                                 }
+                            } else {
+                                view.failed_thumbs.remove(&(path, thumb_px));
                             }
                         }
                         Err(_) => {
-                            view.failed_thumbs.insert(index);
+                            view.failed_thumbs.insert((path, thumb_px));
                         }
                     }
                     cx.notify();
@@ -3184,7 +3199,7 @@ impl ShellView {
         }
         vec![self.settings_card(
             "最近打开",
-            Some("只保存在本机；点击条目可直接打开。"),
+            Some("只保存在本机；点击条目打开，点右侧 × 移除单条；失效记录不再自动删除。"),
             children,
         )]
     }
@@ -3924,7 +3939,8 @@ impl ShellView {
             .enumerate()
             .map(|(index, path)| {
                 let path = path.clone();
-                let label = welcome::recent_row_label(&path, now, home.as_deref());
+                let opened_at = self.prefs.recent_opened_time(&path);
+                let label = welcome::recent_row_label(&path, opened_at, now, home.as_deref());
                 let thumb: AnyElement = match self.recent_thumbs.get(&path) {
                     Some(image) => img(image.clone())
                         .w(px(theme::RECENT_THUMBNAIL))
@@ -3941,52 +3957,90 @@ impl ShellView {
                         .border_color(rgb(theme::BORDER_SUBTLE))
                         .into_any_element(),
                 };
+                let remove_path = path.clone();
                 div()
-                    .id(("recent-open", index))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(theme::SPACE_2))
+                    .gap(px(theme::SPACE_1))
                     .w_full()
-                    .h(px(theme::RECENT_ROW_HEIGHT))
-                    .px(px(theme::SPACE_2))
-                    .rounded_md()
-                    .bg(rgb(theme::BG_CONTROL))
-                    .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                    .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
-                    .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
-                        this.settings_open = false;
-                        this.confirm_clear_recent = false;
-                        this.handle_open_paths(vec![path.clone()], cx);
-                    }))
-                    .child(thumb)
                     .child(
                         div()
+                            .id(("recent-open", index))
                             .flex()
-                            .flex_col()
-                            .min_w(px(0.0))
+                            .flex_row()
+                            .items_center()
                             .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(theme::SPACE_2))
+                            .h(px(theme::RECENT_ROW_HEIGHT))
+                            .px(px(theme::SPACE_2))
+                            .rounded_md()
+                            .bg(rgb(theme::BG_CONTROL))
+                            .border_1()
+                            .border_color(rgb(if label.missing {
+                                theme::BORDER_STRONG
+                            } else {
+                                theme::BORDER_SUBTLE
+                            }))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                                this.settings_open = false;
+                                this.confirm_clear_recent = false;
+                                this.handle_open_paths(vec![path.clone()], cx);
+                            }))
+                            .child(thumb)
                             .child(
                                 div()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_size(px(theme::TYPE_CAPTION))
-                                    .text_color(rgb(theme::TEXT_PRIMARY))
-                                    .child(label.name),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_size(px(theme::TYPE_MICRO))
-                                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                                    .child(label.subtitle),
+                                    .flex()
+                                    .flex_col()
+                                    .min_w(px(0.0))
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_size(px(theme::TYPE_CAPTION))
+                                            .text_color(rgb(if label.missing {
+                                                theme::TEXT_SECONDARY
+                                            } else {
+                                                theme::TEXT_PRIMARY
+                                            }))
+                                            .child(label.name),
+                                    )
+                                    .child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .text_size(px(theme::TYPE_MICRO))
+                                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                                            .child(label.subtitle),
+                                    ),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id(("recent-remove", index))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(theme::CONTROL_XS))
+                            .h(px(theme::RECENT_ROW_HEIGHT))
+                            .flex_shrink_0()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_size(px(theme::TYPE_BODY))
+                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                                this.remove_recent_entry(&remove_path, cx);
+                            }))
+                            .child("×"),
                     )
                     .into_any_element()
             })
@@ -4862,7 +4916,7 @@ impl ShellView {
         } else {
             div().into_any_element()
         };
-        let label = div()
+        let mut label = div()
             .flex()
             .flex_col()
             .gap(px(theme::SPACE_1))
@@ -4881,6 +4935,28 @@ impl ShellView {
                     .text_color(rgb(theme::TEXT_TERTIARY))
                     .child(count),
             );
+        if !self.failed_thumbs.is_empty() {
+            label = label.child(
+                div()
+                    .id("thumb-retry-failed")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(theme::CONTROL_XS))
+                    .rounded_sm()
+                    .bg(rgb(theme::BG_CONTROL))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_STRONG))
+                    .cursor_pointer()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
+                        this.retry_failed_thumbnails(cx);
+                    }))
+                    .child(format!("重试失败 {}", self.failed_thumbs.len())),
+            );
+        }
 
         let viewport_len = self.strip_viewport(win_w, win_h);
         let extent = Self::strip_extent();
@@ -4891,12 +4967,17 @@ impl ShellView {
                 let total_len = strip.len() as f32 * extent;
                 let selected = strip.selected();
                 let cross_center = (theme::THUMBNAIL_STRIP_HEIGHT - theme::THUMBNAIL_SIZE) / 2.0;
+                let thumb_px = strip.thumb_px();
                 let mut items: Vec<AnyElement> = Vec::new();
                 for index in range.clone() {
                     let image = strip
                         .entry_key(index)
                         .and_then(|key| self.thumb_images.get(&key).cloned());
                     let is_selected = selected == Some(index);
+                    let is_failed = image.is_none()
+                        && strip.path(index).is_some_and(|path| {
+                            self.failed_thumbs.contains(&(path.to_path_buf(), thumb_px))
+                        });
                     let thumb: AnyElement = match image {
                         Some(image) => div()
                             .size_full()
@@ -4904,10 +4985,38 @@ impl ShellView {
                             .overflow_hidden()
                             .child(img(image).size_full().object_fit(ObjectFit::Cover))
                             .into_any_element(),
+                        None if is_failed => div()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(theme::RADIUS_SM))
+                            .bg(rgb(theme::BG_PANEL))
+                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .child(
+                                div()
+                                    .text_size(px(theme::TYPE_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("!"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(theme::TYPE_MICRO))
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("失败"),
+                            )
+                            .into_any_element(),
                         None => div()
                             .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .rounded(px(theme::RADIUS_SM))
                             .bg(rgb(theme::BG_CONTROL))
+                            .text_size(px(theme::TYPE_BODY))
+                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .child("…")
                             .into_any_element(),
                     };
                     let mut item = div()
@@ -4918,6 +5027,8 @@ impl ShellView {
                         .border_2()
                         .border_color(rgb(if is_selected {
                             theme::ACCENT
+                        } else if is_failed {
+                            theme::BORDER_STRONG
                         } else {
                             theme::BG_PANEL
                         }))
@@ -5189,7 +5300,6 @@ fn file_url_to_path(url: &str) -> Option<PathBuf> {
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.prune_recent_if_needed(cx);
         self.apply_pending_magnify();
         if let Some(queue) = &self.os_open_paths {
             let paths = std::mem::take(&mut *queue.lock().expect("os open queue lock"));
