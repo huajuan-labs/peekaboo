@@ -15,10 +15,11 @@ Operational rules for human and AI contributors to Peekaboo (秒看). Product ha
 - Before pushing, check `git status` and sync with `origin/main`. On a non-fast-forward rejection, merge with `git merge --no-edit origin/main` and resolve conflicts; never rebase published commits or force-push. Stage only the files you changed — parallel agents may have uncommitted edits in the same worktree.
 - Do not rewrite git author history or change maintainer attribution in `NOTICE` / package manifests.
 
-## Worktree placement
+## Worktree placement and naming
 
 - All `git worktree` directories for parallel agents or feature branches **must live inside this repository** under `.worktrees/<name>` (e.g. `git worktree add -b wb/<id> .worktrees/<id>` from the repo root). Never use sibling paths outside the project such as `../Peekaboo-<id>`.
-- `.worktrees/` is gitignored; clean up a worktree with `git worktree remove .worktrees/<name>` once its branch is merged or abandoned, and keep only the files you changed staged when committing from the main worktree.
+- `<name>` must be lowercase kebab-case ASCII (`[a-z0-9]+(-[a-z0-9]+)*`) and equal to the branch short name after `wb/`. Backlog work uses the lowercased requirement id (`M1-22` → branch `wb/m1-22`, directory `.worktrees/m1-22`); cross-cutting streams use a short topic slug (`wb/infra` → `.worktrees/infra`). One active worktree per requirement id; no uppercase, underscores, spaces, non-ASCII or generic names (`tmp`, `test`, `copy`), and never claim a requirement whose backlog status is `done`.
+- `.worktrees/` is gitignored; clean up a worktree with `git worktree remove .worktrees/<name>` once its branch is merged or abandoned, and delete its merged/superseded `wb/*` branch. Keep only the files you changed staged when committing from the main worktree.
 
 ## Automation layers
 
