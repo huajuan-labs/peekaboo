@@ -7,6 +7,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::state::{
     DEFAULT_ZOOM_MAX_PCT, DEFAULT_ZOOM_MIN_PCT, Grouping, ScanScope, ScrollMode, StripPosition,
@@ -112,6 +113,9 @@ pub struct Preferences {
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
     /// Stored locally only; never uploaded or shared.
     pub recent: Vec<PathBuf>,
+    /// Unix-second open timestamps aligned with [`Self::recent`] (`0` = unknown for
+    /// legacy entries). Shown as "opened N ago" instead of the file's mtime.
+    pub recent_opened_at: Vec<u64>,
 }
 
 impl Preferences {
@@ -216,22 +220,30 @@ impl Preferences {
         changed
     }
 
-    /// Moves `path` to the front of the recent list, deduplicating and bounding it.
-    /// Returns `true` when the list changed.
+    /// Moves `path` to the front of the recent list, deduplicating and bounding it,
+    /// and refreshes its open timestamp. Returns `true` when the order/membership
+    /// changed (the timestamp is refreshed even when `path` was already first).
     pub fn record_recent(&mut self, path: PathBuf) -> bool {
+        self.record_recent_at(path, unix_now_secs())
+    }
+
+    /// Deterministic form of [`Self::record_recent`] with an explicit timestamp.
+    pub fn record_recent_at(&mut self, path: PathBuf, now_secs: u64) -> bool {
         if path.as_os_str().is_empty() {
             return false;
         }
+        self.normalise_recent_opened();
         let existing = self.recent.iter().position(|entry| entry == &path);
-        if existing == Some(0) && self.recent.len() <= MAX_RECENT {
-            return false;
-        }
+        let order_changed = !(existing == Some(0) && self.recent.len() <= MAX_RECENT);
         if let Some(index) = existing {
             self.recent.remove(index);
+            self.recent_opened_at.remove(index);
         }
         self.recent.insert(0, path);
+        self.recent_opened_at.insert(0, now_secs);
         self.recent.truncate(MAX_RECENT);
-        true
+        self.recent_opened_at.truncate(MAX_RECENT);
+        order_changed
     }
 
     /// Clears the recent list. Returns `true` when it was non-empty.
@@ -240,14 +252,30 @@ impl Preferences {
             return false;
         }
         self.recent.clear();
+        self.recent_opened_at.clear();
         true
     }
 
-    /// Drops recent entries that no longer exist locally. Returns the dropped count.
-    pub fn prune_missing_recent(&mut self) -> usize {
-        let before = self.recent.len();
-        self.recent.retain(|path| path.exists());
-        before - self.recent.len()
+    /// Removes a single recent entry (including missing ones). Returns `true` when removed.
+    pub fn remove_recent(&mut self, target: &Path) -> bool {
+        self.normalise_recent_opened();
+        let Some(index) = self.recent.iter().position(|path| path == target) else {
+            return false;
+        };
+        self.recent.remove(index);
+        self.recent_opened_at.remove(index);
+        true
+    }
+
+    /// Recorded open time of `path`, or `None` when unknown (legacy entries or untimed).
+    pub fn recent_opened_time(&self, path: &Path) -> Option<SystemTime> {
+        let index = self.recent.iter().position(|entry| entry == path)?;
+        let secs = self.recent_opened_at.get(index).copied().unwrap_or(0);
+        (secs > 0).then(|| UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    fn normalise_recent_opened(&mut self) {
+        self.recent_opened_at.resize(self.recent.len(), 0);
     }
 
     /// Resolves persisted values with explicit CLI overrides and built-in defaults.
@@ -346,6 +374,13 @@ impl Preferences {
                 .map(|path| json_string(&path.to_string_lossy()))
                 .collect();
             fields.push(format!("\"recent\": [{}]", items.join(", ")));
+            let times: Vec<String> = (0..self.recent.len().min(MAX_RECENT))
+                .map(|i| {
+                    let secs = self.recent_opened_at.get(i).copied().unwrap_or(0);
+                    format!("\"{secs}\"")
+                })
+                .collect();
+            fields.push(format!("\"recent_opened\": [{}]", times.join(", ")));
         }
         if fields.is_empty() {
             "{}\n".to_string()
@@ -601,6 +636,12 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "recent" => reader
                     .parse_string_array()
                     .map(|values| prefs.recent = normalise_recent(values)),
+                "recent_opened" => reader.parse_string_array().map(|values| {
+                    prefs.recent_opened_at = values
+                        .iter()
+                        .map(|value| value.parse::<u64>().unwrap_or(0))
+                        .collect();
+                }),
                 _ => reader.skip_value(),
             };
             if let Err(message) = result {
@@ -641,6 +682,7 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
     } else {
         Some(format!("ignored invalid fields: {}", warnings.join("; ")))
     };
+    prefs.normalise_recent_opened();
     Ok(LoadedPreferences { prefs, warning })
 }
 
@@ -659,6 +701,7 @@ fn is_known_key(key: &str) -> bool {
             | "workspace"
             | "window_bounds"
             | "recent"
+            | "recent_opened"
     )
 }
 
@@ -678,6 +721,13 @@ fn normalise_recent(entries: Vec<String>) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn json_string(value: &str) -> String {
@@ -1094,6 +1144,7 @@ mod tests {
                 height: 800.0,
             }),
             recent: vec![PathBuf::from("/tmp/a.png"), PathBuf::from("/tmp/b")],
+            recent_opened_at: vec![1_700_000_000, 0],
         }
     }
 
@@ -1156,16 +1207,57 @@ mod tests {
     }
 
     #[test]
-    fn prune_missing_recent_drops_deleted_paths_only() {
+    fn missing_recent_entries_stay_until_explicitly_removed() {
         let dir = TempDir::new("prune");
         let alive = dir.path().join("alive.png");
+        let gone = dir.path().join("gone.png");
         std::fs::write(&alive, b"png").unwrap();
-        let mut prefs = Preferences {
-            recent: vec![alive.clone(), dir.path().join("gone.png")],
-            ..Preferences::default()
-        };
-        assert_eq!(prefs.prune_missing_recent(), 1);
+        let mut prefs = Preferences::default();
+        assert!(prefs.record_recent_at(gone.clone(), 1_700_000_100));
+        assert!(prefs.record_recent_at(alive.clone(), 1_700_000_200));
+
+        // Missing entry stays after reload (no background pruning), marked only by mtime lookup at render.
+        prefs.save_to_dir(dir.path()).unwrap();
+        let loaded = Preferences::load_from_dir(dir.path()).prefs;
+        assert_eq!(loaded.recent, vec![alive.clone(), gone.clone()]);
+        assert_eq!(loaded.recent_opened_at, vec![1_700_000_200, 1_700_000_100]);
+        assert_eq!(
+            loaded.recent_opened_time(&gone),
+            Some(UNIX_EPOCH + Duration::from_secs(1_700_000_100))
+        );
+
+        // Re-recording an entry refreshes its open time without duplicating it.
+        let mut prefs = loaded;
+        assert!(prefs.record_recent_at(gone.clone(), 1_700_000_300));
+        assert_eq!(prefs.recent_opened_at[0], 1_700_000_300);
+        assert!(prefs.record_recent_at(alive.clone(), 1_700_000_400));
+        assert!(!prefs.record_recent_at(alive.clone(), 1_700_000_500));
+        assert_eq!(prefs.recent_opened_at, vec![1_700_000_500, 1_700_000_300]);
+
+        assert!(prefs.remove_recent(&gone));
+        assert!(!prefs.remove_recent(&gone));
         assert_eq!(prefs.recent, vec![alive]);
+        assert_eq!(prefs.recent_opened_at, vec![1_700_000_500]);
+        assert!(prefs.clear_recent());
+        assert!(prefs.recent_opened_at.is_empty());
+    }
+
+    #[test]
+    fn legacy_recent_without_timestamps_loads_with_unknown_open_time() {
+        let prefs = parse_preferences_json(r#"{"recent": ["/tmp/a.png", "/tmp/b.png"]}"#)
+            .unwrap()
+            .prefs;
+        assert_eq!(prefs.recent_opened_at, vec![0, 0]);
+        assert_eq!(prefs.recent_opened_time(Path::new("/tmp/a.png")), None);
+        assert_eq!(prefs.recent_opened_time(Path::new("/tmp/c.png")), None);
+
+        // Key order must not matter: recent_opened before recent keeps its values.
+        let prefs = parse_preferences_json(
+            r#"{"recent_opened": ["123", "456"], "recent": ["/tmp/a.png", "/tmp/b.png"]}"#,
+        )
+        .unwrap()
+        .prefs;
+        assert_eq!(prefs.recent_opened_at, vec![123, 456]);
     }
 
     #[test]

@@ -122,13 +122,26 @@ pub fn abbreviate_path(path: &Path, home: Option<&Path>, max_chars: usize) -> St
 }
 
 /// Builds a single-line name and subtitle for a recent file or folder row.
-pub fn recent_row_label(path: &Path, now: SystemTime, home: Option<&Path>) -> RecentRowLabel {
+/// Uses the recorded open time when known; legacy untimed entries fall back to the
+/// file's mtime. Missing paths always report `已不可用`.
+pub fn recent_row_label(
+    path: &Path,
+    opened_at: Option<SystemTime>,
+    now: SystemTime,
+    home: Option<&Path>,
+) -> RecentRowLabel {
     let meta = std::fs::metadata(path).ok();
+    let missing = meta.is_none();
     let is_folder = meta.as_ref().is_some_and(|meta| meta.is_dir());
-    let modified = meta.and_then(|meta| meta.modified().ok());
-    let time = modified
-        .map(|modified| relative_time(modified, now))
-        .unwrap_or_else(|| "已不可用".to_string());
+    let fallback_mtime = meta.and_then(|meta| meta.modified().ok());
+    let time = if missing {
+        "已不可用".to_string()
+    } else {
+        opened_at
+            .or(fallback_mtime)
+            .map(|time| relative_time(time, now))
+            .unwrap_or_else(|| "最近打开".to_string())
+    };
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -155,7 +168,7 @@ pub fn recent_row_label(path: &Path, now: SystemTime, home: Option<&Path>) -> Re
         name: ellipsize(&name, RECENT_NAME_MAX_CHARS),
         subtitle: ellipsize(&subtitle, RECENT_PATH_MAX_CHARS + 20),
         is_folder,
-        missing: modified.is_none(),
+        missing,
     }
 }
 
@@ -320,7 +333,7 @@ mod tests {
         let file = sub.join("a_very_long_hash_name_that_never_wraps_1234567890.png");
         std::fs::write(&file, b"png").unwrap();
         let t = now();
-        let file_label = recent_row_label(&file, t, Some(&dir));
+        let file_label = recent_row_label(&file, None, t, Some(&dir));
         assert!(!file_label.is_folder);
         assert!(!file_label.missing);
         assert!(file_label.name.ends_with('…'), "{}", file_label.name);
@@ -331,7 +344,17 @@ mod tests {
             file_label.subtitle
         );
 
-        let folder_label = recent_row_label(&sub, t, Some(&dir));
+        // Recorded open time wins over file mtime: an old photo opened 3 minutes ago
+        // must read "3 分钟前", not its years-old modification date.
+        let opened_label =
+            recent_row_label(&file, Some(t - Duration::from_secs(180)), t, Some(&dir));
+        assert!(
+            opened_label.subtitle.contains("3 分钟前"),
+            "{}",
+            opened_label.subtitle
+        );
+
+        let folder_label = recent_row_label(&sub, None, t, Some(&dir));
         assert!(folder_label.is_folder);
         assert!(
             folder_label.subtitle.starts_with("文件夹 · "),
@@ -340,7 +363,7 @@ mod tests {
         );
         assert_eq!(folder_label.name, "相册备份");
 
-        let missing = recent_row_label(&dir.join("gone.png"), t, Some(&dir));
+        let missing = recent_row_label(&dir.join("gone.png"), Some(t), t, Some(&dir));
         assert!(missing.missing);
         assert!(
             missing.subtitle.contains("已不可用"),
