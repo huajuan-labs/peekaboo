@@ -126,6 +126,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [ ] ADR 0002: GPU is the compositor, not the compute engine — record the compute boundary and revisit triggers (INF-11, P2)
 - [ ] Profiling playbook: per-platform CPU and frame tools, and the boundary against GPU kernel profilers (INF-10, P2)
 - [ ] Report tail frame latency in GUI benchmarks: frame and interval p99 plus a hitch count (BENCH-04, P2)
+- [ ] Very large image benchmark (>100 MP): first frame, zoom frame interval, peak RSS, plus a resample-quality regression (BENCH-05, P2)
 
 ## Working the roadmap
 

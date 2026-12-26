@@ -1343,7 +1343,13 @@ priority = "P2"
 status = "open"
 depends_on = ["M4-04"]
 source = "ROADMAP.md §M4"
-acceptance = ["Sidecar process", "Output written only on explicit request"]
+acceptance = [
+  "Sidecar process",
+  "Output written only on explicit request",
+  "Batch / on-demand only: the viewer never promises live per-frame upscaling; a run shows progress, can be cancelled and leaves the source untouched",
+  "Denoise, upscale and deblur share one entry point; a local backend may use the GPU on its own while the viewer stays GPU-free and unaware",
+  "The first successful run records per-image wall time, input/output size and whether the backend reported GPU use, in docs/BENCHMARKS.md",
+]
 verify = ["python3 dev-loop/dev_loop.py show M4-04"]
 
 [[requirement]]
@@ -2819,3 +2825,20 @@ acceptance = [
   "docs/BENCHMARKS.md records p99 and hitch numbers for the macOS pan run and lists the same fields for Windows once INF-08 lands; benches/README.md explains them",
 ]
 verify = ["python -c \"import pathlib; s=pathlib.Path('benches/frame.py').read_text(encoding='utf-8'); assert 'p99' in s and 'hitch' in s\"", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "BENCH-05"
+title = "Very large image benchmark (>100 MP): first frame, zoom frame interval, peak RSS, plus a resample-quality regression"
+milestone = "INF"
+area = "bench"
+priority = "P2"
+status = "open"
+depends_on = ["INF-08", "ZOOM-01"]
+source = "2026-12-26 glass-gpu review session; docs/BENCHMARKS.md; INF-11 revisit trigger (> 100 MP)"
+acceptance = [
+  "benches/gen_fixture.py (or a sibling generator) deterministically produces a > 100 MP fixture (for example 12000×9000 PNG) inside target/, never committed",
+  "docs/BENCHMARKS.md records, for a macOS or Linux reference run and the Windows reference machine: cold start to first frame, pan and zoom frame p95 (p99 once BENCH-04 lands) and peak working set on the 12000×9000 fixture, with commit and command stated",
+  "A resample-quality regression test compares downscaled tiles against a reference box / Lanczos result within tolerance, so a faster blit cannot silently degrade zoom quality",
+  "The measured numbers either fit the existing profile budgets and the 16 ms gate, or the miss is reported in BENCHMARKS.md and fed into the INF-11 revisit trigger",
+]
+verify = ["python benches/check_ceilings.py --self-test", "python dev-loop/dev_loop.py lint"]
