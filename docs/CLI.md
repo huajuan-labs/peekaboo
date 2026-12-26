@@ -79,13 +79,17 @@ Files in an optional family are detected by magic bytes and fail with:
 
 See [CODECS.md](CODECS.md) for the byte signatures and the codec selection rationale.
 
-### `peekaboo list <DIR>`
+### `peekaboo list <DIR> [--sort natural|name-bytes|mtime|captured|size|pixels] [--pretty]`
 
-Enumerates a directory and prints header-only metadata for each readable image as a JSON array under `images`, sorted by path; unreadable entries are skipped. No pixel data is decoded.
+Enumerates a directory and prints header-only metadata for each readable image as a JSON array under `images`; unreadable entries are skipped. No pixel data is decoded. The default `natural` order uses the single deterministic `peekaboo-natural-v1` comparator shared by the thumbnail strip, layered scan and MCP `list_images` (BRW-03): numeric runs compare by value with leading zeros ignored and shorter-run tie-break (`img2` < `img02` < `img10`), ASCII letters compare case-insensitively with a code-point tie-break, the extension is compared last, and non-ASCII compares by code point with no locale/ICU dependence.
+
+`--sort` also accepts `name-bytes` (raw path bytes), `mtime`, `captured` (EXIF `DateTimeOriginal` → `DateTimeDigitized` → `DateTime`; entries without EXIF fall back to mtime and the response marks `"sort_fallback": "mtime"`), `size` and `pixels` (width × height). Ties always break deterministically by `natural` order (or path bytes for `name-bytes`). An invalid `--sort` returns `invalid_argument`.
 
 ```json
 {
   "images": [ { "path": "a.png", "format": "Png", "width": 4032, "height": 3024, "color_type": "Rgb8", "bytes": 2841932 } ],
+  "sort": "natural",
+  "order_id": "peekaboo-natural-v1",
   "schema_version": 1
 }
 ```

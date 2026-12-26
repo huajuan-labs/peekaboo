@@ -184,6 +184,7 @@ Principles: offline, read-only, never moves or renames user files, no background
 - A virtualised two-dimensional thumbnail wall (the current strip is one-dimensional) that decodes only the visible window plus overscan, with keyboard, wheel and trackpad navigation and a hold-to-preview gesture.
 - View switch: folder tree, timeline, format, resolution, camera, tags. Filtering and search run against the index — path, format, size range, date range.
 - Prev / next follows the current sort **across folder boundaries** instead of stopping at a directory edge, and the browsing context (which filter or folder you came from) is preserved when you return from a full-size view.
+- **Deterministic sorting (`BRW-03`, `peekaboo-core::sort`):** one locale-free `peekaboo-natural-v1` comparator is shared by the thumbnail strip, layered scan, `peekaboo list` and MCP `list_images`. Numeric runs compare by value ignoring leading zeros (shorter original run wins equal values); ASCII letters compare case-insensitively with a code-point tie-break; the extension is compared last; non-ASCII compares by code point. `natural | name-bytes | mtime | captured | size | pixels` presets are available in CLI, MCP and GUI settings; `captured` falls back to mtime for entries without EXIF and marks `sort_fallback: "mtime"`.
 - Targets at 100k images: filtering under 100 ms, wall scrolling at display refresh rate. Both need measurement before they are claimed.
 
 ### 9.6 File associations: convenient, never pushy

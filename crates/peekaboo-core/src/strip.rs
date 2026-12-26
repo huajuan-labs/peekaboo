@@ -310,7 +310,7 @@ impl ThumbnailStrip {
         }
         stats.images = names.len();
         stats.folders = image_folders.len();
-        names.sort_by(|a, b| parent_of(a).cmp(parent_of(b)).then_with(|| a.cmp(b)));
+        names.sort_by(|a, b| crate::sort::natural_relative_compare(a, b));
         let mut strip = Self::from_names(dir, names, thumb_px, quota_bytes);
         strip.stats = stats;
         Ok(strip)
@@ -324,7 +324,7 @@ impl ThumbnailStrip {
             .into_iter()
             .map(|path| path.to_string_lossy().replace('\\', "/"))
             .collect();
-        names.sort_by(|a, b| parent_of(a).cmp(parent_of(b)).then_with(|| a.cmp(b)));
+        names.sort_by(|a, b| crate::sort::natural_relative_compare(a, b));
         let mut strip = Self::from_names(root, names, thumb_px, quota_bytes);
         strip.stats = StripScanStats {
             images: strip.names.len(),
@@ -399,6 +399,83 @@ impl ThumbnailStrip {
 
     pub fn path(&self, index: usize) -> Option<PathBuf> {
         self.name(index).map(|name| self.dir.join(name))
+    }
+
+    /// Reorders the strip using [`crate::SortMode`] (BRW-03), keeping the current
+    /// selection on the same image. Metadata reads are header-only and bounded.
+    pub fn sort_by_mode(&mut self, mode: crate::SortMode) -> crate::SortOutcome {
+        let selected_name = self.selected.and_then(|i| self.names.get(i).cloned());
+        if mode == crate::SortMode::Natural {
+            self.names
+                .sort_by(|a, b| crate::sort::natural_relative_compare(a, b));
+        } else {
+            let mut keys: Vec<crate::SortEntry> = Vec::with_capacity(self.names.len());
+            for (index, name) in self.names.iter().enumerate() {
+                let path = self.path(index).unwrap_or_else(|| PathBuf::from(name));
+                let meta = std::fs::metadata(&path).ok();
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let mtime_ns = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                let captured_ns = if mode == crate::SortMode::Captured {
+                    crate::exif::read_exif(&path)
+                        .ok()
+                        .flatten()
+                        .and_then(|exif| exif.captured_ns())
+                } else {
+                    None
+                };
+                let (width, height) = if mode == crate::SortMode::Pixels {
+                    crate::inspect(&path)
+                        .map(|info| (info.width, info.height))
+                        .unwrap_or((0, 0))
+                } else {
+                    (0, 0)
+                };
+                keys.push(crate::SortEntry {
+                    path: path.clone(),
+                    size,
+                    mtime_ns,
+                    captured_ns,
+                    width,
+                    height,
+                });
+            }
+            let by_path: HashMap<PathBuf, String> = self
+                .names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    (
+                        self.path(index).unwrap_or_else(|| PathBuf::from(name)),
+                        name.clone(),
+                    )
+                })
+                .collect();
+            let outcome = crate::sort::sort_entries(&mut keys, mode);
+            self.names = keys
+                .into_iter()
+                .filter_map(|entry| by_path.get(&entry.path).cloned())
+                .collect();
+            // Cache entries are keyed by strip index, so invalidate on reorder.
+            self.cache.clear();
+            self.selected = selected_name
+                .as_deref()
+                .and_then(|name| self.names.iter().position(|entry| entry == name));
+            return outcome;
+        }
+        self.cache.clear();
+        self.selected = selected_name
+            .as_deref()
+            .and_then(|name| self.names.iter().position(|entry| entry == name));
+        crate::SortOutcome {
+            sort: mode,
+            order_id: crate::NATURAL_ORDER_ID,
+            sort_fallback: None,
+        }
     }
 
     /// Decode target in physical pixels for the current window scale factor.
@@ -796,5 +873,38 @@ mod tests {
         assert!(stats.evictions > 0, "scrolling must exercise eviction");
         assert!(decodes > 0);
         assert_eq!(stats.quota_bytes, quota);
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::SortMode;
+
+    #[test]
+    fn strip_sorts_naturally_and_keeps_selection_on_the_same_image() {
+        let dir = std::env::temp_dir().join(format!("peekaboo-strip-sort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["img10.png", "img2.png", "img1.png"] {
+            std::fs::write(dir.join(name), b"fake").unwrap();
+        }
+        let mut strip = ThumbnailStrip::open(&dir, 64, 1024 * 1024).unwrap();
+        assert_eq!(
+            strip.names(),
+            &["img1.png", "img2.png", "img10.png"],
+            "strip defaults to natural order"
+        );
+        strip.select(2);
+        let selected = strip.path(2).unwrap();
+        let outcome = strip.sort_by_mode(SortMode::NameBytes);
+        assert_eq!(outcome.order_id, "peekaboo-sort-v1");
+        assert_eq!(
+            strip.names(),
+            &["img1.png", "img10.png", "img2.png"],
+            "raw byte order puts img10 before img2"
+        );
+        assert_eq!(strip.path(strip.selected().unwrap()), Some(selected));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

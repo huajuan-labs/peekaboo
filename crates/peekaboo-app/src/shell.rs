@@ -1078,6 +1078,23 @@ impl ShellView {
         }
     }
 
+    /// Applies one of the shared `peekaboo-natural-v1` sort presets (BRW-03) to the
+    /// current strip and persists it for the next launch.
+    fn apply_sort_mode(
+        &mut self,
+        mode: peekaboo_core::SortMode,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.sort_mode = Some(mode.token().to_string());
+        self.prefs.workspace = None;
+        if let Some(strip) = self.state.strip_mut() {
+            strip.sort_by_mode(mode);
+        }
+        self.sync_prefs(window);
+        cx.notify();
+    }
+
     /// Applies a one-click workspace preset (UX-03): changes layout switches only and
     /// leaves the current image, folder, selection, zoom, uncommitted edits and the
     /// Tab-controlled right-hand inspector untouched.
@@ -1912,6 +1929,7 @@ impl ShellView {
                 let mut strip =
                     ThumbnailStrip::from_names(root, cached.names.clone(), thumb_px, quota);
                 strip.set_stats(cached.stats);
+                strip.sort_by_mode(self.prefs.sort_mode());
                 self.state.install_strip(strip);
                 self.reveal_selection = true;
                 self.strip_requested = None;
@@ -1928,6 +1946,7 @@ impl ShellView {
                 self.pending_thumbs.clear();
                 self.failed_thumbs.clear();
                 let bg_dir = dir.clone();
+                let sort_mode = self.prefs.sort_mode();
                 let task = cx.spawn(async move |this, cx| {
                     let opened = cx
                         .background_executor()
@@ -1958,7 +1977,7 @@ impl ShellView {
                         view.strip_requested = None;
                         view.scan_status = None;
                         match opened {
-                            Ok(strip) => {
+                            Ok(mut strip) => {
                                 let cached = CachedScan::from_strip(&strip);
                                 match scope {
                                     ScanScope::Library => {
@@ -1971,6 +1990,7 @@ impl ShellView {
                                         view.strip_epoch,
                                     ),
                                 }
+                                strip.sort_by_mode(sort_mode);
                                 view.state.install_strip(strip);
                                 view.reveal_selection = true;
                             }
@@ -3306,6 +3326,19 @@ impl ShellView {
                     self.state.grouping(),
                     cx,
                     |this, grouping, window, cx| this.apply_grouping(grouping, window, cx),
+                )],
+            ),
+            self.settings_card(
+                "排序方式",
+                Some(
+                    "与 peekaboo list --sort、MCP list_images 共用同一套排序规则（默认自然顺序）。",
+                ),
+                vec![self.settings_choice_group(
+                    "settings-sort-mode",
+                    &settings::SORT_MODES,
+                    self.prefs.sort_mode(),
+                    cx,
+                    |this, mode, window, cx| this.apply_sort_mode(mode, window, cx),
                 )],
             ),
         ]

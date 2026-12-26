@@ -26,6 +26,14 @@ pub const SCROLL_MODE_TOKENS: &[&str] = &["smart", "zoom", "navigate"];
 pub const SCAN_SCOPE_TOKENS: &[&str] = &["folder", "recursive", "library"];
 /// Stable on-disk tokens for [`Grouping`].
 pub const GROUPING_TOKENS: &[&str] = &["flat", "folder"];
+pub const SORT_MODE_TOKENS: &[&str] = &[
+    "natural",
+    "name-bytes",
+    "mtime",
+    "captured",
+    "size",
+    "pixels",
+];
 /// Stable on-disk tokens for [`Workspace`].
 pub const WORKSPACE_TOKENS: &[&str] = &["simple", "browse"];
 /// Maximum number of recent files/folders kept in preferences (OPEN-03).
@@ -100,6 +108,8 @@ pub struct Preferences {
     pub scan_scope: Option<String>,
     /// One of [`GROUPING_TOKENS`].
     pub grouping: Option<String>,
+    /// One of [`SORT_MODE_TOKENS`] (BRW-03); `None` means natural order.
+    pub sort_mode: Option<String>,
     /// Configured zoom range in percent (1..=100 and 100..=6400, min < max).
     pub zoom_min_pct: Option<u32>,
     pub zoom_max_pct: Option<u32>,
@@ -173,6 +183,14 @@ impl Preferences {
         self.grouping = Some(grouping_token(grouping).to_string());
     }
 
+    /// Strip sort mode (BRW-03), defaulting to `natural`.
+    pub fn sort_mode(&self) -> peekaboo_core::SortMode {
+        self.sort_mode
+            .as_deref()
+            .and_then(peekaboo_core::SortMode::parse)
+            .unwrap_or_default()
+    }
+
     /// Selected workspace preset, or `None` when customised / never chosen.
     pub fn workspace(&self) -> Option<Workspace> {
         Workspace::from_token(self.workspace.as_deref()?)
@@ -193,15 +211,16 @@ impl Preferences {
     }
 
     /// Clears the persisted view preferences (strip visibility and position, wheel
-    /// mode, scan scope, grouping, zoom bounds, sidebar visibility and window bounds)
-    /// so the next launch uses built-in defaults. The recent list is kept. Returns
-    /// `true` when anything was cleared.
+    /// mode, scan scope, grouping, sort mode, zoom bounds, sidebar visibility and
+    /// window bounds) so the next launch uses built-in defaults. The recent list is
+    /// kept. Returns `true` when anything was cleared.
     pub fn reset_view_settings(&mut self) -> bool {
         let changed = self.strip_visible.is_some()
             || self.strip_position.is_some()
             || self.scroll_mode.is_some()
             || self.scan_scope.is_some()
             || self.grouping.is_some()
+            || self.sort_mode.is_some()
             || self.zoom_min_pct.is_some()
             || self.zoom_max_pct.is_some()
             || self.sidebar_visible.is_some()
@@ -213,6 +232,7 @@ impl Preferences {
         self.scroll_mode = None;
         self.scan_scope = None;
         self.grouping = None;
+        self.sort_mode = None;
         self.zoom_min_pct = None;
         self.zoom_max_pct = None;
         self.sidebar_visible = None;
@@ -346,6 +366,9 @@ impl Preferences {
         }
         if let Some(value) = &self.grouping {
             fields.push(format!("\"grouping\": {}", json_string(value)));
+        }
+        if let Some(value) = &self.sort_mode {
+            fields.push(format!("\"sort_mode\": {}", json_string(value)));
         }
         if let (Some(min), Some(max)) = (self.zoom_min_pct, self.zoom_max_pct)
             && valid_zoom_bounds(min, max).is_some()
@@ -620,6 +643,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "grouping" => reader
                     .parse_token(GROUPING_TOKENS, "grouping")
                     .map(|value| prefs.grouping = Some(value)),
+                "sort_mode" => reader
+                    .parse_token(SORT_MODE_TOKENS, "sort mode")
+                    .map(|value| prefs.sort_mode = Some(value)),
                 "zoom_min_pct" => reader
                     .parse_u32()
                     .map(|value| prefs.zoom_min_pct = Some(value)),
@@ -702,6 +728,7 @@ fn is_known_key(key: &str) -> bool {
             | "scroll_mode"
             | "scan_scope"
             | "grouping"
+            | "sort_mode"
             | "zoom_min_pct"
             | "zoom_max_pct"
             | "sidebar_visible"
@@ -1141,6 +1168,7 @@ mod tests {
             scroll_mode: Some("navigate".to_string()),
             scan_scope: Some("recursive".to_string()),
             grouping: Some("folder".to_string()),
+            sort_mode: Some("natural".to_string()),
             zoom_min_pct: Some(5),
             zoom_max_pct: Some(1600),
             sidebar_visible: Some(true),

@@ -5,6 +5,7 @@
 //! through [`crate::state::ShellState`] and [`crate::prefs::Preferences`].
 
 use crate::state::{Grouping, ScanScope, ScrollMode, StripPosition};
+use peekaboo_core::SortMode;
 
 /// One navigation entry / page of the settings dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +139,40 @@ pub const SCAN_SCOPES: [Choice<ScanScope>; 3] = [
     },
 ];
 
+/// Strip sort presets shared with CLI and MCP (`peekaboo-natural-v1` by default).
+pub const SORT_MODES: [Choice<SortMode>; 6] = [
+    Choice {
+        value: SortMode::Natural,
+        label: "自然顺序",
+        detail: "数字按数值排序，img2 在 img10 之前；与 CLI / MCP 一致",
+    },
+    Choice {
+        value: SortMode::NameBytes,
+        label: "文件名逐字节",
+        detail: "按路径原始字节排序，区分大小写",
+    },
+    Choice {
+        value: SortMode::Mtime,
+        label: "修改时间",
+        detail: "按文件修改时间从旧到新",
+    },
+    Choice {
+        value: SortMode::Captured,
+        label: "拍摄时间",
+        detail: "按 EXIF 拍摄时间；无 EXIF 的图片回退修改时间",
+    },
+    Choice {
+        value: SortMode::Size,
+        label: "文件体积",
+        detail: "按文件字节数从小到大",
+    },
+    Choice {
+        value: SortMode::Pixels,
+        label: "像素数量",
+        detail: "按宽 × 高从小到大",
+    },
+];
+
 /// Minimum zoom presets (percent of source pixels).
 pub const ZOOM_MIN_CHOICES: [Choice<u32>; 4] = [
     Choice {
@@ -254,6 +289,19 @@ mod tests {
         let groupings: Vec<_> = GROUPINGS.iter().map(|choice| choice.value).collect();
         assert_eq!(groupings, vec![Grouping::Flat, Grouping::ByFolder]);
 
+        let sorts: Vec<_> = SORT_MODES.iter().map(|choice| choice.value).collect();
+        assert_eq!(
+            sorts,
+            vec![
+                SortMode::Natural,
+                SortMode::NameBytes,
+                SortMode::Mtime,
+                SortMode::Captured,
+                SortMode::Size,
+                SortMode::Pixels
+            ]
+        );
+
         assert!(ZOOM_MIN_CHOICES.iter().any(|c| c.value == 2));
         assert!(ZOOM_MAX_CHOICES.iter().any(|c| c.value == 800));
         for min in ZOOM_MIN_CHOICES.iter() {
@@ -281,6 +329,11 @@ mod tests {
                     .map(|choice| (choice.label, choice.detail)),
             )
             .chain(GROUPINGS.iter().map(|choice| (choice.label, choice.detail)))
+            .chain(
+                SORT_MODES
+                    .iter()
+                    .map(|choice| (choice.label, choice.detail)),
+            )
             .chain(
                 ZOOM_MIN_CHOICES
                     .iter()

@@ -306,6 +306,23 @@ fn parse_tiff(tiff: &[u8]) -> Option<ExifData> {
 }
 
 impl ExifData {
+    /// EXIF capture time in Unix nanoseconds (`DateTimeOriginal` → `DateTimeDigitized`
+    /// → `DateTime`), or `None` when absent or unparseable. Pure stdlib, no timezone
+    /// dependence: EXIF date strings are wall-clock local time without a zone.
+    pub fn captured_ns(&self) -> Option<u64> {
+        for tag in [0x9003, 0x9004, 0x0132] {
+            if let Some(value) = self
+                .entries
+                .iter()
+                .find(|entry| entry.tag == tag)
+                .and_then(|entry| parse_exif_datetime(&entry.value))
+            {
+                return Some(value);
+            }
+        }
+        None
+    }
+
     /// The EXIF Orientation value as a pixel transform, defaulting to `1` when absent or invalid.
     pub fn orientation(&self) -> Orientation {
         self.entries
@@ -315,6 +332,50 @@ impl ExifData {
             .and_then(Orientation::from_exif)
             .unwrap_or(Orientation::NoTransforms)
     }
+}
+
+/// Parses `YYYY:MM:DD HH:MM:SS` into Unix nanoseconds (UTC interpretation, no timezone crate).
+fn parse_exif_datetime(value: &str) -> Option<u64> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 19
+        || bytes.get(4) != Some(&b':')
+        || bytes.get(7) != Some(&b':')
+        || bytes.get(10) != Some(&b' ')
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let num = |range: std::ops::Range<usize>| -> Option<i64> {
+        std::str::from_utf8(&bytes[range]).ok()?.parse::<i64>().ok()
+    };
+    let year = num(0..4)?;
+    let month = num(5..7)?;
+    let day = num(8..10)?;
+    let hour = num(11..13)?;
+    let minute = num(14..16)?;
+    let second = num(17..19)?;
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    // Howard Hinnant's civil-from-days algorithm (proleptic Gregorian).
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = month + if month <= 2 { 9 } else { -3 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400 + hour * 3600 + minute * 60 + second;
+    u64::try_from(secs)
+        .ok()
+        .map(|s| s.saturating_mul(1_000_000_000))
 }
 
 /// Returns the display dimensions after applying EXIF orientation. Orientations 5-8 swap axes.
@@ -560,6 +621,39 @@ mod tests {
         assert!(read_exif_from_header(b"\x89PNG\r\n\x1a\n").is_none());
         assert!(read_exif_from_header(&[]).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn captured_ns_uses_date_time_original_then_falls_back_and_rejects_garbage() {
+        let data = ExifData {
+            entries: vec![
+                ExifEntry {
+                    tag: 0x9003,
+                    name: "DateTimeOriginal".into(),
+                    value: "2024:01:02 03:04:05".into(),
+                },
+                ExifEntry {
+                    tag: 0x0132,
+                    name: "DateTime".into(),
+                    value: "2020:01:01 00:00:00".into(),
+                },
+            ],
+        };
+        assert_eq!(
+            data.captured_ns(),
+            parse_exif_datetime("2024:01:02 03:04:05")
+        );
+        assert_eq!(data.captured_ns().unwrap() / 1_000_000_000, 1_704_164_645);
+        let bad = ExifData {
+            entries: vec![ExifEntry {
+                tag: 0x9003,
+                name: "DateTimeOriginal".into(),
+                value: "not a date".into(),
+            }],
+        };
+        assert_eq!(bad.captured_ns(), None);
+        assert_eq!(parse_exif_datetime("1969:12:31 23:59:59"), None);
+        assert_eq!(parse_exif_datetime("2024:13:01 00:00:00"), None);
     }
 
     #[test]

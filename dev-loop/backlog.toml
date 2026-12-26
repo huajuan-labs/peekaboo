@@ -2670,7 +2670,13 @@ title = "Deterministic natural-order filename sorting shared by GUI, CLI and MCP
 milestone = "M1"
 area = "core"
 priority = "P1"
-status = "open"
+status = "done"
+session = "workbuddy-sort"
+claimed_at = "2026-12-26"
+verified_at = "2026-12-26"
+verified_head = "404aca1"
+done_at = "2026-12-26"
+notes = "Single peekaboo-natural-v1 comparator in core::sort shared by strip, layered scan, peekaboo list --sort and MCP list_images; six sort presets with captured->mtime fallback marking; GUI settings sort card."
 source = "docs/VIEWING.md §9; crates/peekaboo-core/src/strip.rs:313"
 acceptance = [
   "One comparator (peekaboo-natural-v1) in core defines the order: numeric runs compare by value with leading zeros ignored and a documented deterministic rule for equal values, ASCII letters compare case-insensitively with a code-point tie-break, the extension is compared last, non-ASCII compares by code point; no locale or ICU dependence",

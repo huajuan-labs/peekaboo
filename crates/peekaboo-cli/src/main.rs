@@ -9,6 +9,7 @@ mod assoc;
 mod batch;
 mod cache;
 mod index;
+mod list;
 mod ocr;
 mod pack;
 mod scan;
@@ -195,7 +196,15 @@ enum Command {
         pretty: bool,
     },
     /// Enumerate a directory and emit header-only image metadata.
-    List { dir: PathBuf },
+    List {
+        dir: PathBuf,
+        /// Sort order: natural, name-bytes, mtime, captured, size or pixels
+        #[arg(long, default_value = "natural")]
+        sort: String,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
     /// Compare two images: metadata differences and structural pixel diff.
     Compare {
         a: PathBuf,
@@ -460,7 +469,7 @@ pub(crate) fn collect_images(dir: &Path) -> Result<Vec<peekaboo_core::ImageInfo>
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|p| p.is_file())
         .collect();
-    paths.sort();
+    paths.sort_by(|a, b| peekaboo_core::natural_path_compare(a, b));
     Ok(paths
         .iter()
         .filter_map(|p| peekaboo_core::inspect(p).ok())
@@ -483,9 +492,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 pretty && !compact,
             );
         }
-        Command::List { dir } => {
-            let images = collect_images(&dir)?;
-            emit(&json!({ "images": images }), !compact);
+        Command::List { dir, sort, pretty } => {
+            list::run_list(&dir, &sort, pretty, compact)?;
         }
         Command::Compare {
             a,

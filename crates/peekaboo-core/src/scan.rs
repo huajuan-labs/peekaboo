@@ -530,7 +530,7 @@ impl ScanReport {
                 ScanEvent::Stats { stats: final_stats } => stats = final_stats,
             }
         }
-        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        entries.sort_by(|a, b| crate::sort::natural_path_compare(&a.path, &b.path));
         Self { entries, stats }
     }
 }

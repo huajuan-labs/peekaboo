@@ -17,6 +17,7 @@ pub mod quota;
 pub mod region;
 pub mod render;
 pub mod scan;
+pub mod sort;
 pub mod stream;
 pub mod streaming;
 pub mod strip;
@@ -78,6 +79,10 @@ pub use scan::{
     ExifSummary, L0Entry, L1_HEADER_BYTES, L1Entry, L2Entry, LayerElapsed, LayeredScan,
     MAX_THUMB_SIZE, ScanEntry, ScanError, ScanEvent, ScanLayer, ScanOptions, ScanReport, ScanStats,
     SkipStats, parse_layers, scan_report,
+};
+pub use sort::{
+    NATURAL_ORDER_ID, SortEntry, SortMode, SortOutcome, natural_compare, natural_path_compare,
+    natural_relative_compare, sort_entries,
 };
 pub use stream::{
     NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, PLACEHOLDER_RGB, RenderReport, StreamRenderer,

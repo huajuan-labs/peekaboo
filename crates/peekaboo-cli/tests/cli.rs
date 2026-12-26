@@ -2262,3 +2262,78 @@ fn cli_cache_stats_and_purge_report_json_and_respect_categories() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_list_natural_sort_and_modes_share_one_comparator() {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("peekaboo-cli-sort-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, w, h, color) in [
+        ("img1.png", 8u32, 8u32, 10u8),
+        ("img2.png", 16, 8, 20),
+        ("img02.png", 8, 16, 30),
+        ("img10.png", 16, 16, 40),
+    ] {
+        image::RgbImage::from_pixel(w, h, image::Rgb([color, color, color]))
+            .save(dir.join(name))
+            .unwrap();
+    }
+    let root = dir.to_str().unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let invoke = |args: &[&str]| Command::new(bin).args(args).output().unwrap();
+    let names = |out: &std::process::Output| -> Vec<String> {
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        v["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|img| {
+                Path::new(img["path"].as_str().unwrap())
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    };
+
+    let natural = invoke(&["list", root]);
+    assert!(natural.status.success(), "{:?}", natural.stderr);
+    let v: Value = serde_json::from_slice(&natural.stdout).unwrap();
+    assert_eq!(v["sort"], "natural");
+    assert_eq!(v["order_id"], "peekaboo-natural-v1");
+    assert_eq!(
+        names(&natural),
+        vec!["img1.png", "img2.png", "img02.png", "img10.png"]
+    );
+
+    let bytes = invoke(&["list", root, "--sort", "name-bytes"]);
+    assert!(bytes.status.success(), "{:?}", bytes.stderr);
+    assert_eq!(
+        names(&bytes),
+        vec!["img02.png", "img1.png", "img10.png", "img2.png"]
+    );
+
+    let pixels = invoke(&["list", root, "--sort", "pixels"]);
+    assert!(pixels.status.success(), "{:?}", pixels.stderr);
+    assert_eq!(
+        names(&pixels),
+        vec!["img1.png", "img2.png", "img02.png", "img10.png"]
+    );
+
+    let captured = invoke(&["list", root, "--sort", "captured"]);
+    assert!(captured.status.success(), "{:?}", captured.stderr);
+    let cv: Value = serde_json::from_slice(&captured.stdout).unwrap();
+    assert_eq!(cv["sort"], "captured");
+    assert_eq!(cv["sort_fallback"], "mtime");
+
+    let bad = invoke(&["list", root, "--sort", "bogus"]);
+    assert_error_json(&bad, "invalid_argument");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

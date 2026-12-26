@@ -74,7 +74,14 @@ pub fn catalogue() -> Vec<ToolSpec> {
             description: "Enumerate a directory and read each image's header without decoding pixels; unreadable entries are skipped.",
             input_schema: json!({
                 "type": "object",
-                "properties": { "dir": { "type": "string", "description": "Directory to enumerate" } },
+                "properties": {
+                    "dir": { "type": "string", "description": "Directory to enumerate" },
+                    "sort": {
+                        "type": "string",
+                        "enum": ["natural", "name-bytes", "mtime", "captured", "size", "pixels"],
+                        "description": "Deterministic sort order (default: peekaboo-natural-v1)"
+                    }
+                },
                 "required": ["dir"],
                 "additionalProperties": false
             }),
@@ -367,6 +374,18 @@ pub fn call(
                 Ok(d) => d,
                 Err(e) => return ToolResult::error(e),
             };
+            let mode = match args.get("sort") {
+                None => peekaboo_core::SortMode::Natural,
+                Some(Value::String(token)) => match peekaboo_core::SortMode::parse(token) {
+                    Some(mode) => mode,
+                    None => {
+                        return ToolResult::error(format!(
+                            "invalid sort '{token}' (expected natural, name-bytes, mtime, captured, size or pixels)"
+                        ));
+                    }
+                },
+                Some(_) => return ToolResult::error("'sort' must be a string"),
+            };
             let entries = match std::fs::read_dir(dir) {
                 Ok(e) => e,
                 Err(e) => return ToolResult::error(e.to_string()),
@@ -375,13 +394,62 @@ pub fn call(
                 .filter_map(|entry| entry.ok().map(|e| e.path()))
                 .filter(|p| p.is_file())
                 .collect();
-            paths.sort();
-            let images: Vec<Value> = paths
-                .iter()
-                .filter_map(|p| peekaboo_core::inspect(p).ok())
+            paths.sort_by(|a, b| peekaboo_core::natural_path_compare(a, b));
+            let mut sortable = Vec::with_capacity(paths.len());
+            for path in paths {
+                let info = match peekaboo_core::inspect(&path) {
+                    Ok(info) => info,
+                    Err(_) => continue,
+                };
+                let meta = std::fs::metadata(&path).ok();
+                let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                let mtime_ns = meta
+                    .as_ref()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                let captured_ns = if mode == peekaboo_core::SortMode::Captured {
+                    peekaboo_core::exif::read_exif(&path)
+                        .ok()
+                        .flatten()
+                        .and_then(|exif| exif.captured_ns())
+                } else {
+                    None
+                };
+                sortable.push((
+                    peekaboo_core::SortEntry {
+                        path: path.clone(),
+                        size,
+                        mtime_ns,
+                        captured_ns,
+                        width: info.width,
+                        height: info.height,
+                    },
+                    info,
+                ));
+            }
+            let mut keys: Vec<peekaboo_core::SortEntry> =
+                sortable.iter().map(|(entry, _)| entry.clone()).collect();
+            let outcome = peekaboo_core::sort_entries(&mut keys, mode);
+            let by_path: std::collections::HashMap<_, _> = sortable
+                .into_iter()
+                .map(|(entry, info)| (entry.path, info))
+                .collect();
+            let images: Vec<Value> = keys
+                .into_iter()
+                .filter_map(|entry| by_path.get(&entry.path))
                 .map(|info| json!(info))
                 .collect();
-            ToolResult::json(json!({ "images": images }))
+            let mut out = json!({
+                "images": images,
+                "sort": outcome.sort.token(),
+                "order_id": outcome.order_id,
+            });
+            if let Some(fallback) = outcome.sort_fallback {
+                out["sort_fallback"] = json!(fallback);
+            }
+            ToolResult::json(out)
         }
         "budget" => {
             let profile_name = match args.get("profile") {
@@ -754,6 +822,47 @@ mod tests {
         assert!(!listed.is_error);
         let v: Value = serde_json::from_str(&listed.content[0].text).unwrap();
         assert_eq!(v["images"].as_array().unwrap().len(), 1);
+        assert_eq!(v["order_id"], "peekaboo-natural-v1");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn list_images_uses_shared_natural_order_and_sort_modes() {
+        let dir = temp_dir("sort");
+        for name in ["img10.png", "img2.png", "img1.png", "img02.png"] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([20, 30, 40]))
+                .save(dir.join(name))
+                .unwrap();
+        }
+        let names = |args: Value| -> Vec<String> {
+            let out = read_only_call("list_images", Some(&args));
+            assert!(!out.is_error, "{}", out.content[0].text);
+            let v: Value = serde_json::from_str(&out.content[0].text).unwrap();
+            v["images"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|img| {
+                    std::path::Path::new(img["path"].as_str().unwrap())
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(json!({"dir": dir})),
+            vec!["img1.png", "img2.png", "img02.png", "img10.png"]
+        );
+        assert_eq!(
+            names(json!({"dir": dir, "sort": "name-bytes"})),
+            vec!["img02.png", "img1.png", "img10.png", "img2.png"]
+        );
+        let bad = read_only_call("list_images", Some(&json!({"dir": dir, "sort": "bogus"})));
+        assert!(bad.is_error);
+        assert!(bad.content[0].text.contains("invalid sort"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
