@@ -168,52 +168,49 @@ Interpretation (recorded honestly, gates not moved):
 
 ### M1-23 window-first async startup check (2026-12-26, macOS M4, macOS 27.0.0)
 
-Commit base `0de28ef` plus the M1-23 change (release `peekaboo-gui` built before the unrelated
-`3150a41` GUI-copy commit); 5 interleaved rounds of `python3 benches/startup.py --runs 5 --gate`,
-load average 15.95 during the run (a shared host, so external window-visible times are inflated;
-paired deltas cancel the drift). Each mode uses an isolated `PEEKABOO_CONFIG_DIR`;
-`bare_window` is the same binary with `--bench-bare-window` (an empty GPUI window).
-`first_pixel_ms` is process start → first decoded image-pixel upload (or first UI render for
-idle/bare). Raw data: [benchmarks/m1-23-startup.json](benchmarks/m1-23-startup.json).
+Current HEAD `fd89ae3` (M1-23 plus the later IDX-03 / BRW-03 commits); release `peekaboo-gui`;
+5 interleaved rounds of `python3 benches/startup.py --runs 5 --gate` on an unlocked macOS
+session, load average 19.02 during the run (shared host; paired deltas cancel host drift).
+Each mode uses an isolated `PEEKABOO_CONFIG_DIR`; `bare_window` is the same binary with
+`--bench-bare-window` (an empty GPUI window). `first_pixel_ms` is process start → first decoded
+image-pixel upload (or first UI render for idle/bare). Raw data:
+[benchmarks/m1-23-startup.json](benchmarks/m1-23-startup.json); `gate_pass: true` (`--gate` exit 0).
 
 | Scenario | Window visible median (runs) | In-process `window_created_ms` median (runs) | `first_pixel_ms` median (runs) | Steady `phys_footprint` | Kernel `phys_footprint_peak` |
 | --- | --- | --- | --- | --- | --- |
-| Bare GPUI window (`--bench-bare-window`) | 407.8 ms (331.9–466.0) | 360.3 ms (246.7–405.9) | 360.3 ms (246.8–405.9) | 92.0 MB | 142.0 MB |
-| Idle viewer | 395.1 ms (330.6–425.5) | 293.2 ms (250.8–329.8) | 307.7 ms (265.0–344.2) | 122.0 MB | 174.0 MB |
-| 50 MP prepared tiles (`--cache-dir`) | 386.7 ms (348.9–439.2) | 295.4 ms (252.1–354.2) | 554.7 ms (472.0–586.2) | 184.0 MB | 250.0 MB |
+| Bare GPUI window (`--bench-bare-window`) | 225.2 ms (206.7–253.5) | 168.1 ms (165.5–182.3) | 168.1 ms (165.5–182.4) | 92.0 MB | 142.0 MB |
+| Idle viewer | 190.7 ms (179.7–228.9) | 133.6 ms (123.2–167.9) | 142.0 ms (130.9–176.6) | 115.0 MB | 168.0 MB |
+| 50 MP prepared tiles (`--cache-dir`) | 183.6 ms (180.6–196.1) | 126.7 ms (126.0–143.0) | 278.0 ms (268.4–314.5) | 183.0 MB | 250.0 MB |
 
 | Gate (`--gate`) | Measured | Max | Verdict |
 | --- | --- | --- | --- |
-| `idle_window_created_delta_over_bare_ms` | −30.5 ms | ≤ 50 ms | PASS |
-| `mp50_window_created_delta_over_idle_ms` | +16.8 ms | ≤ 50 ms | PASS |
-| `mp50_first_pixel_absolute_ceiling_ms` | 554.7 ms | ≤ 800 ms | PASS |
-| `mp50_first_pixel_delta_over_idle_ms` | +255.9 ms | ≤ 500 ms | PASS |
-| `idle_memory_delta_over_bare_mb` | +21.0 MB | ≤ 40 MB | PASS |
-| `idle_memory_absolute_ceiling_mb` | 122.0 MB | ≤ 140 MB | PASS |
-| `mp50_memory_steady_ceiling_mb` | 184.0 MB | ≤ 275 MB | PASS |
+| `idle_window_created_delta_over_bare_ms` | −43.9 ms | ≤ 50 ms | PASS |
+| `mp50_window_created_delta_over_idle_ms` | −6.4 ms | ≤ 50 ms | PASS |
+| `mp50_first_pixel_absolute_ceiling_ms` | 278.0 ms | ≤ 800 ms | PASS |
+| `mp50_first_pixel_delta_over_idle_ms` | +137.9 ms | ≤ 500 ms | PASS |
+| `idle_memory_delta_over_bare_mb` | +23.0 MB | ≤ 40 MB | PASS |
+| `idle_memory_absolute_ceiling_mb` | 115.0 MB | ≤ 140 MB | PASS |
+| `mp50_memory_steady_ceiling_mb` | 183.0 MB | ≤ 275 MB | PASS |
 | `mp50_memory_peak_ceiling_mb` | 250.0 MB | ≤ 299 MB | PASS |
 
 Interpretation and caveats (recorded honestly, gates not moved):
 
-- **Image work no longer delays the window.** 50 MP `window_created_ms` is +16.8 ms over idle
-  (gate ≤ 50 ms) and the external window-visible paired delta is +15.2 ms. The +255.9 ms
-  first-pixel delta over idle is the background manifest/mmap/header load plus the first visible-tile
-  paint, inside the 500 ms delta gate and the 800 ms absolute ceiling. Idle memory sits +21.0 MB
-  over the bare GPUI window (gate ≤ 40 MB).
-- **Report constants vs final gates:** the stored 01:03 report was produced while
-  `benches/startup.py` still carried intermediate constants (`first_pixel` ceiling 600 ms, delta
-  250 ms), so its own `gate_pass` field reads `false` on the 255.9 ms delta; the table above
-  evaluates the same measured runs against the final ADR 0001 Amendment 2026-12-26 gates
-  (800 ms / 500 ms), which all pass. The later viewport-fit tweak in `install_loaded_prepared`
-  does not affect window creation, first-pixel or memory.
-- **Locked-screen runs are not measurements.** A re-run with the final constants could not be
-  collected on this host because the console session was locked (`CGSSessionScreenIsLocked = 1`).
-  With the screen locked macOS clears `NSWindowOcclusionStateVisible`, GPUI stops its
+- **Image work no longer delays the window.** 50 MP `window_created_ms` is −6.4 ms versus idle
+  (gate ≤ 50 ms; window creation no longer waits for manifest/mmap/header/EXIF work) and the
+  external window-visible paired delta is −6.0 ms. The +137.9 ms first-pixel delta over idle is
+  the background prepared-tile load plus the first visible-tile paint, inside the 500 ms delta gate
+  and the 800 ms absolute ceiling. Idle memory sits +23.0 MB over the bare GPUI window
+  (gate ≤ 40 MB). All external window-visible medians (190.7 ms idle / 183.6 ms 50 MP) also fit the
+  ≤ 200 / ≤ 230 ms reported ceilings.
+- **Locked-screen runs are not measurements.** With the console session locked
+  (`CGSSessionScreenIsLocked = 1`) macOS clears `NSWindowOcclusionStateVisible`, GPUI stops its
   CVDisplayLink, and the post-window async tile install never receives a `window.draw`:
-  `first_pixel_ms` is reported as `null` with `milestone_complete: false` after the 2.5 s
-  fallback, and footprints drop ~30 MB because window surfaces are not composited (same caveat
-  as the locked-display 100k-folder row above). Re-run `python3 benches/startup.py --runs 5 --gate`
-  on an unlocked macOS session to refresh this table.
+  `first_pixel_ms` is reported as `null` with `milestone_complete: false` after the 2.5 s fallback,
+  and footprints drop ~30 MB because window surfaces are not composited (same caveat as the
+  locked-display 100k-folder row above). An earlier closure-time sample taken with an intermediate
+  `startup.py` gate (600 ms / 250 ms) under load ~16 measured 50 MP `first_pixel_ms` 554.7 ms and
+  `window_created_ms` delta +16.8 ms; the table above supersedes it on an unlocked session with the
+  final gates.
 - **Windows:** no fresh post-M1-23 numbers are estimated here. Run
   `python benches/startup.py --runs 5 --gate` (which drives `benches/gui.ps1`) on the Windows
   reference machine to record the Windows row; the historical `67b6946` baseline remains the
@@ -267,7 +264,7 @@ Every version appends one row (or one row per change) with the same platform/com
 
 | Version | Date | Commit | Change | Metric before → after | Δ |
 | --- | --- | --- | --- | --- | --- |
-| v0.1.0 (post-tag) | 2026-12-26 | M1-23 | Window-first async startup: `--cache-dir` manifest/mmap/header `inspect` loads on `background_executor()` after `cx.open_window` and installs tiles on the UI thread with EXIF deferred; `peekaboo-startup <json>` stderr report, `--bench-bare-window` same-build floor, `benches/startup.py` interleaved paired-delta gate; release Windows `windows_subsystem` | macOS 27.0.0 M4 Retina, 50 MP prepared fixture, 5 interleaved rounds (`python3 benches/startup.py --runs 5 --gate`, load ~16): in-process `window_created_ms` idle 293.2 ms / 50 MP 295.4 ms (paired delta **+16.8 ms**, gate ≤ 50 ms); external window visible idle 395.1 / 50 MP 386.7 ms (delta +15.2 ms); `first_pixel_ms` idle 307.7 / 50 MP **554.7 ms** (delta +255.9 ms); `phys_footprint` bare 92.0 / idle 122.0 (+21.0 MB) / 50 MP steady 184.0 MB, peak 250.0 MB | 50 MP image work no longer delays window creation (+16.8 ms vs 50 ms gate) and first pixel lands at 554.7 ms (≤ 800 ms, delta ≤ 500 ms): all 8 baseline-relative gates PASS; Windows numbers pending reference machine; locked-screen runs excluded (`first_pixel_ms` null when occluded) |
+| v0.1.0 (post-tag) | 2026-12-26 | M1-23 (`fd89ae3` unlocked re-run; feature `52842ce`) | Window-first async startup: `--cache-dir` manifest/mmap/header `inspect` loads on `background_executor()` after `cx.open_window` and installs tiles on the UI thread with EXIF deferred; `peekaboo-startup <json>` stderr report, `--bench-bare-window` same-build floor, `benches/startup.py` interleaved paired-delta gate; release Windows `windows_subsystem` | macOS 27.0.0 M4 Retina, 50 MP prepared fixture, 5 interleaved rounds on an unlocked session (`python3 benches/startup.py --runs 5 --gate`, load ~19): in-process `window_created_ms` idle 133.6 ms / 50 MP 126.7 ms (paired delta **−6.4 ms**, gate ≤ 50 ms); external window visible idle 190.7 / 50 MP 183.6 ms (delta −6.0 ms); `first_pixel_ms` idle 142.0 / 50 MP **278.0 ms** (delta +137.9 ms); `phys_footprint` bare 92.0 / idle 115.0 (+23.0 MB) / 50 MP steady 183.0 MB, peak 250.0 MB | 50 MP image work no longer delays window creation (−6.4 ms vs 50 ms gate) and first pixel lands at 278.0 ms (≤ 800 ms, delta ≤ 500 ms): all 8 baseline-relative gates PASS (`gate_pass: true`, `--gate` exit 0); Windows numbers pending reference machine; locked-screen runs excluded (`first_pixel_ms` null when occluded) |
 | v0.1.0 (post-tag) | 2026-12-26 | M1-22 | `FrameCoalescer` caps GPUI `RenderImage` uploads to ≤ 30 Hz during partial dirty frames (first frame and full repaints immediate; deferred timer guarantees a final flush); `upload()` composes from the previous `RenderImage` bytes, rewriting only dirty rows (persistent full-canvas `staging` removed); `core::render` unrotated blit uses precomputed source-column runs and same-source-row `copy_within` (byte-identical to per-pixel reference, unit tested) and `StreamRenderer::render_dirty` skips the background clear when the image covers the dirty rect. `benches/frame.py` measures allocation and upload bytes per panning second via `--bench-pan SECS` | macOS 27.0.1 M4 Retina, default window (2880×1520 px framebuffer), 4096×3072 prepared fixture, 3×3 s synthetic 300 % pan (`python3 benches/frame.py --binary target/release/peekaboo-gui --runs 3 --secs 3 --gate`, load average ~6.6): coalescing disabled **1062.96 MB/s** allocated = uploaded (546 frames, 0 deferred, frame p95 8.10 ms, render p95 1.73 ms, upload p95 6.32 ms, interval p95 17.51 ms) → enabled **488.37 MB/s** (533 frames, 282 deferred = **52.91 %** coalesced, frame p95 **7.30 ms**, render p95 **1.54 ms**, upload p95 **5.73 ms**, interval p95 17.29 ms). Earlier pre-fast-blit 800×600 pt run (1600×920 framebuffer, loaded host): frame p95 26.23 → 27.84 ms, render p95 up to 61.8 ms at 1440×900 pt | **−54.1 % allocation / upload bytes per panning second** with coalescing on (vs −37.2 % before the row-blit fast path); render p95 61.8 → **1.54 ms** and **frame p95 7.30 ms ≤ 16 ms ADR gate PASS** (`--gate` exit 0); frame interval p95 sits at the ~17 ms 60 Hz refresh floor. GPUI 0.2.2 `RenderImage` is immutable with no partial texture update, so each uploaded frame still allocates and uploads a full canvas. Windows pan not measured on this macOS host — run `python benches/frame.py --binary target\\release\\peekaboo-gui.exe --runs 3 --secs 3 --gate` on Windows to record it |
 | v0.1.0 (post-tag) | 2026-12-25 | `8af8aec` + M1-21 | M1-21 GUI histogram made lazy (runs only when sidebar visible and not immersive) and tile-sampled (`histogram_tiles_sampled`: ≤ 16 evenly spaced tiles, stride 4, ≤ 262,144 pixels, `approximate: true`); exact CLI `histogram` unchanged (`approximate` field added, `true` when `stride > 1`); MCP read-only `histogram` tool added | macOS 5-run median 50 MP steady `phys_footprint` 173.0 MB (unisolated/perturbed loop) → **133.0 MB** sidebar hidden / **123.0 MB** sidebar open; kernel `phys_footprint_peak` **172 / 162 MB**; 50 MP window visible 219.6 ms (historical) → **184.0 ms** | Histogram pass removed from open path and adds **0 MB** measurable footprint when run (123 vs 133 MB is sidebar canvas-width effect); residual over empty idle is 3 full-canvas upload buffers (~3×18.8 MB, tracked by M1-22); Windows delta not measured on this host |
 | v0.1.0 (post-tag) | 2026-12-24 | `4fa5c42` baseline, M2-12 swap commit | M2-12 `decode_limited` JPEG branch switched to direct streaming `zune-jpeg` (1 MiB `StreamReader`) instead of `image` (which reads the whole file into `Vec`); PNG stays on `image`; shared `StreamReader` with `thumb.rs` | macOS 50 MP JPEG (22.57 MB file) full decode peak RSS **168.69 → 148.09 MB** (−20.60 MB, −12.2 %); warm decode median 514.7–520.9 → 517.7 ms | **Pass / swap adopted**: −12.2 % peak RSS at equal decode time, bit-identical RGB output (checksum `8768445219636598407`), zero new dependencies (`zune-jpeg` was already direct dep and `image`'s JPEG backend) |
