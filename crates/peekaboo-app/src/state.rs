@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect};
+use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect, ZOOM_STEP};
 
 /// Logical-pixel step for one arrow-key pan.
 pub const ARROW_PAN_STEP: f32 = 40.0;
@@ -77,6 +77,8 @@ pub enum Command {
     ActualSize,
     ZoomIn,
     ZoomOut,
+    /// Restore the viewport from before the last discrete zoom / fit / 1:1 change.
+    PreviousZoom,
     RotateCw,
     PanLeft,
     PanRight,
@@ -438,6 +440,7 @@ impl Command {
             "1" => Some(Command::ActualSize),
             "=" | "+" => Some(Command::ZoomIn),
             "-" | "_" => Some(Command::ZoomOut),
+            "0" => Some(Command::PreviousZoom),
             "r" => Some(Command::RotateCw),
             "left" => Some(Command::PanLeft),
             "right" => Some(Command::PanRight),
@@ -584,6 +587,21 @@ pub const ZOOM_MAX_PCT_CEIL: u32 = 6400;
 /// Built-in zoom range: 2% – 800%, matching `core::viewport` defaults.
 pub const DEFAULT_ZOOM_MIN_PCT: u32 = 2;
 pub const DEFAULT_ZOOM_MAX_PCT: u32 = 800;
+/// Exponential zoom step for keyboard / toolbar zoom (ZOOM-01).
+pub const DEFAULT_ZOOM_STEP: f32 = ZOOM_STEP;
+pub const ZOOM_STEP_MIN: f32 = 1.05;
+pub const ZOOM_STEP_MAX: f32 = 2.0;
+
+/// Validates a configurable exponential zoom step (`1.05`..=`2.0`).
+pub fn valid_zoom_step(step: f32) -> Option<f32> {
+    step.is_finite()
+        .then(|| {
+            (ZOOM_STEP_MIN..=ZOOM_STEP_MAX)
+                .contains(&step)
+                .then_some(step)
+        })
+        .flatten()
+}
 
 /// Validates a zoom range in percent and returns `(min_zoom, max_zoom)` factors.
 pub fn valid_zoom_bounds(min_pct: u32, max_pct: u32) -> Option<(f32, f32)> {
@@ -625,6 +643,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         key: "-",
         label: "缩小",
         command: Command::ZoomOut,
+    },
+    Shortcut {
+        key: "0",
+        label: "回到上一个缩放",
+        command: Command::PreviousZoom,
     },
     Shortcut {
         key: "R",
@@ -852,6 +875,10 @@ pub struct ShellState {
     /// Configurable zoom range as factors (default `MIN_ZOOM` .. `MAX_ZOOM`).
     zoom_min: f32,
     zoom_max: f32,
+    /// Exponential step for keyboard / toolbar zoom (default 1.25×, ZOOM-01).
+    zoom_step: f32,
+    /// Viewport from before the last discrete zoom / fit / 1:1 change (`0` restores it).
+    previous_viewport: Option<Viewport>,
     /// Non-destructive edit parameters (EDIT-02): brightness/contrast/grayscale.
     edit_adjust: Adjust,
     /// Crop / mosaic ops in source-image pixels, applied after the adjust.
@@ -942,6 +969,8 @@ impl ShellState {
             grouping: Grouping::ByFolder,
             zoom_min: MIN_ZOOM,
             zoom_max: MAX_ZOOM,
+            zoom_step: DEFAULT_ZOOM_STEP,
+            previous_viewport: None,
             edit_adjust: DEFAULT_ADJUST,
             edit_ops: Vec::new(),
             edit_session_path: None,
@@ -1304,6 +1333,7 @@ impl ShellState {
     }
 
     fn reset_viewport(&mut self, width: u32, height: u32) {
+        self.previous_viewport = None;
         self.viewport = Viewport::new(width, height);
         let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
         if fb_w >= 64 && fb_h >= 64 {
@@ -1537,6 +1567,140 @@ impl ShellState {
         changed
     }
 
+    /// Exponential zoom step for keyboard / toolbar zoom (`+` / `-`).
+    pub fn zoom_step(&self) -> f32 {
+        self.zoom_step
+    }
+
+    /// Updates the configurable zoom step; returns `false` for invalid or unchanged values.
+    pub fn set_zoom_step(&mut self, step: f32) -> bool {
+        let Some(step) = valid_zoom_step(step) else {
+            return false;
+        };
+        if (step - self.zoom_step).abs() < 1e-6 {
+            return false;
+        }
+        self.zoom_step = step;
+        true
+    }
+
+    fn canvas_logical(&self) -> (f32, f32) {
+        (
+            self.framebuffer.width().max(1) as f32 / self.scale_factor.max(0.01),
+            self.framebuffer.height().max(1) as f32 / self.scale_factor.max(0.01),
+        )
+    }
+
+    /// True when zoom and centre match the fit view (within rounding tolerance).
+    pub fn is_fit_view(&self) -> bool {
+        let Some(info) = &self.info else {
+            return false;
+        };
+        let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+        if fb_w == 0 || fb_h == 0 {
+            return false;
+        }
+        let fit = self.viewport.fit_zoom_bounded(
+            info.width,
+            info.height,
+            fb_w,
+            fb_h,
+            self.scale_factor,
+            (self.zoom_min, self.zoom_max),
+        );
+        (self.viewport.zoom - fit).abs() <= 0.002
+            && (self.viewport.center_x - info.width as f32 * 0.5).abs() <= 0.75
+            && (self.viewport.center_y - info.height as f32 * 0.5).abs() <= 0.75
+    }
+
+    /// Double-click toggles fit ↔ 1:1. Entering 1:1 keeps `anchor_logical`
+    /// (canvas-relative logical pixels) under the pointer and snaps the centre to
+    /// whole image pixels so source pixels map to exact physical pixel multiples.
+    /// Remembers the prior viewport so `0` can restore it.
+    pub fn toggle_fit_actual(&mut self, anchor_logical: (f32, f32)) -> bool {
+        let Some(info) = &self.info else {
+            return false;
+        };
+        let (image_w, image_h) = (info.width, info.height);
+        let before = self.viewport;
+        if self.is_fit_view() {
+            self.viewport.zoom_to_at(
+                1.0,
+                Some(anchor_logical),
+                self.canvas_logical(),
+                self.zoom_min,
+                self.zoom_max,
+            );
+            self.viewport.actual_size_snapped();
+        } else {
+            self.viewport.fit_bounded(
+                image_w,
+                image_h,
+                self.framebuffer.width(),
+                self.framebuffer.height(),
+                self.scale_factor,
+                (self.zoom_min, self.zoom_max),
+            );
+        }
+        self.viewport.clamp_center(
+            image_w,
+            image_h,
+            self.framebuffer.width(),
+            self.framebuffer.height(),
+            self.scale_factor,
+        );
+        let changed = self.viewport != before;
+        if changed {
+            self.previous_viewport = Some(before);
+            self.dirty = true;
+        }
+        changed
+    }
+
+    /// Restores the viewport from before the last discrete zoom / fit / 1:1 change
+    /// (the `0` shortcut). Pressing it again toggles back to the other viewport.
+    pub fn restore_previous_zoom(&mut self) -> bool {
+        let Some(info) = &self.info else {
+            return false;
+        };
+        let Some(target) = self.previous_viewport else {
+            return false;
+        };
+        let before = self.viewport;
+        let mut restored = target;
+        restored.zoom = restored.zoom.clamp(self.zoom_min, self.zoom_max);
+        restored.clamp_center(
+            info.width,
+            info.height,
+            self.framebuffer.width(),
+            self.framebuffer.height(),
+            self.scale_factor,
+        );
+        self.viewport = restored;
+        self.previous_viewport = Some(before);
+        let changed = self.viewport != before;
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
+    /// Discrete keyboard / toolbar zoom (`+` / `-`) anchored at the pointer and
+    /// stepped exponentially by the configurable [`Self::zoom_step`].
+    pub fn zoom_step_at_pointer(&mut self, zoom_in: bool, anchor_logical: (f32, f32)) -> bool {
+        let before = self.viewport;
+        let factor = if zoom_in {
+            self.zoom_step
+        } else {
+            1.0 / self.zoom_step
+        };
+        let changed = self.zoom_at_pointer(factor, anchor_logical);
+        if changed {
+            self.previous_viewport = Some(before);
+        }
+        changed
+    }
+
     /// Forwards a shell command to the core viewport or the thumbnail strip. Returns `true`
     /// when the view or the strip selection changed.
     pub fn apply(&mut self, command: Command) -> bool {
@@ -1635,26 +1799,43 @@ impl ShellState {
         );
         let before = self.viewport;
         match command {
-            Command::Fit => self.viewport.fit_bounded(
-                image_w,
-                image_h,
-                fb_w,
-                fb_h,
-                self.scale_factor,
-                (self.zoom_min, self.zoom_max),
-            ),
+            Command::Fit => {
+                self.previous_viewport = Some(before);
+                self.viewport.fit_bounded(
+                    image_w,
+                    image_h,
+                    fb_w,
+                    fb_h,
+                    self.scale_factor,
+                    (self.zoom_min, self.zoom_max),
+                );
+            }
             Command::ActualSize => {
-                self.viewport.actual_size();
+                self.previous_viewport = Some(before);
+                self.viewport.actual_size_snapped();
                 self.viewport.zoom = self.viewport.zoom.clamp(self.zoom_min, self.zoom_max);
             }
             Command::ZoomIn => {
-                self.viewport
-                    .zoom_at(1.25, None, (0.0, 0.0), self.zoom_min, self.zoom_max)
+                self.previous_viewport = Some(before);
+                self.viewport.zoom_at(
+                    self.zoom_step,
+                    None,
+                    (0.0, 0.0),
+                    self.zoom_min,
+                    self.zoom_max,
+                );
             }
             Command::ZoomOut => {
-                self.viewport
-                    .zoom_at(0.8, None, (0.0, 0.0), self.zoom_min, self.zoom_max)
+                self.previous_viewport = Some(before);
+                self.viewport.zoom_at(
+                    1.0 / self.zoom_step,
+                    None,
+                    (0.0, 0.0),
+                    self.zoom_min,
+                    self.zoom_max,
+                );
             }
+            Command::PreviousZoom => return self.restore_previous_zoom(),
             Command::RotateCw => self.viewport.rotate_cw(),
             Command::PrevThumbnail
             | Command::NextThumbnail
@@ -2660,6 +2841,64 @@ mod tests {
         assert_eq!(state.zoom_percent(), 3200);
         assert!(state.set_zoom_bounds(2, 800));
         assert_eq!(state.zoom_percent(), 800);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn configurable_zoom_step_fit_actual_toggle_and_previous_zoom() {
+        assert_eq!(Command::from_key("0"), Some(Command::PreviousZoom));
+        assert!((DEFAULT_ZOOM_STEP - 1.25).abs() < 1e-6);
+        assert!(valid_zoom_step(1.1).is_some());
+        assert_eq!(valid_zoom_step(1.0), None);
+        assert_eq!(valid_zoom_step(2.01), None);
+        assert_eq!(valid_zoom_step(f32::NAN), None);
+
+        let dir = prepared_fixture("zoom-step-toggle");
+        let mut state = ShellState::new(Profile::Default);
+        state.open_prepared(&dir).unwrap();
+        state.set_canvas(800, 600, 2.0);
+        state.render_frame();
+        assert!(state.is_fit_view());
+        // Start at 1:1 so the image is larger than the viewport and anchored zoom
+        // is not overridden by centre clamping.
+        assert!(state.apply(Command::ActualSize));
+
+        assert!(state.set_zoom_step(1.5));
+        assert!(!state.set_zoom_step(1.5));
+        assert!(!state.set_zoom_step(1.0));
+        let anchor = (240.0, 180.0);
+        let anchor_phys = (anchor.0 * 2.0, anchor.1 * 2.0);
+        let before = state
+            .viewport
+            .fb_to_image(anchor_phys.0, anchor_phys.1, 800, 600, 2.0);
+        let fit_zoom = state.viewport.zoom;
+        assert!(state.zoom_step_at_pointer(true, anchor));
+        assert!((state.viewport.zoom - fit_zoom * 1.5).abs() < 1e-4);
+        let after = state
+            .viewport
+            .fb_to_image(anchor_phys.0, anchor_phys.1, 800, 600, 2.0);
+        assert!(
+            (before.0 - after.0).abs() < 0.02 && (before.1 - after.1).abs() < 0.02,
+            "anchor drifted from {before:?} to {after:?}, vp={:?}, zoom={}",
+            state.viewport,
+            state.viewport.zoom
+        );
+
+        let zoomed = state.viewport;
+        assert!(state.apply(Command::PreviousZoom));
+        assert_eq!(state.viewport.zoom, 1.0);
+        assert!(state.apply(Command::PreviousZoom));
+        assert_eq!(state.viewport, zoomed);
+
+        // Double-click toggles fit ↔ 1:1 with whole-pixel snapping.
+        assert!(state.apply(Command::Fit));
+        assert!(state.is_fit_view());
+        assert!(state.toggle_fit_actual(anchor));
+        assert_eq!(state.viewport.zoom, 1.0);
+        assert_eq!(state.viewport.center_x.fract(), 0.0);
+        assert_eq!(state.viewport.center_y.fract(), 0.0);
+        assert!(state.toggle_fit_actual(anchor));
+        assert!(state.is_fit_view());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

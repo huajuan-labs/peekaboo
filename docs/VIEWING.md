@@ -234,3 +234,21 @@ macOS GUI has the ImageIO route, and `FMT-01` / `FMT-02` remain the cross-platfo
 | `FMT-01` | Format tiering policy: in-core, cargo feature, runtime pack | docs | P1 | — |
 | `FMT-02` | Codec pack contract on the M4-04 lifecycle | core | P2 | M3-05, M4-04, FMT-01 |
 
+### 9.9 Smooth zoom and the interaction map (`ZOOM-01`)
+
+Every zoom gesture is **exponential** and **anchored**: the image point under the cursor, touch point or double-click stays fixed (keyboard `+` / `-` and toolbar buttons use the last pointer position, falling back to canvas centre). The zoom range is configurable in Settings → 交互 (`zoom_min_pct` / `zoom_max_pct`, default 2 %–800 %) and the step multiplier is configurable (`zoom_step_pct`, default 1.25× = 125 %). All zoom operations clamp to the configured range, then clamp the centre to the visible image extent.
+
+| Gesture / key | Action | Discoverability |
+| --- | --- | --- |
+| Wheel / two-finger scroll | Smart mode: switch images; Zoom mode: anchored zoom; Ctrl or ⌘ + wheel always zooms | Settings → 交互, `W` cycles mode |
+| Trackpad pinch / Ctrl+wheel | Continuous anchored zoom | Settings → 交互 |
+| Drag canvas / arrow keys (`←` `→` `↑` `↓`) | Pan, clamped so image edges never move inside the viewport | `?` shortcut hint, Settings → 交互 |
+| Double-click canvas | Toggle fit ↔ 1:1 (anchored at click; 1:1 snaps the centre to whole image pixels) | Settings → 交互 手势速查 |
+| `+` / `=` and `-` / `_` | Zoom in / out by the configurable exponential step, anchored at the pointer | Bottom-right zoom pill, `?` hint |
+| `0` | Restore the viewport from before the last discrete zoom / fit / 1:1 change | `?` hint, shortcut list |
+| `Space` / `F` | Fit to window | Bottom-right zoom pill, `?` hint |
+| `1` | Actual size 1:1, whole-pixel snapped | Bottom-right zoom pill, `?` hint |
+| `Z` / `⇧Z` | Undo / redo non-destructive edits (not zoom) | `?` hint, edit toolbar |
+
+Below `OVERVIEW_ZOOM_THRESHOLD` (0.6) the streaming renderer draws the low-resolution overview, which holds the frame during rapid zoom-out; resident tiles are **kept** across threshold crossings so returning to the sharp level reuses them without re-decoding (quota eviction still bounds memory). `StreamRenderer::render_dirty` repaints only newly exposed / invalidated tiles on a pan smaller than one tile, and `FrameCoalescer` caps GPUI `RenderImage` uploads to ≤ 30 Hz during partial dirty frames so the first frame after input arrives immediately while the sharp level settles within the 150 ms budget. `python3 benches/frame.py --mode pan|zoom --gate` measures both sweeps against the ADR 0001 ≤ 16 ms frame p95 gate; measured numbers live in [BENCHMARKS.md](BENCHMARKS.md).
+

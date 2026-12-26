@@ -14,6 +14,8 @@
 pub const MIN_ZOOM: f32 = 0.02;
 /// Maximum zoom.
 pub const MAX_ZOOM: f32 = 8.0;
+/// Default exponential zoom step for keyboard / toolbar zoom (ZOOM-01).
+pub const ZOOM_STEP: f32 = 1.25;
 
 /// Clockwise quarter-turn rotation of the displayed image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -400,6 +402,35 @@ impl Viewport {
         self.zoom = 1.0;
     }
 
+    /// 1:1 with the view centre snapped to whole image pixels. At 1:1 this makes
+    /// every source pixel land on an exact integer multiple of physical pixels,
+    /// so no interpolation blur is introduced by a fractional pan offset.
+    pub fn actual_size_snapped(&mut self) {
+        self.zoom = 1.0;
+        self.center_x = self.center_x.round();
+        self.center_y = self.center_y.round();
+    }
+
+    /// Zoom to an absolute target keeping `anchor_logical` (canvas-relative logical
+    /// pixels) fixed when an anchor is given. Equivalent to `zoom_at` with the
+    /// factor derived from the current zoom, with the target clamped first.
+    pub fn zoom_to_at(
+        &mut self,
+        target_zoom: f32,
+        anchor_logical: Option<(f32, f32)>,
+        canvas_logical: (f32, f32),
+        min_zoom: f32,
+        max_zoom: f32,
+    ) {
+        let target = target_zoom.clamp(min_zoom, max_zoom);
+        if self.zoom <= 0.0 {
+            self.zoom = target;
+            return;
+        }
+        let factor = target / self.zoom;
+        self.zoom_at(factor, anchor_logical, canvas_logical, min_zoom, max_zoom);
+    }
+
     pub fn rotate_cw(&mut self) {
         self.rotation = self.rotation.rotated_cw(1);
     }
@@ -620,6 +651,45 @@ mod tests {
                 "rot {rot:?}: 1 image px must be {scale} physical px (got {dx_ab}, {dx_ac})"
             );
         }
+    }
+
+    #[test]
+    fn actual_size_snapped_lands_on_whole_physical_pixels() {
+        let (fb_w, fb_h, scale) = (3024_u32, 1842_u32, 2.0_f32);
+        for rot in all_rotations() {
+            let mut vp = Viewport::new(8688, 5792);
+            vp.rotation = rot;
+            vp.zoom = 2.37;
+            vp.center_x = 4344.37;
+            vp.center_y = 2896.62;
+            vp.actual_size_snapped();
+            assert_eq!(vp.zoom, 1.0);
+            assert_eq!((vp.center_x, vp.center_y), (4344.0, 2897.0));
+            for (ix, iy) in [(0.0, 0.0), (100.0, 100.0), (101.0, 100.0), (100.0, 101.0)] {
+                let (fx, fy) = vp.image_to_fb(ix, iy, fb_w, fb_h, scale);
+                assert_eq!(fx.fract(), 0.0, "rot {rot:?}: fx={fx}");
+                assert_eq!(fy.fract(), 0.0, "rot {rot:?}: fy={fy}");
+            }
+        }
+    }
+
+    #[test]
+    fn zoom_to_at_keeps_anchor_and_respects_bounds() {
+        let (fb_w, fb_h, scale) = (1600_u32, 1000_u32, 2.0_f32);
+        let canvas = (fb_w as f32 / scale, fb_h as f32 / scale);
+        let mut vp = Viewport::new(4000, 3000);
+        vp.zoom = 0.4;
+        vp.center_x = 2010.75;
+        vp.center_y = 1503.25;
+        let anchor = (600.0, 300.0);
+        let anchor_phys = (anchor.0 * scale, anchor.1 * scale);
+        let (ix, iy) = vp.fb_to_image(anchor_phys.0, anchor_phys.1, fb_w, fb_h, scale);
+        vp.zoom_to_at(1.0, Some(anchor), canvas, MIN_ZOOM, MAX_ZOOM);
+        assert_eq!(vp.zoom, 1.0);
+        let (fx, fy) = vp.image_to_fb(ix, iy, fb_w, fb_h, scale);
+        assert!((fx - anchor_phys.0).abs() < 0.01 && (fy - anchor_phys.1).abs() < 0.01);
+        vp.zoom_to_at(100.0, None, canvas, MIN_ZOOM, MAX_ZOOM);
+        assert_eq!(vp.zoom, MAX_ZOOM);
     }
 
     #[test]

@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::state::{
     DEFAULT_ZOOM_MAX_PCT, DEFAULT_ZOOM_MIN_PCT, Grouping, ScanScope, ScrollMode, StripPosition,
-    ViewConfig, Workspace, valid_zoom_bounds,
+    ViewConfig, Workspace, valid_zoom_bounds, valid_zoom_step,
 };
 
 /// Name of the preferences file inside the platform config directory.
@@ -38,6 +38,13 @@ pub const SORT_MODE_TOKENS: &[&str] = &[
 pub const WORKSPACE_TOKENS: &[&str] = &["simple", "browse"];
 /// Maximum number of recent files/folders kept in preferences (OPEN-03).
 pub const MAX_RECENT: usize = 12;
+/// Default exponential zoom step in percent (125 = 1.25×, ZOOM-01).
+pub const DEFAULT_ZOOM_STEP_PCT: u32 = 125;
+
+/// Validates a persisted zoom step in percent (`105`..=`200`, i.e. 1.05×..=2.0×).
+pub fn valid_zoom_step_pct(pct: u32) -> Option<u32> {
+    valid_zoom_step(pct as f32 / 100.0).map(|_| pct)
+}
 
 /// Persisted window frame in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -113,6 +120,8 @@ pub struct Preferences {
     /// Configured zoom range in percent (1..=100 and 100..=6400, min < max).
     pub zoom_min_pct: Option<u32>,
     pub zoom_max_pct: Option<u32>,
+    /// Exponential zoom step in percent for `+` / `-` (105..=200, default 125).
+    pub zoom_step_pct: Option<u32>,
     pub sidebar_visible: Option<bool>,
     pub tree_visible: Option<bool>,
     /// Last explicitly selected one-click workspace preset (UX-03). Cleared when the
@@ -223,6 +232,7 @@ impl Preferences {
             || self.sort_mode.is_some()
             || self.zoom_min_pct.is_some()
             || self.zoom_max_pct.is_some()
+            || self.zoom_step_pct.is_some()
             || self.sidebar_visible.is_some()
             || self.tree_visible.is_some()
             || self.workspace.is_some()
@@ -235,6 +245,7 @@ impl Preferences {
         self.sort_mode = None;
         self.zoom_min_pct = None;
         self.zoom_max_pct = None;
+        self.zoom_step_pct = None;
         self.sidebar_visible = None;
         self.tree_visible = None;
         self.workspace = None;
@@ -338,6 +349,10 @@ impl Preferences {
                 .unwrap_or(defaults.grouping),
             zoom_min_pct: self.zoom_min_pct.unwrap_or(defaults.zoom_min_pct),
             zoom_max_pct: self.zoom_max_pct.unwrap_or(defaults.zoom_max_pct),
+            zoom_step_pct: self
+                .zoom_step_pct
+                .and_then(valid_zoom_step_pct)
+                .unwrap_or(defaults.zoom_step_pct),
             sidebar_visible: cli
                 .sidebar_visible
                 .or(self.sidebar_visible)
@@ -375,6 +390,9 @@ impl Preferences {
         {
             fields.push(format!("\"zoom_min_pct\": {min}"));
             fields.push(format!("\"zoom_max_pct\": {max}"));
+        }
+        if let Some(step_pct) = self.zoom_step_pct.and_then(valid_zoom_step_pct) {
+            fields.push(format!("\"zoom_step_pct\": {step_pct}"));
         }
         if let Some(value) = self.sidebar_visible {
             fields.push(format!("\"sidebar_visible\": {value}"));
@@ -509,6 +527,7 @@ pub struct ResolvedPreferences {
     pub grouping: Grouping,
     pub zoom_min_pct: u32,
     pub zoom_max_pct: u32,
+    pub zoom_step_pct: u32,
     pub sidebar_visible: bool,
     pub window_bounds: Option<WindowBounds>,
 }
@@ -523,6 +542,7 @@ impl Default for ResolvedPreferences {
             grouping: Grouping::ByFolder,
             zoom_min_pct: DEFAULT_ZOOM_MIN_PCT,
             zoom_max_pct: DEFAULT_ZOOM_MAX_PCT,
+            zoom_step_pct: DEFAULT_ZOOM_STEP_PCT,
             sidebar_visible: false,
             window_bounds: None,
         }
@@ -652,6 +672,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "zoom_max_pct" => reader
                     .parse_u32()
                     .map(|value| prefs.zoom_max_pct = Some(value)),
+                "zoom_step_pct" => reader
+                    .parse_u32()
+                    .map(|value| prefs.zoom_step_pct = Some(value)),
                 "sidebar_visible" => reader
                     .parse_bool()
                     .map(|value| prefs.sidebar_visible = Some(value)),
@@ -731,6 +754,7 @@ fn is_known_key(key: &str) -> bool {
             | "sort_mode"
             | "zoom_min_pct"
             | "zoom_max_pct"
+            | "zoom_step_pct"
             | "sidebar_visible"
             | "tree_visible"
             | "workspace"
@@ -1171,6 +1195,7 @@ mod tests {
             sort_mode: Some("natural".to_string()),
             zoom_min_pct: Some(5),
             zoom_max_pct: Some(1600),
+            zoom_step_pct: None,
             sidebar_visible: Some(true),
             tree_visible: Some(true),
             workspace: Some("browse".to_string()),

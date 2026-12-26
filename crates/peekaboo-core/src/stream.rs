@@ -3,7 +3,7 @@
 //! [`StreamRenderer`] ties the viewport, the tile cache and the framebuffer together.
 //! One [`StreamRenderer::render`] call:
 //!
-//! 1. uses the overview image below [`OVERVIEW_ZOOM_THRESHOLD`] (no tiles resident),
+//! 1. uses the overview image below [`OVERVIEW_ZOOM_THRESHOLD`] (resident tiles are kept),
 //! 2. otherwise prefetches the one-tile ring around the visible tiles (best effort),
 //! 3. blits every visible tile inside `TileCache::with_tile` (load → draw → release),
 //! 4. releases every tile outside the visible-plus-neighbours keep set.
@@ -303,12 +303,14 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 scale_factor,
                 Some(dirty),
             );
-            self.cache.retain_tiles(|_, _| false);
+            // Keep resident tiles across the overview threshold (M1-30 / ZOOM-01):
+            // zooming out to fit and back in must not re-decode the visible level.
+            // Quota eviction in `TileCache::with_tile` still bounds memory.
             self.last_frame = Some(key);
             self.stats = StreamStats {
                 visible_tiles: 0,
                 drawn_tiles: 0,
-                resident_tiles: 0,
+                resident_tiles: self.cache.len(),
                 overview_used: true,
             };
             self.last_tile_errors.clear();
@@ -459,12 +461,14 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 (self.grid.image_w, self.grid.image_h),
                 scale_factor,
             );
-            self.cache.retain_tiles(|_, _| false);
+            // Keep resident tiles across the overview threshold (M1-30 / ZOOM-01):
+            // zooming out to fit and back in must not re-decode the visible level.
+            // Quota eviction in `TileCache::with_tile` still bounds memory.
             self.last_frame = Some(key);
             self.stats = StreamStats {
                 visible_tiles: 0,
                 drawn_tiles: 0,
-                resident_tiles: 0,
+                resident_tiles: self.cache.len(),
                 overview_used: true,
             };
             self.last_tile_errors.clear();
@@ -940,7 +944,7 @@ mod tests {
     }
 
     #[test]
-    fn overview_zoom_uses_the_overview_and_releases_all_tiles() {
+    fn overview_zoom_uses_the_overview_and_keeps_resident_tiles() {
         let (grid, decoder) = solid_2x2_image();
         let mut renderer = StreamRenderer::new(grid, decoder, 4 * 1024 * 1024);
         let (fb_w, fb_h) = (400_u32, 200_u32);
@@ -948,12 +952,13 @@ mod tests {
         vp.fit(1024, 1024, fb_w, fb_h, 2.0);
         assert!(vp.zoom < OVERVIEW_ZOOM_THRESHOLD);
 
-        // Warm the cache with a tile first, so the overview path has something to release.
+        // Warm the cache with a tile first, so the overview path has tiles to keep.
         let mut fb = Framebuffer::new(fb_w, fb_h);
         let mut zoomed = vp;
         zoomed.zoom = 1.0;
         renderer.render(&mut fb, &zoomed, 2.0, None);
-        assert!(!renderer.cache.is_empty());
+        let warm = renderer.cache.len();
+        assert!(warm > 0);
 
         let (ow, oh) = (128_u32, 128_u32);
         let overview: Vec<u8> = [0_u8, 255, 0, 255]
@@ -965,8 +970,8 @@ mod tests {
         let stats = renderer.render(&mut fb, &vp, 2.0, Some((&overview, (ow, oh))));
         assert!(stats.overview_used);
         assert_eq!(stats.drawn_tiles, 0);
-        assert_eq!(stats.resident_tiles, 0);
-        assert!(renderer.cache.is_empty());
+        assert_eq!(stats.resident_tiles, warm);
+        assert_eq!(renderer.cache.len(), warm);
         assert_eq!(fb.pixel(200, 100), Some([0, 255, 0, 255]));
         assert_eq!(
             fb.pixel(2, 100),
@@ -1213,5 +1218,86 @@ mod tests {
         assert!(clean.tile_errors.is_empty());
         let healthy = fb.pixel(300, 300).expect("inside image");
         assert_eq!(healthy, [10, 200, 30, 255]);
+    }
+
+    /// ZOOM-01 / M1-30: entering the overview path and returning to the sharp level
+    /// keeps resident tiles (no re-decode), while quota eviction still bounds memory.
+    #[test]
+    fn render_dirty_keeps_resident_tiles_across_overview_transition() {
+        let (grid, decoder) = solid_2x2_image();
+        let tile_bytes = 512 * 512 * 4;
+        let mut renderer = StreamRenderer::new(grid, decoder, 4 * tile_bytes);
+        let (fb_w, fb_h) = (1400_u32, 1200_u32);
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        let mut sharp = Viewport::new(1024, 1024);
+        sharp.zoom = 1.5;
+        sharp.center_x = 512.13;
+        sharp.center_y = 512.07;
+        let mut fit = Viewport::new(1024, 1024);
+        fit.zoom = 0.4;
+        assert!(fit.zoom < OVERVIEW_ZOOM_THRESHOLD);
+        let (ow, oh) = (128_u32, 128_u32);
+        let overview: Vec<u8> = [0_u8, 255, 0, 255]
+            .iter()
+            .copied()
+            .cycle()
+            .take((ow * oh * 4) as usize)
+            .collect();
+
+        let first = renderer.render_dirty(&mut fb, &sharp, 1.0, Some((&overview, (ow, oh))));
+        assert!(!first.overview_used);
+        let warm = first.resident_tiles;
+        assert!(warm > 0);
+        let misses_after_first = renderer.cache.misses;
+        let _ = fb.take_dirty_rect();
+
+        let ov = renderer.render_dirty(&mut fb, &fit, 1.0, Some((&overview, (ow, oh))));
+        assert!(ov.overview_used);
+        assert_eq!(ov.drawn_tiles, 0);
+        assert_eq!(
+            ov.resident_tiles, warm,
+            "overview must not flush resident tiles"
+        );
+        assert_eq!(renderer.cache.misses, misses_after_first);
+        let _ = fb.take_dirty_rect();
+
+        let back = renderer.render_dirty(&mut fb, &sharp, 1.0, Some((&overview, (ow, oh))));
+        assert!(!back.overview_used);
+        assert_eq!(back.resident_tiles, warm);
+        assert_eq!(
+            renderer.cache.misses, misses_after_first,
+            "returning to the sharp level reuses resident tiles"
+        );
+        assert!(renderer.cache.used_bytes() <= renderer.cache.quota_bytes());
+    }
+
+    /// M1-30: a pan smaller than one tile blits only the already resident visible
+    /// tiles and triggers no new tile decode.
+    #[test]
+    fn sub_tile_pan_does_not_decode_new_tiles() {
+        let (grid, decoder) = solid_2x2_image();
+        let mut renderer = StreamRenderer::new(grid, decoder, 16 * 1024 * 1024);
+        let (fb_w, fb_h) = (600_u32, 600_u32);
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+        let mut vp = Viewport::new(1024, 1024);
+        vp.zoom = 2.0;
+        vp.center_x = 512.0;
+        vp.center_y = 512.0;
+
+        let first = renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        let initial_drawn = first.drawn_tiles;
+        let initial_misses = renderer.cache.misses;
+        assert!(initial_drawn > 0);
+        assert_eq!(initial_misses as usize, first.resident_tiles);
+        let _ = fb.take_dirty_rect();
+
+        vp.pan_by(20.0, 0.0);
+        let pan = renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert_eq!(pan.drawn_tiles, initial_drawn);
+        assert_eq!(
+            renderer.cache.misses, initial_misses,
+            "a 20 px pan inside the same tiles must not decode anything new"
+        );
+        assert!(fb.take_dirty_rect().is_some());
     }
 }

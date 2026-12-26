@@ -495,6 +495,71 @@ pub fn blit_overview_clipped(
     };
     let sx = ow as f32 / iw as f32;
     let sy = oh as f32 / ih as f32;
+
+    // ZOOM-01: fast path for the common unrotated overview view. Derives the horizontal
+    // image span once per frame and steps the overview sample coordinate in f64, avoiding
+    // per-pixel rotation dispatch, bounds checks and dirty-rect accumulation. Parity with
+    // the generic `fb_to_image` loop is enforced by a unit test.
+    if viewport.rotation == Rotation::None {
+        let ppi = viewport.pixels_per_image(scale_factor);
+        let half_w = fb_w as f32 * 0.5;
+        let half_h = fb_h as f32 * 0.5;
+        let cx = viewport.center_x as f64;
+        let inv_ppi = 1.0 / ppi as f64;
+        let du = sx as f64 / ppi as f64;
+        // Horizontal span where `0 <= ix < iw` (so the inner loop needs no bounds check).
+        let x_start = (region.x0 as f64)
+            .max((half_w as f64 - 0.5 - cx * ppi as f64).ceil())
+            .max(0.0) as u32;
+        let x_end = (region.x1 as f64)
+            .min((half_w as f64 - 0.5 + (iw as f64 - cx) * ppi as f64).ceil())
+            .min(fb_w as f64) as u32;
+        let rgba = fb.rgba_mut();
+        let stride = fb_w as usize * 4;
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0_u32;
+        let mut max_y = 0_u32;
+        let mut written = 0_usize;
+        if x_start < x_end {
+            for dy in region.y0..region.y1 {
+                let iy = (dy as f32 + 0.5 - half_h) / ppi + viewport.center_y;
+                if iy < 0.0 || iy >= ih as f32 {
+                    continue;
+                }
+                let oy = ((iy * sy).floor() as i64).clamp(0, oh as i64 - 1) as usize;
+                let src_row = &overview[oy * ow as usize * 4..(oy + 1) * ow as usize * 4];
+                let dst_start = dy as usize * stride + x_start as usize * 4;
+                let dst_end = dy as usize * stride + x_end as usize * 4;
+                let mut u = (cx + (x_start as f64 + 0.5 - half_w as f64) * inv_ppi) * sx as f64;
+                for (dst, _) in rgba[dst_start..dst_end]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(x_start..x_end)
+                {
+                    let ox = (u.floor() as i64).clamp(0, ow as i64 - 1) as usize;
+                    dst.copy_from_slice(&src_row[ox * 4..ox * 4 + 4]);
+                    u += du;
+                }
+                min_x = min_x.min(x_start);
+                max_x = x_end;
+                min_y = min_y.min(dy);
+                max_y = dy + 1;
+                written += (x_end - x_start) as usize;
+            }
+        }
+        if written > 0 {
+            fb.mark_dirty(PixelRect {
+                x0: min_x,
+                y0: min_y,
+                x1: max_x,
+                y1: max_y,
+            });
+        }
+        return written;
+    }
+
     let mut written = 0;
     let mut min_x = u32::MAX;
     let mut min_y = u32::MAX;
@@ -889,6 +954,146 @@ mod tests {
                         "pixels mismatch vp={vp:?} clip={clip:?}"
                     );
                     assert_eq!(fast.dirty_rect(), slow.dirty_rect());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overview_fast_path_matches_the_per_pixel_reference() {
+        // ZOOM-01: the unrotated overview fast path must stay byte-identical to the
+        // generic fb_to_image/put loop at any zoom, centre, scale factor or clip.
+        let (iw, ih) = (4096_u32, 3072_u32);
+        let (ow, oh) = (64_u32, 48_u32);
+        let mut overview = vec![0_u8; (ow * oh * 4) as usize];
+        for (i, px) in overview.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = (i * 7 % 251) as u8;
+            px[1] = (i * 13 % 239) as u8;
+            px[2] = (i * 29 % 233) as u8;
+            px[3] = 255;
+        }
+        let viewports = [
+            Viewport {
+                zoom: 0.2,
+                center_x: 2048.0,
+                center_y: 1536.0,
+                rotation: Rotation::None,
+            },
+            Viewport {
+                zoom: 0.43,
+                center_x: 811.37,
+                center_y: 2209.81,
+                rotation: Rotation::None,
+            },
+            Viewport {
+                zoom: 0.59,
+                center_x: 3800.13,
+                center_y: 77.91,
+                rotation: Rotation::None,
+            },
+            Viewport {
+                zoom: 1.1,
+                center_x: 100.0,
+                center_y: 2900.0,
+                rotation: Rotation::None,
+            },
+        ];
+        for (fb_w, fb_h) in [(160_u32, 100_u32), (101, 57)] {
+            for scale in [1.0_f32, 2.0] {
+                for vp in &viewports {
+                    for clip in [
+                        None,
+                        Some(PixelRect {
+                            x0: 11,
+                            y0: 9,
+                            x1: 90,
+                            y1: 55,
+                        }),
+                    ] {
+                        let mut fast = Framebuffer::new(fb_w, fb_h);
+                        fast.clear(BACKGROUND_RGB);
+                        let mut slow = fast.clone();
+                        let region = clip
+                            .map(|r| {
+                                r.clamp(fb_w, fb_h).unwrap_or(PixelRect {
+                                    x0: 0,
+                                    y0: 0,
+                                    x1: 0,
+                                    y1: 0,
+                                })
+                            })
+                            .unwrap_or(PixelRect {
+                                x0: 0,
+                                y0: 0,
+                                x1: fb_w,
+                                y1: fb_h,
+                            });
+                        let sx = ow as f32 / iw as f32;
+                        let sy = oh as f32 / ih as f32;
+                        let mut min_x = u32::MAX;
+                        let mut min_y = u32::MAX;
+                        let mut max_x = 0_u32;
+                        let mut max_y = 0_u32;
+                        let mut written = 0;
+                        for dy in region.y0..region.y1 {
+                            for dx in region.x0..region.x1 {
+                                let (ix, iy) = vp.fb_to_image(
+                                    dx as f32 + 0.5,
+                                    dy as f32 + 0.5,
+                                    fb_w,
+                                    fb_h,
+                                    scale,
+                                );
+                                if ix < 0.0 || ix >= iw as f32 || iy < 0.0 || iy >= ih as f32 {
+                                    continue;
+                                }
+                                let ox = ((ix * sx).floor() as i64).clamp(0, ow as i64 - 1) as u32;
+                                let oy = ((iy * sy).floor() as i64).clamp(0, oh as i64 - 1) as u32;
+                                let i = ((oy * ow + ox) * 4) as usize;
+                                slow.put(
+                                    dx,
+                                    dy,
+                                    [
+                                        overview[i],
+                                        overview[i + 1],
+                                        overview[i + 2],
+                                        overview[i + 3],
+                                    ],
+                                );
+                                min_x = min_x.min(dx);
+                                min_y = min_y.min(dy);
+                                max_x = max_x.max(dx + 1);
+                                max_y = max_y.max(dy + 1);
+                                written += 1;
+                            }
+                        }
+                        if written > 0 {
+                            slow.mark_dirty(PixelRect {
+                                x0: min_x,
+                                y0: min_y,
+                                x1: max_x,
+                                y1: max_y,
+                            });
+                        }
+                        assert_eq!(
+                            blit_overview_clipped(
+                                &mut fast,
+                                vp,
+                                &overview,
+                                (ow, oh),
+                                (iw, ih),
+                                scale,
+                                clip
+                            ),
+                            written,
+                            "written mismatch vp={vp:?} clip={clip:?}"
+                        );
+                        assert_eq!(
+                            fast.rgba, slow.rgba,
+                            "pixels mismatch vp={vp:?} clip={clip:?}"
+                        );
+                        assert_eq!(fast.dirty_rect(), slow.dirty_rect());
+                    }
                 }
             }
         }

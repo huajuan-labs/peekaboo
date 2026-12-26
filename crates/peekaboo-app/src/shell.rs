@@ -249,6 +249,7 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
     state.set_scan_scope(resolved.scan_scope);
     state.set_grouping(resolved.grouping);
     state.set_zoom_bounds(resolved.zoom_min_pct, resolved.zoom_max_pct);
+    state.set_zoom_step(resolved.zoom_step_pct as f32 / 100.0);
     state.set_sidebar_visible(resolved.sidebar_visible);
     let initial_prefs = loaded_prefs.prefs;
     let saved_bounds = resolved.window_bounds;
@@ -981,6 +982,7 @@ impl ShellView {
         self.prefs.set_grouping(self.state.grouping());
         let (zoom_min, zoom_max) = self.state.zoom_bounds_pct();
         self.prefs.set_zoom_bounds(zoom_min, zoom_max);
+        self.prefs.zoom_step_pct = Some((self.state.zoom_step() * 100.0).round() as u32);
         self.prefs.sidebar_visible = Some(self.state.sidebar_visible());
         self.prefs.tree_visible = Some(self.tree_visible);
         self.capture_window_bounds(window);
@@ -999,15 +1001,7 @@ impl ShellView {
         if deltas.is_empty() || self.settings_open {
             return;
         }
-        let canvas_w = self.canvas_fb_w as f32 / self.canvas_scale.max(0.01);
-        let canvas_h = self.canvas_fb_h as f32 / self.canvas_scale.max(0.01);
-        let anchor = match self.last_mouse_position {
-            Some(pos) => (
-                pos.x.to_f64() as f32 - self.canvas_origin_x,
-                pos.y.to_f64() as f32 - self.canvas_origin_y,
-            ),
-            None => (canvas_w / 2.0, canvas_h / 2.0),
-        };
+        let anchor = self.canvas_anchor();
         for mag in deltas {
             self.scroll_accum = 0.0;
             self.state
@@ -1162,6 +1156,14 @@ impl ShellView {
         }
     }
 
+    /// Changes the exponential zoom step for `+` / `-` (ZOOM-01).
+    fn apply_zoom_step(&mut self, step_pct: u32, window: &Window, cx: &mut Context<Self>) {
+        if self.state.set_zoom_step(step_pct as f32 / 100.0) {
+            self.sync_prefs(window);
+            cx.notify();
+        }
+    }
+
     /// Restores built-in view defaults from the About page (UX-02); the recent list is
     /// kept. Window bounds are cleared from the file but the current frame stays until
     /// the next move or resize.
@@ -1174,6 +1176,8 @@ impl ShellView {
         self.state.set_grouping(defaults.grouping);
         self.state
             .set_zoom_bounds(defaults.zoom_min_pct, defaults.zoom_max_pct);
+        self.state
+            .set_zoom_step(defaults.zoom_step_pct as f32 / 100.0);
         self.state.set_sidebar_visible(defaults.sidebar_visible);
         self.tree_visible = false;
         self.source_tree = None;
@@ -1246,6 +1250,17 @@ impl ShellView {
         if command == Command::Quit {
             self.sync_prefs(window);
             cx.quit();
+            return;
+        }
+        if matches!(command, Command::ZoomIn | Command::ZoomOut) {
+            let anchor = self.canvas_anchor();
+            if self
+                .state
+                .zoom_step_at_pointer(command == Command::ZoomIn, anchor)
+            {
+                self.paint_dirty(window, cx);
+                cx.notify();
+            }
             return;
         }
         if self.state.apply(command) {
@@ -1769,11 +1784,65 @@ impl ShellView {
         task.detach();
     }
 
+    /// Synthetic anchored zoom sweep for the opt-in `--bench-zoom` harness (ZOOM-01).
+    /// Oscillates exponentially around a fixed off-centre anchor so both the overview
+    /// and the sharp tile path are exercised through normal render/upload paths.
+    fn start_zoom_bench(&mut self, cx: &mut Context<Self>) {
+        let Some(secs) = self.bench.zoom_secs else {
+            return;
+        };
+        if self.bench_started {
+            return;
+        }
+        self.bench_started = true;
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let started_at = Instant::now();
+            this.update(cx, |view, _cx| {
+                view.bench_started_at = Some(started_at);
+            })
+            .ok();
+            let mut step = 0u32;
+            while started_at.elapsed() < Duration::from_secs(secs) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                this.update(cx, |view, cx| {
+                    let anchor = (
+                        view.canvas_fb_w as f32 / view.canvas_scale.max(0.01) * 0.4,
+                        view.canvas_fb_h as f32 / view.canvas_scale.max(0.01) * 0.45,
+                    );
+                    let factor = if step % 60 < 30 { 1.12 } else { 1.0 / 1.12 };
+                    view.state.zoom_at_pointer(factor, anchor);
+                    cx.notify();
+                })
+                .ok();
+                step += 1;
+            }
+            this.update(cx, |view, cx| {
+                view.finish_bench(
+                    started_at.elapsed(),
+                    "synthetic-zoom-anchored",
+                    "peekaboo-bench-zoom",
+                );
+                cx.quit();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
     fn finish_pan_bench(&self, elapsed: Duration) {
+        self.finish_bench(elapsed, "synthetic-pan-300pct", "peekaboo-bench-pan");
+    }
+
+    fn finish_bench(&self, elapsed: Duration, mode: &'static str, prefix: &'static str) {
         let stats = self.frames.stats(monotonic_micros());
         let report = serde_json::json!({
             "schema_version": 1,
-            "mode": "synthetic-pan-300pct",
+            "mode": mode,
             "coalescing": if std::env::var_os("PEEKABOO_NO_FRAME_COALESCE").is_some() {
                 "disabled"
             } else {
@@ -1800,7 +1869,7 @@ impl ShellView {
             "window_uploaded_bytes_per_sec": stats.uploaded_bytes_per_sec,
         });
         let json = report.to_string();
-        println!("peekaboo-bench-pan {json}");
+        println!("{prefix} {json}");
         if let Some(out) = &self.bench.out {
             if let Some(parent) = out.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -2336,6 +2405,24 @@ impl ShellView {
             // Click on the surrounding chrome area in edit mode neither pans nor draws.
             return;
         }
+        // Double-click toggles fit ↔ 1:1 (ZOOM-01), anchored at the click point.
+        if event.button == MouseButton::Left
+            && event.click_count >= 2
+            && !event.modifiers.platform
+            && !event.modifiers.control
+            && !event.modifiers.alt
+        {
+            let anchor = (
+                event.position.x.to_f64() as f32 - self.canvas_origin_x,
+                event.position.y.to_f64() as f32 - self.canvas_origin_y,
+            );
+            if self.state.toggle_fit_actual(anchor) {
+                self.drag_last = None;
+                self.paint_dirty(window, cx);
+                cx.notify();
+            }
+            return;
+        }
         self.drag_last = Some(event.position);
     }
 
@@ -2549,9 +2636,12 @@ impl ShellView {
         }
         self.scroll_accum = 0.0;
         let factor = zoom_factor_from_scroll(delta_y, event.delta.precise(), pinch);
+        // ScrollWheelEvent.position is window-relative; translate by the laid-out
+        // canvas origin so the image point under the cursor stays fixed even when
+        // the folder tree, info sidebar or left thumbnail strip is visible.
         let anchor = (
-            event.position.x.to_f64() as f32,
-            (event.position.y - px(theme::TITLEBAR_HEIGHT)).to_f64() as f32,
+            event.position.x.to_f64() as f32 - self.canvas_origin_x,
+            event.position.y.to_f64() as f32 - self.canvas_origin_y,
         );
         if self.state.zoom_at_pointer(factor, anchor) {
             cx.notify();
@@ -3351,12 +3441,30 @@ impl ShellView {
                 ],
             ),
             self.settings_card(
+                "缩放步进",
+                Some("按 + / − 时的指数倍率；滚轮、捏合与快捷键缩放都以指针为中心。"),
+                vec![self.settings_choice_group(
+                    "settings-zoom-step",
+                    &settings::ZOOM_STEP_CHOICES,
+                    (self.state.zoom_step() * 100.0).round() as u32,
+                    cx,
+                    |this, step, window, cx| this.apply_zoom_step(step, window, cx),
+                )],
+            ),
+            self.settings_card(
                 "手势速查",
                 None,
                 vec![
                     info_row("滚轮 / 双指滚动", "按上方所选模式".to_string()).into_any_element(),
                     info_row("双指捏合", "以指针为中心连续缩放".to_string()).into_any_element(),
-                    info_row("缩放", "+ / − 键，或按住修饰键滚动".to_string()).into_any_element(),
+                    info_row(
+                        "缩放",
+                        "+ / − 键（以指针为中心），或按住修饰键滚动".to_string(),
+                    )
+                    .into_any_element(),
+                    info_row("双击画布", "适应窗口 ↔ 1:1 实际大小".to_string()).into_any_element(),
+                    info_row("上一个缩放", "0 键（回到最近一次缩放切换前）".to_string())
+                        .into_any_element(),
                     info_row("平移", "拖拽画布，或按方向键".to_string()).into_any_element(),
                     info_row("适应 / 1:1", "空格 / 1".to_string()).into_any_element(),
                 ],
@@ -4266,6 +4374,20 @@ impl ShellView {
             self.state.invalidate_strip();
             self.strip_requested = None;
             self.strip_epoch = self.strip_epoch.wrapping_add(1);
+        }
+    }
+
+    /// Canvas-local logical zoom anchor from the last pointer position, falling back
+    /// to the canvas centre. Shared by wheel, pinch and keyboard zoom (ZOOM-01).
+    fn canvas_anchor(&self) -> (f32, f32) {
+        let canvas_w = self.canvas_fb_w as f32 / self.canvas_scale.max(0.01);
+        let canvas_h = self.canvas_fb_h as f32 / self.canvas_scale.max(0.01);
+        match self.last_mouse_position {
+            Some(pos) => (
+                pos.x.to_f64() as f32 - self.canvas_origin_x,
+                pos.y.to_f64() as f32 - self.canvas_origin_y,
+            ),
+            None => (canvas_w * 0.5, canvas_h * 0.5),
         }
     }
 
@@ -5812,6 +5934,7 @@ impl Render for ShellView {
         self.startup.mark_first_render(Instant::now());
         self.flush_startup_report(Instant::now());
         self.start_pan_bench(cx);
+        self.start_zoom_bench(cx);
         if self.image.is_none() || self.settings_open {
             self.update_recent_thumbnails(cx);
         }

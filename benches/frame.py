@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Reproducible GUI pan benchmark for the coalesced upload path (M1-22).
+"""Reproducible GUI pan / zoom benchmark for the coalesced upload path (M1-22 / ZOOM-01).
 
-Launches `peekaboo-gui --bench-pan` over a deterministic prepared tile fixture,
-repeats `--runs` times with isolated preferences (`PEEKABOO_CONFIG_DIR`), and
-emits median allocation bytes / uploaded bytes per panning second plus render,
-upload and interval p95 frame times. Python standard library only.
+Launches `peekaboo-gui --bench-pan` or `--bench-zoom` over a deterministic prepared
+tile fixture, repeats `--runs` times with isolated preferences (`PEEKABOO_CONFIG_DIR`),
+and emits median allocation bytes / uploaded bytes per second plus render, upload
+and interval p95 frame times. Python standard library only.
 
 Usage:
     python3 benches/frame.py --binary target/release/peekaboo-gui --runs 3
+    python3 benches/frame.py --binary target/release/peekaboo-gui --mode zoom --gate
     python3 benches/frame.py --binary target/release/peekaboo-gui \
         --cache-dir target/fixtures/prepared50mp --secs 3 --runs 5 --gate
 """
@@ -50,11 +51,14 @@ def median(values):
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, help="path to peekaboo-gui")
+    parser.add_argument(
+        "--mode", choices=["pan", "zoom"], default="pan", help="synthetic interaction (default pan)"
+    )
     parser.add_argument("--cache-dir", help="existing prepared tile directory (generated if omitted)")
     parser.add_argument("--width", type=int, default=4096, help="generated fixture width (default 4096)")
     parser.add_argument("--height", type=int, default=3072, help="generated fixture height (default 3072)")
     parser.add_argument("--runs", type=int, default=3, help="number of measured runs (default 3)")
-    parser.add_argument("--secs", type=int, default=3, help="pan duration per run in seconds (default 3)")
+    parser.add_argument("--secs", type=int, default=3, help="duration per run in seconds (default 3)")
     parser.add_argument(
         "--window-bounds",
         help="isolated preferences window size in logical px, e.g. 800x600 (default: app default)",
@@ -70,6 +74,11 @@ def main() -> int:
         help="A/B baseline: disable frame coalescing via PEEKABOO_NO_FRAME_COALESCE",
     )
     args = parser.parse_args()
+    bench_flag = "--bench-pan" if args.mode == "pan" else "--bench-zoom"
+    bench_prefix = f"peekaboo-bench-{args.mode} "
+    bench_mode = (
+        "synthetic-pan-300pct" if args.mode == "pan" else "synthetic-zoom-anchored"
+    )
 
     binary = Path(args.binary).resolve()
     if not binary.is_file():
@@ -95,7 +104,7 @@ def main() -> int:
         samples = []
         for run in range(args.runs):
             config_dir = tmp_path / f"config-{run}"
-            report_path = tmp_path / f"pan-{run}.json"
+            report_path = tmp_path / f"{args.mode}-{run}.json"
             if window_bounds is not None:
                 config_dir.mkdir(parents=True, exist_ok=True)
                 (config_dir / "preferences.json").write_text(
@@ -121,7 +130,7 @@ def main() -> int:
                     str(binary),
                     "--cache-dir",
                     str(cache_dir),
-                    "--bench-pan",
+                    bench_flag,
                     str(args.secs),
                     "--bench-out",
                     str(report_path),
@@ -142,10 +151,10 @@ def main() -> int:
                 payload = json.loads(report_path.read_text(encoding="utf-8"))
             else:
                 for line in proc.stdout.splitlines():
-                    if line.startswith("peekaboo-bench-pan "):
-                        payload = json.loads(line[len("peekaboo-bench-pan ") :])
+                    if line.startswith(bench_prefix):
+                        payload = json.loads(line[len(bench_prefix) :])
             if payload is None:
-                print("no pan-bench JSON emitted by peekaboo-gui", file=sys.stderr)
+                print(f"no {args.mode}-bench JSON emitted by peekaboo-gui", file=sys.stderr)
                 return 1
             samples.append(payload)
 
@@ -154,9 +163,16 @@ def main() -> int:
 
         frames = sum(int(sample.get("frames", 0)) for sample in samples)
         deferred = sum(int(sample.get("deferred_frames", 0)) for sample in samples)
+        if frames == 0:
+            print(
+                "no rendered frames captured; ensure the macOS display is unlocked "
+                "and the GUI window is visible before benchmarking",
+                file=sys.stderr,
+            )
+            return 1
         report = {
             "schema_version": 1,
-            "mode": "synthetic-pan-300pct",
+            "mode": bench_mode,
             "coalescing": "disabled" if args.no_coalesce else "enabled",
             "platform": platform.platform(),
             "binary": str(binary),
@@ -178,7 +194,8 @@ def main() -> int:
             "coalesced_fraction": round(deferred / frames, 4) if frames else 0.0,
             "gate_max_frame_p95_ms": args.max_frame_p95_ms,
             "gate_pass": (
-                median(field("frame_p95_ms")) is not None
+                frames > 0
+                and median(field("frame_p95_ms")) is not None
                 and median(field("frame_p95_ms")) <= args.max_frame_p95_ms
             ),
             "runs_detail": samples,

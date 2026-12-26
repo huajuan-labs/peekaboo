@@ -49,7 +49,7 @@ peekaboo-gui — 秒看 viewer shell
 Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
        [--strip bottom|left|right|none] [--wheel smart|zoom|navigate]
        [--scope folder|recursive|library] [--grouping flat|folder] [--immersive] [--debug]
-       [--settings] [--bench-pan SECS] [--bench-out FILE] [--bench-bare-window]
+       [--settings] [--bench-pan SECS] [--bench-zoom SECS] [--bench-out FILE] [--bench-bare-window]
        peekaboo-gui --version
 
 Options:
@@ -66,7 +66,8 @@ Options:
   --debug           show developer diagnostics (memory budget) in the info sidebar
   --settings        open the settings dialog on launch
   --bench-pan SECS  run a synthetic 300% pan benchmark for SECS seconds, print JSON and quit
-  --bench-out FILE  write the --bench-pan JSON report to FILE as well as stdout
+  --bench-zoom SECS run a synthetic anchored zoom benchmark for SECS seconds, print JSON and quit
+  --bench-out FILE  write the --bench-pan/--bench-zoom JSON report to FILE as well as stdout
   --bench-bare-window open an empty GPUI window with no shell state to measure the
                       same-build framework floor for window-visible and idle memory
   -V, --version     print version
@@ -76,6 +77,7 @@ Options:
 #[derive(Debug, Clone, Default)]
 pub struct BenchOptions {
     pub pan_secs: Option<u64>,
+    pub zoom_secs: Option<u64>,
     pub out: Option<PathBuf>,
     pub bare_window: bool,
     pub started_at: Option<std::time::Instant>,
@@ -187,6 +189,17 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                     return Err("--bench-pan requires a positive duration".into());
                 }
                 bench.pan_secs = Some(secs);
+            }
+            "--bench-zoom" => {
+                let secs = args
+                    .next()
+                    .ok_or("--bench-zoom requires a duration in seconds")?
+                    .parse::<u64>()
+                    .map_err(|_| "--bench-zoom requires a positive integer number of seconds")?;
+                if secs == 0 {
+                    return Err("--bench-zoom requires a positive duration".into());
+                }
+                bench.zoom_secs = Some(secs);
             }
             "--bench-out" => {
                 let path = args.next().ok_or("--bench-out requires a file path")?;
@@ -395,6 +408,11 @@ mod tests {
             .unwrap();
         assert_eq!(args.bench.pan_secs, Some(3));
         assert_eq!(args.bench.out, Some(PathBuf::from("target/pan.json")));
+        let zoom = parse(&["--bench-zoom", "2"]).unwrap().unwrap();
+        assert_eq!(zoom.bench.zoom_secs, Some(2));
+        assert!(parse(&["--bench-zoom", "0"]).is_err());
+        assert!(parse(&["--bench-zoom", "abc"]).is_err());
+        assert!(parse(&["--bench-zoom"]).is_err());
         assert!(parse(&["--bench-pan", "0"]).is_err());
         assert!(parse(&["--bench-pan", "abc"]).is_err());
         assert!(parse(&["--bench-pan"]).is_err());

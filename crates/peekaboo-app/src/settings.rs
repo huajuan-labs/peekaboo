@@ -221,6 +221,30 @@ pub const ZOOM_MAX_CHOICES: [Choice<u32>; 4] = [
     },
 ];
 
+/// Exponential zoom-step presets for `+` / `-` (percent multiplier, ZOOM-01).
+pub const ZOOM_STEP_CHOICES: [Choice<u32>; 4] = [
+    Choice {
+        value: 110,
+        label: "1.10×",
+        detail: "细腻步进，适合精细检查",
+    },
+    Choice {
+        value: 125,
+        label: "1.25×",
+        detail: "默认，一按即可明显放大或缩小",
+    },
+    Choice {
+        value: 150,
+        label: "1.50×",
+        detail: "快速跨越缩放级别",
+    },
+    Choice {
+        value: 200,
+        label: "2.00×",
+        detail: "每次翻倍，最快",
+    },
+];
+
 /// How the thumbnail strip arranges images.
 pub const GROUPINGS: [Choice<Grouping>; 2] = [
     Choice {
@@ -304,6 +328,10 @@ mod tests {
 
         assert!(ZOOM_MIN_CHOICES.iter().any(|c| c.value == 2));
         assert!(ZOOM_MAX_CHOICES.iter().any(|c| c.value == 800));
+        assert!(ZOOM_STEP_CHOICES.iter().any(|c| c.value == 125));
+        for choice in ZOOM_STEP_CHOICES.iter() {
+            assert!(crate::prefs::valid_zoom_step_pct(choice.value).is_some());
+        }
         for min in ZOOM_MIN_CHOICES.iter() {
             for max in ZOOM_MAX_CHOICES.iter() {
                 assert!(
@@ -341,6 +369,11 @@ mod tests {
             )
             .chain(
                 ZOOM_MAX_CHOICES
+                    .iter()
+                    .map(|choice| (choice.label, choice.detail)),
+            )
+            .chain(
+                ZOOM_STEP_CHOICES
                     .iter()
                     .map(|choice| (choice.label, choice.detail)),
             )
