@@ -815,7 +815,7 @@ impl ShellView {
         directories_only: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
+        let button = div()
             .id(id)
             .flex()
             .items_center()
@@ -831,10 +831,14 @@ impl ShellView {
             .text_color(rgb(theme::TEXT_SECONDARY))
             .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
             .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
-            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
-                this.open_dialog(directories_only, cx);
-            }))
-            .child(label)
+            .child(label);
+        focusable_action(
+            button,
+            !self.settings_open,
+            theme::ACCENT,
+            cx,
+            move |this, _window, cx| this.open_dialog(directories_only, cx),
+        )
     }
 
     /// Primary welcome CTA: ACCENT / ON_ACCENT, visually distinct from the secondary button.
@@ -845,7 +849,7 @@ impl ShellView {
         directories_only: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
+        let button = div()
             .id(id)
             .flex()
             .items_center()
@@ -854,19 +858,30 @@ impl ShellView {
             .px(px(theme::SPACE_4))
             .rounded_md()
             .bg(rgb(theme::ACCENT))
+            .border_1()
+            .border_color(rgb(theme::ACCENT))
             .cursor_pointer()
             .text_size(px(theme::TYPE_CAPTION))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(theme::ON_ACCENT))
             .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
-            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
-                this.open_dialog(directories_only, cx);
-            }))
-            .child(label)
+            .child(label);
+        focusable_action(
+            button,
+            !self.settings_open,
+            theme::TEXT_PRIMARY,
+            cx,
+            move |this, _window, cx| this.open_dialog(directories_only, cx),
+        )
     }
 
     /// Secondary "清空最近记录" control that requires an explicit confirmation click.
-    fn clear_recent_control(&self, cx: &mut Context<Self>, id_prefix: &'static str) -> AnyElement {
+    fn clear_recent_control(
+        &self,
+        in_modal: bool,
+        cx: &mut Context<Self>,
+        id_prefix: &'static str,
+    ) -> AnyElement {
         if self.confirm_clear_recent {
             div()
                 .flex()
@@ -874,17 +889,19 @@ impl ShellView {
                 .items_center()
                 .justify_end()
                 .gap(px(theme::SPACE_2))
-                .child(self.sidebar_action(
+                .child(self.sidebar_action_scoped(
                     id_prefix,
                     "确认清空？",
                     true,
+                    in_modal,
                     cx,
                     |this, _window, cx| this.clear_recent(cx),
                 ))
-                .child(self.sidebar_action(
+                .child(self.sidebar_action_scoped(
                     "recent-clear-cancel",
                     "取消",
                     true,
+                    in_modal,
                     cx,
                     |this, _window, cx| {
                         this.confirm_clear_recent = false;
@@ -893,10 +910,11 @@ impl ShellView {
                 ))
                 .into_any_element()
         } else {
-            self.sidebar_action(
+            self.sidebar_action_scoped(
                 id_prefix,
                 "清空最近记录",
                 true,
+                in_modal,
                 cx,
                 |this, _window, cx| {
                     this.confirm_clear_recent = true;
@@ -998,14 +1016,18 @@ impl ShellView {
     }
 
     /// Toggles the settings dialog (UX-02).
-    fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        // Anchor keyboard focus on the shell view: Tab in the modal then walks only
+        // the dialog's tab stops, and Esc restores canvas shortcut focus.
+        self.focus_handle.focus(window);
         cx.notify();
     }
 
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
             self.settings_open = false;
+            self.focus_handle.focus(window);
             cx.notify();
         }
     }
@@ -1188,7 +1210,7 @@ impl ShellView {
             return;
         }
         if command == Command::OpenSettings {
-            self.toggle_settings(cx);
+            self.toggle_settings(window, cx);
             return;
         }
         if matches!(
@@ -1319,6 +1341,7 @@ impl ShellView {
         {
             return;
         }
+        self.state.begin_edit_session(Some(&path));
         self.record_recent_path(&path);
         self.open_epoch = self.open_epoch.wrapping_add(1);
         let epoch = self.open_epoch;
@@ -2204,8 +2227,9 @@ impl ShellView {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mods = event.keystroke.modifiers;
         let bare_mods = !mods.platform && !mods.control && !mods.alt;
-        // The settings dialog is modal: Esc closes it, unmodified arrows/Tab switch
-        // sections and viewer shortcuts never fire behind it (UX-02).
+        // The settings dialog is modal: Esc closes it, Tab / Shift+Tab traverse controls
+        // inside the dialog, arrows switch sections and viewer shortcuts never fire
+        // behind it (UX-02).
         if self.settings_open {
             let comma = bare_mods
                 && (event.keystroke.key == "," || event.keystroke.key_char.as_deref() == Some(","));
@@ -2213,9 +2237,18 @@ impl ShellView {
                 self.dismiss_transient(window, cx);
                 return;
             }
-            if bare_mods {
+            if bare_mods && event.keystroke.key == "tab" {
+                if mods.shift {
+                    window.focus_prev();
+                } else {
+                    window.focus_next();
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if bare_mods && !mods.shift {
                 match event.keystroke.key.as_str() {
-                    "down" | "right" | "tab" => {
+                    "down" | "right" => {
                         self.settings_section = self.settings_section.next();
                         cx.notify();
                     }
@@ -2225,6 +2258,17 @@ impl ShellView {
                     }
                     _ => {}
                 }
+            }
+            return;
+        }
+        // Once a toolbar/sidebar control has focus, Tab / Shift+Tab move between controls;
+        // on the bare canvas Tab keeps its documented ToggleSidebar shortcut and Esc
+        // returns focus from a control back to the canvas.
+        if bare_mods && event.keystroke.key == "tab" && !self.focus_handle.is_focused(window) {
+            if mods.shift {
+                window.focus_prev();
+            } else {
+                window.focus_next();
             }
             return;
         }
@@ -3016,7 +3060,7 @@ impl ShellView {
         command: Command,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div()
+        let button = div()
             .id(id)
             .flex()
             .items_center()
@@ -3033,10 +3077,16 @@ impl ShellView {
             .text_color(rgb(theme::TEXT_SECONDARY))
             .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
             .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
-            .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+            .child(label);
+        focusable_action(
+            button,
+            !self.settings_open,
+            theme::ACCENT,
+            cx,
+            move |this, window, cx| {
                 this.dispatch(command, window, cx);
-            }))
-            .child(label)
+            },
+        )
     }
 
     /// Settings dialog overlay above the whole shell (UX-02): dimmed backdrop plus a
@@ -3063,13 +3113,35 @@ impl ShellView {
                     .border_1()
                     .border_color(rgb(theme::BORDER_STRONG))
                     .overflow_hidden()
-                    .on_mouse_down_out(cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
-                        this.close_settings(cx)
+                    .on_mouse_down_out(cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                        this.close_settings(window, cx)
                     }))
                     .child(self.settings_nav(cx))
                     .child(self.settings_page(cx)),
             )
             .into_any_element()
+    }
+
+    fn settings_close_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = div()
+            .id("settings-close")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_MD))
+            .px(px(theme::SPACE_2))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme::BG_APP))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_CAPTION))
+            .text_color(rgb(theme::TEXT_SECONDARY))
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .child("关闭 Esc");
+        focusable_action(button, true, theme::ACCENT, cx, |this, window, cx| {
+            this.close_settings(window, cx);
+        })
+        .into_any_element()
     }
 
     fn settings_nav(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -3086,6 +3158,12 @@ impl ShellView {
                     .h(px(theme::CONTROL_XL))
                     .px(px(theme::SPACE_3))
                     .rounded_md()
+                    .border_1()
+                    .border_color(rgb(if selected {
+                        theme::BG_CONTROL_ACTIVE
+                    } else {
+                        theme::BG_PANEL
+                    }))
                     .cursor_pointer()
                     .text_size(px(theme::TYPE_BODY))
                     .text_color(rgb(if selected {
@@ -3094,14 +3172,13 @@ impl ShellView {
                         theme::TEXT_SECONDARY
                     }))
                     .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                    .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
-                        this.select_settings_section(section, cx);
-                    }))
                     .child(section.label());
                 if selected {
                     item = item.bg(rgb(theme::BG_CONTROL_ACTIVE));
                 }
-                item
+                focusable_action(item, true, theme::ACCENT, cx, move |this, _window, cx| {
+                    this.select_settings_section(section, cx);
+                })
             });
         div()
             .flex()
@@ -3161,24 +3238,7 @@ impl ShellView {
                             .text_color(rgb(theme::TEXT_PRIMARY))
                             .child(self.settings_section.title()),
                     )
-                    .child(
-                        div()
-                            .id("settings-close")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(px(theme::CONTROL_MD))
-                            .px(px(theme::SPACE_2))
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
-                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                            .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
-                                this.close_settings(cx);
-                            }))
-                            .child("关闭 Esc"),
-                    ),
+                    .child(self.settings_close_button(cx)),
             )
             .child(
                 div()
@@ -3345,7 +3405,7 @@ impl ShellView {
     }
 
     fn settings_recent(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let rows = self.recent_rows(cx, crate::prefs::MAX_RECENT);
+        let rows = self.recent_rows(true, cx, crate::prefs::MAX_RECENT);
         let mut children: Vec<AnyElement> = Vec::new();
         if rows.is_empty() {
             children.push(
@@ -3362,7 +3422,7 @@ impl ShellView {
                     .flex()
                     .flex_row()
                     .justify_end()
-                    .child(self.clear_recent_control(cx, "settings-recent-clear"))
+                    .child(self.clear_recent_control(true, cx, "settings-recent-clear"))
                     .into_any_element(),
             );
         }
@@ -3390,9 +3450,10 @@ impl ShellView {
                 div()
                     .flex()
                     .flex_row()
-                    .child(self.sidebar_action(
+                    .child(self.sidebar_action_scoped(
                         "settings-default-viewer",
                         "设为默认查看器…",
+                        true,
                         true,
                         cx,
                         |_this, _window, _cx| {
@@ -3479,23 +3540,26 @@ impl ShellView {
                     .flex()
                     .flex_row()
                     .gap(px(theme::SPACE_2))
-                    .child(self.sidebar_action(
+                    .child(self.sidebar_action_scoped(
                         "settings-cache-clear-index",
                         "清空索引",
+                        true,
                         true,
                         cx,
                         |this, _window, cx| this.purge_cache_kind(CacheKind::Index, cx),
                     ))
-                    .child(self.sidebar_action(
+                    .child(self.sidebar_action_scoped(
                         "settings-cache-clear-thumbs",
                         "清空缩略图",
+                        true,
                         true,
                         cx,
                         |this, _window, cx| this.purge_cache_kind(CacheKind::Thumbs, cx),
                     ))
-                    .child(self.sidebar_action(
+                    .child(self.sidebar_action_scoped(
                         "settings-cache-clear-tiles",
                         "清空图块",
+                        true,
                         true,
                         cx,
                         |this, _window, cx| this.purge_cache_kind(CacheKind::Tiles, cx),
@@ -3573,9 +3637,10 @@ impl ShellView {
                     div()
                         .flex()
                         .flex_row()
-                        .child(self.sidebar_action(
+                        .child(self.sidebar_action_scoped(
                             "settings-reset",
                             "恢复默认设置",
+                            true,
                             true,
                             cx,
                             |this, _window, cx| this.reset_view_preferences(cx),
@@ -3667,7 +3732,7 @@ impl ShellView {
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        div()
+        let switch = div()
             .id(id)
             .relative()
             .w(px(theme::SWITCH_SIZE_W))
@@ -3675,10 +3740,9 @@ impl ShellView {
             .flex_shrink_0()
             .rounded_full()
             .bg(rgb(if on { theme::ACCENT } else { theme::BG_TRACK }))
+            .border_1()
+            .border_color(rgb(theme::BORDER_SUBTLE))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
-                on_click(this, window, cx);
-            }))
             .child(
                 div()
                     .absolute()
@@ -3695,8 +3759,8 @@ impl ShellView {
                     } else {
                         theme::TEXT_SECONDARY
                     })),
-            )
-            .into_any_element()
+            );
+        focusable_action(switch, true, theme::TEXT_PRIMARY, cx, on_click).into_any_element()
     }
 
     fn settings_choice_group<T: Copy + PartialEq + 'static>(
@@ -3756,10 +3820,7 @@ impl ShellView {
                 theme::BG_CONTROL
             }))
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-            .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
-                on_click(this, window, cx);
-            }));
+            .hover(|style| style.bg(rgb(theme::STATE_HOVER)));
         let mut ring = div()
             .flex()
             .items_center()
@@ -3805,7 +3866,7 @@ impl ShellView {
                         .child(detail),
                 ),
         );
-        row.into_any_element()
+        focusable_action(row, true, theme::ACCENT, cx, on_click).into_any_element()
     }
 
     fn sidebar_action(
@@ -3816,7 +3877,20 @@ impl ShellView {
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
-        let mut button = div()
+        self.sidebar_action_scoped(id, label, enabled, false, cx, on_click)
+    }
+
+    fn sidebar_action_scoped(
+        &self,
+        id: &'static str,
+        label: impl Into<String>,
+        enabled: bool,
+        in_modal: bool,
+        cx: &mut Context<Self>,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let tab_stop = enabled && (in_modal || !self.settings_open);
+        let button = div()
             .id(id)
             .flex()
             .items_center()
@@ -3831,17 +3905,14 @@ impl ShellView {
             .text_color(rgb(theme::TEXT_PRIMARY))
             .child(label.into());
         if enabled {
-            button = button
+            let button = button
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
-                .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
-                    on_click(this, window, cx);
-                }));
+                .active(|style| style.bg(rgb(theme::STATE_PRESSED)));
+            focusable_action(button, tab_stop, theme::ACCENT, cx, on_click).into_any_element()
         } else {
-            button = button.opacity(0.5);
+            button.opacity(0.5).into_any_element()
         }
-        button.into_any_element()
     }
 
     fn ocr_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -4085,11 +4156,11 @@ impl ShellView {
     }
 
     /// Esc semantics: peel back one transient layer at a time (settings dialog, shortcut
-    /// hint, active edit tool / pending crop, immersive fullscreen) and otherwise do
-    /// nothing. Quitting the app is only via the app menu / `secondary-q` / close window.
+    /// hint, active edit tool / pending crop, immersive fullscreen), otherwise return
+    /// keyboard focus from a focused button to the canvas without quitting.
     fn dismiss_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_open {
-            self.close_settings(cx);
+            self.close_settings(window, cx);
             return;
         }
         if self.shortcuts_hint_active() {
@@ -4107,6 +4178,11 @@ impl ShellView {
             self.immersive_reveal = false;
             self.immersive_reveal_hold_until = None;
             self.immersive_toggle_at = Some(Instant::now());
+            cx.notify();
+            return;
+        }
+        if !self.focus_handle.is_focused(window) {
+            self.focus_handle.focus(window);
             cx.notify();
         }
     }
@@ -4254,7 +4330,7 @@ impl ShellView {
     }
 
     /// Clickable recent file/folder rows shared by the welcome state and settings (UX-04).
-    fn recent_rows(&self, cx: &mut Context<Self>, limit: usize) -> Vec<AnyElement> {
+    fn recent_rows(&self, in_modal: bool, cx: &mut Context<Self>, limit: usize) -> Vec<AnyElement> {
         let now = SystemTime::now();
         let home = welcome::home_dir();
         self.prefs
@@ -4283,90 +4359,104 @@ impl ShellView {
                         .into_any_element(),
                 };
                 let remove_path = path.clone();
+                let tab_stop = in_modal || !self.settings_open;
+                let open_button = div()
+                    .id(("recent-open", index))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(theme::SPACE_2))
+                    .h(px(theme::RECENT_ROW_HEIGHT))
+                    .px(px(theme::SPACE_2))
+                    .rounded_md()
+                    .bg(rgb(theme::BG_CONTROL))
+                    .border_1()
+                    .border_color(rgb(if label.missing {
+                        theme::BORDER_STRONG
+                    } else {
+                        theme::BORDER_SUBTLE
+                    }))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                    .child(thumb)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w(px(0.0))
+                            .flex_1()
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(px(theme::TYPE_CAPTION))
+                                    .text_color(rgb(if label.missing {
+                                        theme::TEXT_SECONDARY
+                                    } else {
+                                        theme::TEXT_PRIMARY
+                                    }))
+                                    .child(label.name),
+                            )
+                            .child(
+                                div()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_size(px(theme::TYPE_MICRO))
+                                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                                    .child(label.subtitle),
+                            ),
+                    );
+                let open_button = focusable_action(
+                    open_button,
+                    tab_stop,
+                    theme::ACCENT,
+                    cx,
+                    move |this, window, cx| {
+                        this.settings_open = false;
+                        this.focus_handle.focus(window);
+                        this.confirm_clear_recent = false;
+                        this.handle_open_paths(vec![path.clone()], cx);
+                    },
+                );
+                let remove_button = div()
+                    .id(("recent-remove", index))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(theme::CONTROL_XS))
+                    .h(px(theme::RECENT_ROW_HEIGHT))
+                    .flex_shrink_0()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(theme::BG_APP))
+                    .cursor_pointer()
+                    .text_size(px(theme::TYPE_BODY))
+                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                    .child("×");
+                let remove_button = focusable_action(
+                    remove_button,
+                    tab_stop,
+                    theme::ACCENT,
+                    cx,
+                    move |this, _window, cx| {
+                        this.remove_recent_entry(&remove_path, cx);
+                    },
+                );
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(theme::SPACE_1))
                     .w_full()
-                    .child(
-                        div()
-                            .id(("recent-open", index))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .gap(px(theme::SPACE_2))
-                            .h(px(theme::RECENT_ROW_HEIGHT))
-                            .px(px(theme::SPACE_2))
-                            .rounded_md()
-                            .bg(rgb(theme::BG_CONTROL))
-                            .border_1()
-                            .border_color(rgb(if label.missing {
-                                theme::BORDER_STRONG
-                            } else {
-                                theme::BORDER_SUBTLE
-                            }))
-                            .cursor_pointer()
-                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
-                            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
-                                this.settings_open = false;
-                                this.confirm_clear_recent = false;
-                                this.handle_open_paths(vec![path.clone()], cx);
-                            }))
-                            .child(thumb)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .min_w(px(0.0))
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .text_size(px(theme::TYPE_CAPTION))
-                                            .text_color(rgb(if label.missing {
-                                                theme::TEXT_SECONDARY
-                                            } else {
-                                                theme::TEXT_PRIMARY
-                                            }))
-                                            .child(label.name),
-                                    )
-                                    .child(
-                                        div()
-                                            .whitespace_nowrap()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .text_size(px(theme::TYPE_MICRO))
-                                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
-                                            .child(label.subtitle),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(("recent-remove", index))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(theme::CONTROL_XS))
-                            .h(px(theme::RECENT_ROW_HEIGHT))
-                            .flex_shrink_0()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_size(px(theme::TYPE_BODY))
-                            .text_color(rgb(theme::TEXT_TERTIARY))
-                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
-                            .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
-                                this.remove_recent_entry(&remove_path, cx);
-                            }))
-                            .child("×"),
-                    )
+                    .child(open_button)
+                    .child(remove_button)
                     .into_any_element()
             })
             .collect()
@@ -4377,7 +4467,7 @@ impl ShellView {
             .flex()
             .flex_col()
             .gap(px(theme::SPACE_2))
-            .children(self.recent_rows(cx, crate::prefs::MAX_RECENT));
+            .children(self.recent_rows(false, cx, crate::prefs::MAX_RECENT));
         if self.prefs.recent.is_empty() {
             body = body.child(
                 div()
@@ -4391,7 +4481,7 @@ impl ShellView {
                     .flex()
                     .flex_row()
                     .justify_end()
-                    .child(self.clear_recent_control(cx, "recent-clear")),
+                    .child(self.clear_recent_control(false, cx, "recent-clear")),
             );
         }
         if let Some(note) = &self.recent_note {
@@ -4606,16 +4696,22 @@ impl ShellView {
                 .last_crop()
                 .map(|rect| format!(" · 裁剪后 {}×{}", rect.width, rect.height))
                 .unwrap_or_default();
+            let retained = if self.state.edits_active() {
+                " · 未导出，切图自动保留"
+            } else {
+                ""
+            };
             body = body.child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(theme::TEXT_SECONDARY))
                     .child(format!(
-                        "亮度 {:+} · 对比度 {:+} · 已编辑 {} 项{}",
+                        "亮度 {:+} · 对比度 {:+} · 已编辑 {} 项{}{}",
                         adjust.brightness,
                         adjust.contrast,
                         self.state.edit_op_count(),
-                        crop_info
+                        crop_info,
+                        retained
                     )),
             );
         }
@@ -4822,9 +4918,9 @@ impl ShellView {
                         .flex()
                         .flex_col()
                         .gap(px(theme::SPACE_1))
-                        .children(self.recent_rows(cx, 5)),
+                        .children(self.recent_rows(false, cx, 5)),
                 )
-                .child(self.clear_recent_control(cx, "recent-clear-welcome"));
+                .child(self.clear_recent_control(false, cx, "recent-clear-welcome"));
             if let Some(note) = &self.recent_note {
                 panel = panel.child(
                     div()
@@ -5101,7 +5197,7 @@ impl ShellView {
                 "打开设置… ,",
                 true,
                 cx,
-                |this, _window, cx| this.toggle_settings(cx),
+                |this, window, cx| this.toggle_settings(window, cx),
             ));
 
         let mut sections: Vec<AnyElement> = vec![
@@ -5807,8 +5903,8 @@ impl Render for ShellView {
             .on_action::<MenuToggleStrip>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ToggleStrip, window, cx);
             }))
-            .on_action::<MenuOpenSettings>(cx.listener(|this, _, _window, cx| {
-                this.toggle_settings(cx);
+            .on_action::<MenuOpenSettings>(cx.listener(|this, _, window, cx| {
+                this.toggle_settings(window, cx);
             }))
             .on_action::<MenuWorkspaceSimple>(cx.listener(|this, _, window, cx| {
                 this.apply_workspace(Workspace::Simple, window, cx);
@@ -5984,6 +6080,46 @@ fn info_row(label: impl Into<String>, value: String) -> impl IntoElement {
                 .text_color(rgb(theme::TEXT_PRIMARY))
                 .child(value),
         )
+}
+
+/// True for an unmodified Enter / Space press used to activate a focused control.
+fn is_activation_key(event: &KeyDownEvent) -> bool {
+    let mods = event.keystroke.modifiers;
+    !mods.platform
+        && !mods.control
+        && !mods.alt
+        && !mods.shift
+        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+}
+
+/// Wires a stateful `div` button so mouse click and keyboard Enter/Space share the
+/// same handler. When `tab_stop` is true it also joins the Tab order with a visible
+/// accent focus ring and stops Enter/Space propagation so canvas shortcuts (Space =
+/// fit, Enter = apply crop) never fire underneath a focused button.
+fn focusable_action(
+    el: gpui::Stateful<gpui::Div>,
+    tab_stop: bool,
+    focus_color: u32,
+    cx: &mut Context<ShellView>,
+    action: impl Fn(&mut ShellView, &mut Window, &mut Context<ShellView>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let action = std::rc::Rc::new(action);
+    let click_action = action.clone();
+    let mut el = el.on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+        click_action(this, window, cx);
+    }));
+    if tab_stop {
+        el = el
+            .tab_index(0)
+            .focus(move |style| style.border_color(rgb(focus_color)));
+        el = el.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            if is_activation_key(event) {
+                cx.stop_propagation();
+                action(this, window, cx);
+            }
+        }));
+    }
+    el
 }
 
 fn keycap(key: impl Into<String>) -> impl IntoElement {
