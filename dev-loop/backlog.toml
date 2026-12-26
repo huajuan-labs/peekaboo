@@ -2092,7 +2092,13 @@ title = "Smooth zoom and view switching: anchored zoom, fit/1:1 toggle, kept til
 milestone = "M1"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
+session = "root@wudingdeMacdeMacBook-Pro.local"
+verified_at = "2026-12-26"
+verified_head = "ebc97bb"
+done_at = "2026-12-26"
+commit = "ebc97bb"
+notes = "Anchored exponential zoom, double-click fit/1:1, previous-zoom restore, tile retention across overview threshold, fast overview blit (65.04 -> 11.40 ms core zoom render p95 <= 16 ms gate); GUI --bench-zoom harness added"
 depends_on = ["M1-18"]
 source = "docs/VIEWING.md §2; crates/peekaboo-core/src/viewport.rs; crates/peekaboo-core/src/stream.rs; tile-level dirty repaint and background prefetch (M1-30 in the 2026-12-24 code-review follow-ups)"
 acceptance = [
