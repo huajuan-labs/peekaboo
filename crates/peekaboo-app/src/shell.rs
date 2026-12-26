@@ -4,7 +4,7 @@
 //! (through [`ShellState`]), paints the framebuffer through a GPUI `RenderImage`, and
 //! forwards key presses and toolbar clicks to core viewport operations.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,11 +20,16 @@ use gpui::{
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
-    DecodeLimits, EditRect, GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, IngestCache,
-    IngestFirstFrame, PixelRect, RedactColor, StripScan, StripScanStats, ThumbnailStrip,
-    histogram_tiles_sampled, ingest_first_frame, read_exif,
+    BrowseContext, BrowseFilter, BrowseView, DEFAULT_INDEX_FILE, DecodeLimits, EditRect,
+    GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, Index, IngestCache, IngestFirstFrame,
+    PixelRect, RedactColor, SortMode, StripScan, StripScanStats, ThumbnailStrip,
+    default_cache_root, histogram_tiles_sampled, ingest_first_frame, read_exif,
 };
 
+use crate::browse_wall::{
+    BrowseWall, WALL_CELL_H, WALL_CELL_W, WALL_PREVIEW_PX, WALL_THUMB_BUDGET, WALL_THUMB_PX,
+    WallRelease, enrich_paths,
+};
 use crate::codec_bridge;
 use crate::edit_export;
 use crate::frame_coalesce::{FrameCoalescer, FrameDecision, average_per_sec};
@@ -47,6 +52,8 @@ use crate::welcome;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
 const STRIP_OVERSCAN: usize = 2;
+/// Height of the browsing wall's view/search header (BRW-01).
+const WALL_HEADER_H: f32 = 48.0;
 /// Auto-dismiss window for a `?`-requested shortcut hint (UX-06).
 const SHORTCUTS_HINT_DURATION: Duration = Duration::from_secs(8);
 /// Transient first-run shortcut hint lifetime; cleared as soon as an image opens.
@@ -86,6 +93,7 @@ mod menu_actions {
             MenuFullscreen,
             MenuWorkspaceSimple,
             MenuWorkspaceBrowse,
+            MenuWorkspaceWall,
             MenuToggleSourceTree
         ]
     );
@@ -96,7 +104,7 @@ pub use menu_actions::{
     MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
     MenuOpenSettings, MenuPrevImage, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo,
     MenuToggleSourceTree, MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple,
-    MenuZoomIn, MenuZoomOut,
+    MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -122,9 +130,10 @@ fn menu_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-m", MenuMinimize, None),
         KeyBinding::new("ctrl-secondary-f", MenuFullscreen, None),
         KeyBinding::new("secondary-,", MenuOpenSettings, None),
-        // ⌥1 / ⌥2 switch workspace presets; ⌘1 stays bound to 1:1 actual size.
+        // ⌥1 / ⌥2 / ⌥3 switch workspace presets; ⌘1 stays bound to 1:1 actual size.
         KeyBinding::new("alt-1", MenuWorkspaceSimple, None),
         KeyBinding::new("alt-2", MenuWorkspaceBrowse, None),
+        KeyBinding::new("alt-3", MenuWorkspaceWall, None),
         KeyBinding::new("alt-t", MenuToggleSourceTree, None),
     ]
 }
@@ -195,6 +204,7 @@ fn app_menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("简洁工作区", MenuWorkspaceSimple),
                 MenuItem::action("浏览工作区", MenuWorkspaceBrowse),
+                MenuItem::action("图墙工作区", MenuWorkspaceWall),
                 MenuItem::action("显示 / 收起目录树", MenuToggleSourceTree),
                 MenuItem::separator(),
                 MenuItem::action("最小化", MenuMinimize),
@@ -478,6 +488,26 @@ struct ShellView {
     source_tree: Option<SourceTree>,
     /// Whether the left source tree panel is shown; part of workspace presets.
     tree_visible: bool,
+    /// 2D virtualised thumbnail wall (BRW-01); replaces the single-image canvas in 图墙.
+    wall: BrowseWall,
+    wall_scroll: ScrollHandle,
+    /// Decoded wall thumbnails keyed by path, bounded by [`WALL_THUMB_BUDGET`].
+    wall_thumbs: HashMap<PathBuf, Arc<RenderImage>>,
+    wall_thumb_order: VecDeque<PathBuf>,
+    wall_thumb_bytes: usize,
+    wall_pending: HashSet<PathBuf>,
+    wall_failed: HashSet<(PathBuf, u32)>,
+    wall_preview: Option<(PathBuf, Arc<RenderImage>)>,
+    wall_preview_pending: HashSet<PathBuf>,
+    /// Lazily loaded persistent index for L0/L1 metadata enrichment and search.
+    wall_index: Option<Arc<Index>>,
+    wall_index_attempted: bool,
+    /// Bumped on every wall source or view change so stale decodes are ignored.
+    wall_epoch: u64,
+    /// Timer arming hold-to-preview on a pressed wall cell.
+    wall_hold_at: Option<Instant>,
+    /// Saved browsing context while viewing a full-size image from the wall.
+    wall_context: Option<BrowseContext>,
     /// Persisted user preferences (UX-01), saved when a persisted setting changes.
     prefs: crate::prefs::Preferences,
     /// Whether the settings dialog is open (UX-02); not persisted.
@@ -597,6 +627,27 @@ impl ShellView {
             packs_loaded: false,
             source_tree: None,
             tree_visible: false,
+            wall: BrowseWall::from_items(
+                Vec::new(),
+                BrowseView::Folder,
+                SortMode::Natural,
+                BrowseFilter::default(),
+                String::new(),
+                None,
+            ),
+            wall_scroll: ScrollHandle::new(),
+            wall_thumbs: HashMap::new(),
+            wall_thumb_order: VecDeque::new(),
+            wall_thumb_bytes: 0,
+            wall_pending: HashSet::new(),
+            wall_failed: HashSet::new(),
+            wall_preview: None,
+            wall_preview_pending: HashSet::new(),
+            wall_index: None,
+            wall_index_attempted: false,
+            wall_epoch: 0,
+            wall_hold_at: None,
+            wall_context: None,
             prefs: crate::prefs::Preferences::default(),
             settings_open: false,
             titlebar_overflow_open: false,
@@ -1135,6 +1186,17 @@ impl ShellView {
         if self.tree_visible {
             self.sync_source_tree();
         }
+        let wall_was_visible = self.prefs.workspace() == Some(Workspace::Wall);
+        if layout.wall_visible {
+            if !wall_was_visible {
+                self.wall.release(Instant::now());
+            }
+            self.sync_wall_source(cx);
+        } else {
+            self.wall.cancel_press();
+            self.wall_preview = None;
+            self.wall_hold_at = None;
+        }
         self.state.set_strip_visible(layout.strip_visible);
         if let Some(position) = layout.strip_position {
             self.state.set_strip_position(position);
@@ -1213,6 +1275,10 @@ impl ShellView {
             }
             Command::WorkspaceBrowse => {
                 self.apply_workspace(Workspace::Browse, window, cx);
+                return;
+            }
+            Command::WorkspaceWall => {
+                self.apply_workspace(Workspace::Wall, window, cx);
                 return;
             }
             Command::ToggleSourceTree => {
@@ -1996,6 +2062,598 @@ impl ShellView {
         }
     }
 
+    // ---- 2D virtualised thumbnail wall (BRW-01) ---------------------------------
+
+    /// Loads the persistent index once on the background executor (metadata only)
+    /// so wall search and grouping use L0/L1 fields without blocking a frame.
+    fn ensure_wall_index(&mut self, cx: &mut Context<Self>) {
+        if self.wall_index_attempted {
+            return;
+        }
+        self.wall_index_attempted = true;
+        let task = cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async {
+                    let path = default_cache_root().ok()?.join(DEFAULT_INDEX_FILE);
+                    Index::open(path).ok().map(Arc::new)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if let Some(index) = loaded {
+                    view.wall_index = Some(index);
+                    if view.prefs.workspace() == Some(Workspace::Wall) {
+                        view.sync_wall_source(cx);
+                    }
+                }
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Rebuilds wall items from the current folder scan + persistent index on a
+    /// background thread. No thumbnail is decoded here.
+    fn sync_wall_source(&mut self, cx: &mut Context<Self>) {
+        self.ensure_wall_index(cx);
+        let Some(strip) = self.state.strip() else {
+            return;
+        };
+        let paths: Vec<PathBuf> = (0..strip.len()).filter_map(|i| strip.path(i)).collect();
+        let view = self.wall.view;
+        let sort = self.wall.sort;
+        let query = self.wall.query.clone();
+        let anchor = self
+            .wall
+            .selected_path()
+            .map(Path::to_path_buf)
+            .or_else(|| self.state.selected_thumbnail_path());
+        let index = self.wall_index.clone();
+        self.wall_epoch = self.wall_epoch.wrapping_add(1);
+        let epoch = self.wall_epoch;
+        let task = cx.spawn(async move |this, cx| {
+            let built = cx
+                .background_executor()
+                .spawn(async move {
+                    let (source, enriched) = enrich_paths(&paths, index.as_deref());
+                    let mut wall = BrowseWall::from_items(
+                        source,
+                        view,
+                        sort,
+                        BrowseFilter::default(),
+                        query,
+                        anchor,
+                    );
+                    wall.index_enriched = enriched;
+                    wall
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.wall_epoch != epoch || view.prefs.workspace() != Some(Workspace::Wall) {
+                    return;
+                }
+                view.wall = built;
+                view.wall.set_columns(view.wall.columns.max(1));
+                if let Some(ctx) = view.wall_context.take() {
+                    view.wall.restore(&ctx, 600.0);
+                    view.wall_scroll
+                        .set_offset(point(px(0.0), px(-view.wall.scroll_px)));
+                }
+                view.wall.cancel_press();
+                view.wall_preview = None;
+                view.wall_hold_at = None;
+                view.wall_pending.clear();
+                view.wall_failed.clear();
+                view.wall_scroll.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Arms a press on a wall cell. A short click opens the image; holding shows
+    /// an enlarged preview instead.
+    fn on_wall_press(&mut self, index: usize, cx: &mut Context<Self>) {
+        use crate::browse_wall::HOLD_PREVIEW_DELAY;
+        let now = Instant::now();
+        if !self.wall.press(index, now) {
+            return;
+        }
+        let epoch = self.wall_epoch;
+        self.wall_hold_at = Some(now);
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(HOLD_PREVIEW_DELAY + Duration::from_millis(24))
+                .await;
+            this.update(cx, |view, cx| {
+                if view.wall_hold_at != Some(now) || view.wall_epoch != epoch {
+                    return;
+                }
+                view.wall_hold_at = None;
+                if let Some(path) = view.wall.tick(Instant::now()) {
+                    view.spawn_wall_preview(path, cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Finishes a press, opening the full-size image on a short click and saving
+    /// the browsing context so `⌥3` restores it later.
+    fn on_wall_release(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let release = self.wall.release(Instant::now());
+        self.wall_hold_at = None;
+        if let WallRelease::Open(path) = release {
+            self.wall_context = Some(self.wall.context());
+            self.apply_workspace(Workspace::Simple, window, cx);
+            self.request_open(path, cx);
+        } else {
+            self.wall_preview = None;
+            cx.notify();
+        }
+    }
+
+    fn cancel_wall_press(&mut self) {
+        if self.wall_hold_at.is_some() {
+            self.wall.cancel_press();
+            self.wall_hold_at = None;
+            self.wall_preview = None;
+        }
+    }
+
+    fn spawn_wall_preview(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.wall_preview_pending.contains(&path) {
+            return;
+        }
+        self.wall_preview_pending.insert(path.clone());
+        let epoch = self.wall_epoch;
+        let decode_path = path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let decoded = cx
+                .background_executor()
+                .spawn(async move {
+                    codec_bridge::thumbnail_rgba(
+                        &decode_path,
+                        WALL_PREVIEW_PX,
+                        DecodeLimits::default(),
+                    )
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.wall_preview_pending.remove(&path);
+                if view.wall_epoch != epoch
+                    || view.wall.preview_path.as_deref() != Some(path.as_path())
+                {
+                    return;
+                }
+                if let Ok(image) = decoded
+                    && let Some(render) =
+                        render_image_from_rgba(image.width, image.height, image.rgba)
+                {
+                    view.wall_preview = Some((path, render));
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Decodes only the visible window plus overscan and evicts off-screen GPU
+    /// textures, keeping wall memory bounded regardless of library size.
+    fn update_wall_thumbnails(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        viewport_h: f32,
+    ) {
+        let range = self.wall.visible_range(viewport_h);
+        let keep_lo = range.start.saturating_sub(self.wall.columns * 2);
+        let keep_hi = (range.end + self.wall.columns * 2).min(self.wall.model.items.len());
+        let keep: HashSet<PathBuf> = self.wall.model.items[keep_lo..keep_hi]
+            .iter()
+            .map(|item| item.path.clone())
+            .collect();
+        let stale: Vec<PathBuf> = self
+            .wall_thumbs
+            .keys()
+            .filter(|path| !keep.contains(*path))
+            .cloned()
+            .collect();
+        for path in stale {
+            self.wall_thumb_order.retain(|p| p != &path);
+            if let Some(old) = self.wall_thumbs.remove(&path) {
+                if let Some(n) = self.estimate_thumb_bytes(&old) {
+                    self.wall_thumb_bytes = self.wall_thumb_bytes.saturating_sub(n);
+                }
+                let _ = window.drop_image(old);
+            }
+        }
+
+        let epoch = self.wall_epoch;
+        for index in range {
+            let Some(path) = self
+                .wall
+                .model
+                .items
+                .get(index)
+                .map(|item| item.path.clone())
+            else {
+                continue;
+            };
+            if self.wall_thumbs.contains_key(&path)
+                || self.wall_pending.contains(&path)
+                || self.wall_failed.contains(&(path.clone(), WALL_THUMB_PX))
+            {
+                continue;
+            }
+            self.wall_pending.insert(path.clone());
+            let task = cx.spawn(async move |this, cx| {
+                let decode_path = path.clone();
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        codec_bridge::thumbnail_rgba(
+                            &decode_path,
+                            WALL_THUMB_PX,
+                            DecodeLimits::default(),
+                        )
+                    })
+                    .await;
+                this.update(cx, |view, cx| {
+                    view.wall_pending.remove(&path);
+                    if view.wall_epoch != epoch {
+                        return;
+                    }
+                    match decoded {
+                        Ok(image) => {
+                            if let Some(render) =
+                                render_image_from_rgba(image.width, image.height, image.rgba)
+                            {
+                                let bytes = view.estimate_thumb_bytes(&render).unwrap_or(0);
+                                if bytes <= WALL_THUMB_BUDGET {
+                                    while view.wall_thumb_bytes + bytes > WALL_THUMB_BUDGET
+                                        && let Some(old_path) = view.wall_thumb_order.pop_front()
+                                        && let Some(old) = view.wall_thumbs.remove(&old_path)
+                                    {
+                                        view.wall_thumb_bytes =
+                                            view.wall_thumb_bytes.saturating_sub(
+                                                view.estimate_thumb_bytes(&old).unwrap_or(0),
+                                            );
+                                        cx.drop_image(old, None);
+                                    }
+                                    view.wall_thumb_order.push_back(path.clone());
+                                    view.wall_thumb_bytes += bytes;
+                                    view.wall_thumbs.insert(path.clone(), render);
+                                } else {
+                                    view.wall_failed.insert((path, WALL_THUMB_PX));
+                                }
+                            } else {
+                                view.wall_failed.insert((path, WALL_THUMB_PX));
+                            }
+                        }
+                        Err(_) => {
+                            view.wall_failed.insert((path, WALL_THUMB_PX));
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            task.detach();
+        }
+    }
+
+    fn estimate_thumb_bytes(&self, render: &RenderImage) -> Option<usize> {
+        render.as_bytes(0).map(|bytes| bytes.len())
+    }
+
+    /// Renders the 2D virtualised wall: only `visible_range` cells exist in the
+    /// element tree, positioned absolutely inside a bounded-height scroll canvas.
+    fn browse_wall_pane(&self, cx: &mut Context<Self>, wall_w: f32, wall_h: f32) -> AnyElement {
+        let viewport_h = (wall_h - WALL_HEADER_H).max(1.0);
+        let range = self.wall.visible_range(viewport_h);
+        let content_h = self.wall.content_height(viewport_h);
+        let count = self.wall.model.items.len();
+
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_2))
+            .h(px(WALL_HEADER_H))
+            .flex_shrink_0()
+            .px(px(theme::SPACE_3))
+            .bg(rgb(theme::BG_PANEL))
+            .border_b_1()
+            .border_color(rgb(theme::BORDER_SUBTLE));
+        header = header.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(theme::TYPE_CAPTION))
+                .text_color(rgb(theme::TEXT_SECONDARY))
+                .child(format!("图墙 · {count} 张")),
+        );
+        header = header.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(theme::SPACE_0_5))
+                .p(px(theme::SPACE_0_5))
+                .rounded_md()
+                .bg(rgb(theme::BG_CONTROL))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .children(BrowseView::ALL.into_iter().enumerate().map(|(idx, view)| {
+                    let active = self.wall.view == view;
+                    div()
+                        .id(("wall-view", idx))
+                        .px(px(theme::SPACE_2))
+                        .h(px(theme::CONTROL_LG))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .bg(rgb(if active {
+                            theme::BG_CONTROL_ACTIVE
+                        } else {
+                            theme::BG_CONTROL
+                        }))
+                        .cursor_pointer()
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(if active {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_SECONDARY
+                        }))
+                        .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                        .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                            this.wall.set_view(view, viewport_h);
+                            this.wall_scroll
+                                .set_offset(point(px(0.0), px(-this.wall.scroll_px)));
+                            this.wall_epoch = this.wall_epoch.wrapping_add(1);
+                            cx.notify();
+                        }))
+                        .child(view.label())
+                })),
+        );
+        let clear_viewport_h = viewport_h;
+        let search = if self.wall.query.is_empty() {
+            div()
+                .text_size(px(theme::TYPE_CAPTION))
+                .text_color(rgb(theme::TEXT_TERTIARY))
+                .child("直接输入以按文件名 / 目录 / 格式 / 相机搜索…")
+        } else {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(theme::SPACE_1))
+                .child(
+                    div()
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .child(self.wall.query.clone()),
+                )
+                .child(
+                    div()
+                        .id("wall-clear-query")
+                        .cursor_pointer()
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(theme::TEXT_TERTIARY))
+                        .hover(|style| style.text_color(rgb(theme::TEXT_PRIMARY)))
+                        .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
+                            this.wall.set_query(String::new(), clear_viewport_h);
+                            this.wall_scroll.set_offset(point(px(0.0), px(0.0)));
+                            cx.notify();
+                        }))
+                        .child("×"),
+                )
+        };
+        header = header.child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w(px(0.0))
+                .h(px(theme::CONTROL_LG))
+                .items_center()
+                .px(px(theme::SPACE_2))
+                .rounded_sm()
+                .bg(rgb(theme::BG_APP))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(search),
+        );
+        if !self.wall.index_enriched {
+            header = header.child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .child("L0 元数据 · 可运行 peekaboo index refresh 丰富搜索"),
+            );
+        }
+
+        let mut cells: Vec<AnyElement> = Vec::new();
+        for index in range {
+            let Some(item) = self.wall.model.items.get(index) else {
+                continue;
+            };
+            let (x, y) = self.wall.cell_position(index);
+            let image = self.wall_thumbs.get(&item.path).cloned();
+            let selected = self.wall.model.selected == Some(index);
+            let failed = self
+                .wall_failed
+                .contains(&(item.path.clone(), WALL_THUMB_PX));
+            let thumb: AnyElement = match image {
+                Some(image) => div()
+                    .size_full()
+                    .rounded(px(theme::RADIUS_SM))
+                    .overflow_hidden()
+                    .child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    .into_any_element(),
+                None if failed => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(rgb(theme::BG_PANEL))
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .child("无法显示")
+                    .into_any_element(),
+                None => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(theme::RADIUS_SM))
+                    .bg(rgb(theme::BG_CONTROL))
+                    .text_size(px(theme::TYPE_BODY))
+                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .child("…")
+                    .into_any_element(),
+            };
+            let thumb_h = WALL_CELL_W - 8.0;
+            cells.push(
+                div()
+                    .id(("wall-cell", index))
+                    .absolute()
+                    .left(px(x + 4.0))
+                    .top(px(y + 4.0))
+                    .w(px(WALL_CELL_W - 8.0))
+                    .h(px(WALL_CELL_H - 8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .rounded(px(theme::RADIUS_SM))
+                    .border_2()
+                    .border_color(rgb(if selected {
+                        theme::ACCENT
+                    } else {
+                        theme::BG_PANEL
+                    }))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.on_wall_press(index, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.on_wall_release(window, cx);
+                        }),
+                    )
+                    .child(div().w_full().h(px(thumb_h)).child(thumb))
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(if selected {
+                                theme::TEXT_PRIMARY
+                            } else {
+                                theme::TEXT_SECONDARY
+                            }))
+                            .child(item.name().to_string()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .font_family(theme::FONT_MONO)
+                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .child(item.caption()),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let body = div()
+            .id("browse-wall-scroll")
+            .flex()
+            .flex_1()
+            .w_full()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.wall_scroll)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(content_h.max(viewport_h)))
+                    .children(cells),
+            );
+        let mut pane = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .w(px(wall_w.max(1.0)))
+            .h(px(wall_h.max(1.0)))
+            .bg(rgb(theme::BG_APP))
+            .child(header)
+            .child(body);
+        if let Some((path, image)) = &self.wall_preview {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            pane = pane.child(
+                div()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(hsla(0.0, 0.0, 0.0, 0.62))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(theme::SPACE_2))
+                            .child(
+                                img(image.clone())
+                                    .w(px(theme::WELCOME_CONTENT_WIDTH))
+                                    .h(px(theme::WELCOME_CONTENT_WIDTH))
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(theme::TYPE_CAPTION))
+                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(theme::TYPE_MICRO))
+                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .child("松手关闭预览 · 短按打开原图"),
+                            ),
+                    ),
+            );
+        }
+        pane.into_any_element()
+    }
+
     /// Loads the folder index in the background, keeps the selected thumbnail visible,
     /// prunes GPU textures for evicted cache entries and starts decodes for the visible
     /// window only. Runs once per rendered frame.
@@ -2393,19 +3051,84 @@ impl ShellView {
             self.apply_pending_crop(window, cx);
             return;
         }
-        // ⌥1 / ⌥2 / ⌥T fallback when menu key bindings are not active (e.g. non-macOS menus).
+        // ⌥1 / ⌥2 / ⌥3 / ⌥T fallback when menu key bindings are not active (e.g. non-macOS menus).
         if mods.alt
             && !mods.platform
             && !mods.control
             && let Some(command) = match event.keystroke.key.as_str() {
                 "1" => Some(Command::WorkspaceSimple),
                 "2" => Some(Command::WorkspaceBrowse),
+                "3" => Some(Command::WorkspaceWall),
                 "t" => Some(Command::ToggleSourceTree),
                 _ => None,
             }
         {
             self.dispatch(command, window, cx);
             return;
+        }
+        // In 图墙 the bare keyboard drives the wall: arrows navigate, Enter opens,
+        // Esc clears the query or returns to the viewer, and printable keys search.
+        if self.prefs.workspace() == Some(Workspace::Wall) && !self.titlebar_overflow_open {
+            let viewport_h = 600.0;
+            match event.keystroke.key.as_str() {
+                "left" | "right" | "up" | "down" if bare_mods => {
+                    let delta = match event.keystroke.key.as_str() {
+                        "left" => -1,
+                        "right" => 1,
+                        "up" => -(self.wall.columns as isize),
+                        "down" => self.wall.columns as isize,
+                        _ => 0,
+                    };
+                    if self.wall.step(delta, viewport_h).is_some() {
+                        self.wall_scroll
+                            .set_offset(point(px(0.0), px(-self.wall.scroll_px)));
+                        cx.notify();
+                    }
+                    return;
+                }
+                "enter" if bare_mods => {
+                    if let Some(path) = self.wall.selected_path().map(Path::to_path_buf) {
+                        self.wall_context = Some(self.wall.context());
+                        self.apply_workspace(Workspace::Simple, window, cx);
+                        self.request_open(path, cx);
+                    }
+                    return;
+                }
+                "escape" if bare_mods => {
+                    if !self.wall.query.is_empty() {
+                        self.wall.set_query(String::new(), viewport_h);
+                        self.wall_scroll.set_offset(point(px(0.0), px(0.0)));
+                    } else {
+                        self.cancel_wall_press();
+                        self.apply_workspace(Workspace::Simple, window, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" if bare_mods => {
+                    if !self.wall.query.is_empty() {
+                        self.wall.query.pop();
+                        self.wall.set_query(self.wall.query.clone(), viewport_h);
+                        self.wall_scroll
+                            .set_offset(point(px(0.0), px(-self.wall.scroll_px)));
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+            if bare_mods
+                && !mods.shift
+                && let Some(ch) = event.keystroke.key_char.as_deref()
+                && ch.len() <= 4
+                && self.wall.query.len() < 64
+            {
+                self.wall.query.push_str(ch);
+                self.wall.set_query(self.wall.query.clone(), viewport_h);
+                self.wall_scroll.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+                return;
+            }
         }
         if let Some(command) = Command::from_bare_key(
             event.keystroke.key.as_str(),
@@ -3321,10 +4044,12 @@ impl ShellView {
                     match workspace {
                         Workspace::Simple => "overflow-workspace-simple",
                         Workspace::Browse => "overflow-workspace-browse",
+                        Workspace::Wall => "overflow-workspace-wall",
                     },
                     match workspace {
                         Workspace::Simple => "简洁工作区",
                         Workspace::Browse => "浏览工作区",
+                        Workspace::Wall => "图墙工作区",
                     },
                     current_workspace == Some(workspace),
                     cx,
@@ -6091,6 +6816,19 @@ impl ShellView {
     }
 }
 
+/// Converts core BGRA thumbnail pixels into a GPUI `RenderImage` (RGBA).
+fn render_image_from_rgba(
+    width: u32,
+    height: u32,
+    mut pixels: Vec<u8>,
+) -> Option<Arc<RenderImage>> {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels)?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
+}
+
 impl Drop for ShellView {
     fn drop(&mut self) {
         self.ocr_cancel.store(true, Ordering::Relaxed);
@@ -6272,6 +7010,8 @@ impl Render for ShellView {
         };
         let canvas_w = (win_w - tree_w - sidebar_w - strip_side).max(1.0);
         let canvas_h = (win_h - titlebar_h - strip_bottom).max(1.0);
+        let wall_visible = self.prefs.workspace() == Some(Workspace::Wall) && !immersive;
+        let wall_viewport_h = (canvas_h - WALL_HEADER_H).max(1.0);
         let fb_w = (canvas_w * scale).round().max(1.0) as u32;
         let fb_h = (canvas_h * scale).round().max(1.0) as u32;
         self.canvas_origin_x = tree_w
@@ -6294,6 +7034,15 @@ impl Render for ShellView {
             self.update_recent_thumbnails(cx);
         }
         self.update_thumbnails(window, cx, win_w, win_h);
+        if wall_visible {
+            self.wall
+                .set_columns(peekaboo_core::columns_for_width(canvas_w, WALL_CELL_W));
+            let max_scroll = (self.wall.content_height(wall_viewport_h) - wall_viewport_h).max(0.0);
+            self.wall.scroll_px = (-self.wall_scroll.offset().y.to_f64() as f32)
+                .max(0.0)
+                .min(max_scroll);
+            self.update_wall_thumbnails(window, cx, wall_viewport_h);
+        }
         self.update_histogram(cx);
         if self.state.sidebar_visible() && !immersive && !self.packs_loaded {
             self.packs_loaded = true;
@@ -6307,7 +7056,11 @@ impl Render for ShellView {
         if strip_visible && strip_position == StripPosition::Left {
             row_children.push(self.thumbnail_strip(cx, win_w, win_h).into_any_element());
         }
-        row_children.push(self.canvas(cx).into_any_element());
+        if wall_visible {
+            row_children.push(self.browse_wall_pane(cx, canvas_w, canvas_h));
+        } else {
+            row_children.push(self.canvas(cx).into_any_element());
+        }
         if self.state.sidebar_visible() && !immersive {
             row_children.push(self.sidebar(cx).into_any_element());
         }
@@ -6390,6 +7143,9 @@ impl Render for ShellView {
             .on_action::<MenuWorkspaceBrowse>(cx.listener(|this, _, window, cx| {
                 this.apply_workspace(Workspace::Browse, window, cx);
             }))
+            .on_action::<MenuWorkspaceWall>(cx.listener(|this, _, window, cx| {
+                this.apply_workspace(Workspace::Wall, window, cx);
+            }))
             .on_action::<MenuToggleSourceTree>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ToggleSourceTree, window, cx);
             }))
@@ -6407,8 +7163,20 @@ impl Render for ShellView {
             }))
             .on_drop::<ExternalPaths>(cx.listener(Self::on_file_drop))
             .on_mouse_move(cx.listener(Self::on_window_mouse_move))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_window_mouse_up))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    this.cancel_wall_press();
+                    this.on_window_mouse_up(event, window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    this.cancel_wall_press();
+                    this.on_window_mouse_up(event, window, cx);
+                }),
+            )
             .child(self.titlebar(window, cx))
             .child(
                 div()

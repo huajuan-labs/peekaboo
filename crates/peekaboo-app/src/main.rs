@@ -9,6 +9,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assoc_handoff;
+mod browse_wall;
 mod codec_bridge;
 mod edit_export;
 mod frame_coalesce;

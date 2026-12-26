@@ -335,7 +335,7 @@ impl ExifData {
 }
 
 /// Parses `YYYY:MM:DD HH:MM:SS` into Unix nanoseconds (UTC interpretation, no timezone crate).
-fn parse_exif_datetime(value: &str) -> Option<u64> {
+pub(crate) fn parse_exif_datetime(value: &str) -> Option<u64> {
     let bytes = value.as_bytes();
     if bytes.len() < 19
         || bytes.get(4) != Some(&b':')

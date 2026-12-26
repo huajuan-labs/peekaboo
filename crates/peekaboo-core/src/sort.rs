@@ -230,29 +230,27 @@ pub fn natural_relative_compare(a: &str, b: &str) -> Ordering {
 
 /// Compares two paths by parent components then filename using the natural comparator.
 pub fn natural_path_compare(a: &Path, b: &Path) -> Ordering {
-    let pa: Vec<String> = a
-        .parent()
-        .map(|p| {
-            p.components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    let pb: Vec<String> = b
-        .parent()
-        .map(|p| {
-            p.components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    compare_component_lists(pa.iter().map(String::as_str), pb.iter().map(String::as_str)).then_with(
-        || {
-            natural_compare(
-                &a.file_name().unwrap_or_default().to_string_lossy(),
-                &b.file_name().unwrap_or_default().to_string_lossy(),
-            )
-        },
+    let mut ia = a.parent().into_iter().flat_map(|p| p.components());
+    let mut ib = b.parent().into_iter().flat_map(|p| p.components());
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(x), Some(y)) => {
+                let ord = natural_compare(
+                    &x.as_os_str().to_string_lossy(),
+                    &y.as_os_str().to_string_lossy(),
+                );
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => break,
+        }
+    }
+    natural_compare(
+        &a.file_name().unwrap_or_default().to_string_lossy(),
+        &b.file_name().unwrap_or_default().to_string_lossy(),
     )
 }
 
@@ -262,6 +260,31 @@ pub fn natural_path_compare(a: &Path, b: &Path) -> Ordering {
 /// [`SortMode::NameBytes`], where raw path bytes break ties (identical to the primary key).
 /// For [`SortMode::Captured`], entries without EXIF use `mtime_ns` and the outcome marks
 /// `sort_fallback: Some("mtime")`.
+/// One comparator for all sort presets; shared by [`sort_entries`] and the global
+/// browsing wall so every surface produces the same order.
+pub fn compare_entries(a: &SortEntry, b: &SortEntry, mode: SortMode) -> Ordering {
+    let primary = match mode {
+        SortMode::Natural | SortMode::NameBytes => Ordering::Equal,
+        SortMode::Mtime => a.mtime_ns.cmp(&b.mtime_ns),
+        SortMode::Captured => a
+            .captured_ns
+            .unwrap_or(a.mtime_ns)
+            .cmp(&b.captured_ns.unwrap_or(b.mtime_ns)),
+        SortMode::Size => a.size.cmp(&b.size),
+        SortMode::Pixels => (a.width as u64)
+            .saturating_mul(a.height as u64)
+            .cmp(&(b.width as u64).saturating_mul(b.height as u64)),
+    };
+    if primary != Ordering::Equal {
+        return primary;
+    }
+    if mode == SortMode::NameBytes {
+        a.path.as_os_str().cmp(b.path.as_os_str())
+    } else {
+        natural_path_compare(&a.path, &b.path)
+    }
+}
+
 pub fn sort_entries(entries: &mut [SortEntry], mode: SortMode) -> SortOutcome {
     let fallback =
         if mode == SortMode::Captured && entries.iter().any(|entry| entry.captured_ns.is_none()) {
@@ -269,28 +292,7 @@ pub fn sort_entries(entries: &mut [SortEntry], mode: SortMode) -> SortOutcome {
         } else {
             None
         };
-    entries.sort_by(|a, b| {
-        let primary = match mode {
-            SortMode::Natural | SortMode::NameBytes => Ordering::Equal,
-            SortMode::Mtime => a.mtime_ns.cmp(&b.mtime_ns),
-            SortMode::Captured => a
-                .captured_ns
-                .unwrap_or(a.mtime_ns)
-                .cmp(&b.captured_ns.unwrap_or(b.mtime_ns)),
-            SortMode::Size => a.size.cmp(&b.size),
-            SortMode::Pixels => (a.width as u64)
-                .saturating_mul(a.height as u64)
-                .cmp(&(b.width as u64).saturating_mul(b.height as u64)),
-        };
-        if primary != Ordering::Equal {
-            return primary;
-        }
-        if mode == SortMode::NameBytes {
-            a.path.as_os_str().cmp(b.path.as_os_str())
-        } else {
-            natural_path_compare(&a.path, &b.path)
-        }
-    });
+    entries.sort_by(|a, b| compare_entries(a, b, mode));
     SortOutcome {
         sort: mode,
         order_id: if mode == SortMode::Natural {

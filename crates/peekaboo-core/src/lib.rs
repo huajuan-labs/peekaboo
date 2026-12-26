@@ -2,6 +2,7 @@
 
 pub mod analysis;
 pub mod batch;
+pub mod browse;
 pub mod cache;
 pub mod cache_policy;
 pub mod decode;
@@ -31,6 +32,10 @@ pub use analysis::{
     ColorSample, CompareResult, PixelDiff, compare_images, compare_images_region_with_profile,
     compare_images_with_profile, compare_images_with_quota, pick_color,
     pick_color_region_with_profile, pick_color_with_profile, pick_color_with_quota,
+};
+pub use browse::{
+    BrowseContext, BrowseFilter, BrowseGroup, BrowseItem, BrowseModel, BrowseView, DEFAULT_CELL_H,
+    DEFAULT_CELL_W, DEFAULT_OVERSCAN_ROWS, columns_for_width,
 };
 pub use cache::{
     DEFAULT_CACHE_QUOTA_BYTES, RawTileDecoder, RegionDecoder, TileCache, TileData, TileDecoder,
@@ -81,8 +86,8 @@ pub use scan::{
     SkipStats, parse_layers, scan_report,
 };
 pub use sort::{
-    NATURAL_ORDER_ID, SortEntry, SortMode, SortOutcome, natural_compare, natural_path_compare,
-    natural_relative_compare, sort_entries,
+    NATURAL_ORDER_ID, SortEntry, SortMode, SortOutcome, compare_entries, natural_compare,
+    natural_path_compare, natural_relative_compare, sort_entries,
 };
 pub use stream::{
     NEIGHBOUR_RADIUS, OVERVIEW_ZOOM_THRESHOLD, PLACEHOLDER_RGB, RenderReport, StreamRenderer,

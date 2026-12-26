@@ -357,6 +357,25 @@ impl Index {
         before - self.records.len()
     }
 
+    /// Replaces all live records with an explicit list (no filesystem access).
+    /// Returns the number of records installed.
+    pub fn replace_records(&mut self, records: impl IntoIterator<Item = IndexRecord>) -> usize {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut count = 0;
+        for record in records {
+            seen.insert(record.path.clone());
+            self.records.insert(record.path.clone(), record);
+            count += 1;
+        }
+        for existing in self.records.values_mut() {
+            if !seen.contains(&existing.path) {
+                existing.tombstone = true;
+                existing.l1 = None;
+            }
+        }
+        count
+    }
+
     /// Rebuilds from a scan report without touching the filesystem.
     pub fn replace_with_report(
         &mut self,
