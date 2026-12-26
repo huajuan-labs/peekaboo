@@ -26,6 +26,37 @@ const DEFAULT_ADJUST: Adjust = Adjust {
 
 use crate::theme;
 
+/// Background-safe half of opening a prepared directory (M1-23): parses the
+/// manifest, maps tiles and reads source-image header info on a worker thread,
+/// returning `Send` data with no `ShellState` mutation. EXIF is deliberately left
+/// to the caller's background EXIF task so no header scan blocks UI installation.
+pub fn load_prepared(
+    dir: &Path,
+    quota_bytes: usize,
+) -> Result<(PreparedImage, ImageInfo, Option<PathBuf>), String> {
+    let prepared = PreparedImage::open(dir, quota_bytes).map_err(|err| err.to_string())?;
+    let grid = prepared.grid();
+    let source_file = prepared.source_file().map(Path::to_path_buf);
+    let info = source_file
+        .as_deref()
+        .and_then(|path| inspect(path).ok())
+        .unwrap_or_else(|| ImageInfo {
+            path: source_file
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| dir.display().to_string()),
+            format: "Prepared".to_string(),
+            width: grid.image_w,
+            height: grid.image_h,
+            color_type: "Rgba8".to_string(),
+            bytes: source_file
+                .as_ref()
+                .and_then(|path| std::fs::metadata(path).ok())
+                .map_or(0, |meta| meta.len()),
+        });
+    Ok((prepared, info, source_file))
+}
+
 /// A shell command, mapped 1:1 from a shortcut or a toolbar button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
@@ -1031,45 +1062,44 @@ impl ShellState {
         self.grouping
     }
 
-    /// Opens a prepared tile directory (manifest + raw tiles + overview) through core.
+    /// Opens a prepared tile directory synchronously (used by headless tests).
+    /// The GUI opens `--cache-dir` asynchronously after window creation via
+    /// [`load_prepared`] + [`ShellState::install_loaded_prepared`] (M1-23).
+    #[allow(dead_code)]
     pub fn open_prepared(&mut self, dir: &Path) -> Result<(), Box<dyn Error>> {
         let quota_bytes = self.budget.tile_cache_mb as usize * 1024 * 1024;
-        let prepared = PreparedImage::open(dir, quota_bytes)?;
-        let grid = prepared.grid();
-        let source_file = prepared.source_file().map(Path::to_path_buf);
-        let info = source_file
-            .as_deref()
-            .and_then(|path| inspect(path).ok())
-            .unwrap_or_else(|| ImageInfo {
-                path: source_file
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_else(|| dir.display().to_string()),
-                format: "Prepared".to_string(),
-                width: grid.image_w,
-                height: grid.image_h,
-                color_type: "Rgba8".to_string(),
-                bytes: source_file
-                    .as_ref()
-                    .and_then(|path| std::fs::metadata(path).ok())
-                    .map_or(0, |meta| meta.len()),
-            });
-        self.info = Some(info);
+        let (prepared, info, source_file) = load_prepared(dir, quota_bytes)
+            .map_err(|message| -> Box<dyn Error> { message.into() })?;
+        self.install_loaded_prepared(prepared, info, source_file.as_deref());
         self.exif = source_file
             .as_deref()
             .and_then(|path| read_exif(path).ok().flatten())
             .filter(|data| !data.entries.is_empty());
+        Ok(())
+    }
+
+    /// Installs a background [`load_prepared`] result on the UI thread without
+    /// reading EXIF synchronously; EXIF is filled later via [`ShellState::set_exif`].
+    pub fn install_loaded_prepared(
+        &mut self,
+        prepared: PreparedImage,
+        info: ImageInfo,
+        source_file: Option<&Path>,
+    ) {
+        let (width, height) = (prepared.grid().image_w, prepared.grid().image_h);
+        self.info = Some(info);
+        self.exif = None;
         self.histogram = None;
         self.histogram_error = None;
         self.render_errors.clear();
         self.reset_edits();
-        self.viewport = Viewport::new(grid.image_w, grid.image_h);
+        self.reset_viewport(width, height);
         self.image = Some(prepared);
-        self.zoom_initialized = false;
         self.dirty = true;
+        self.open_error = None;
         // Opening a prepared image that came from a folder shows its siblings in the strip.
         if self.folder.is_none()
-            && let Some(parent) = source_file.as_deref().and_then(Path::parent)
+            && let Some(parent) = source_file.and_then(Path::parent)
         {
             let parent = if parent.as_os_str().is_empty() {
                 Path::new(".")
@@ -1078,7 +1108,6 @@ impl ShellState {
             };
             self.set_folder(parent);
         }
-        Ok(())
     }
 
     /// Sets the folder shown in the thumbnail strip. The strip itself is opened lazily
@@ -1401,6 +1430,11 @@ impl ShellState {
     /// True when the core framebuffer needs to be re-rendered and re-uploaded.
     pub fn needs_render(&self) -> bool {
         self.dirty
+    }
+
+    /// True when a prepared or preview tile image is installed on the canvas.
+    pub fn has_image(&self) -> bool {
+        self.image.is_some()
     }
 
     /// Records the canvas size in physical pixels. The first laid-out canvas fits the image.
@@ -2469,6 +2503,30 @@ mod tests {
         assert_eq!(state.grouping(), Grouping::Flat);
         assert!(state.apply(Command::ToggleGrouping));
         assert_eq!(state.grouping(), Grouping::ByFolder);
+    }
+
+    #[test]
+    fn load_prepared_and_install_loaded_prepared_defer_exif_to_background() {
+        let dir = prepared_fixture("async-load-prepared");
+        let quota = 48 * 1024 * 1024;
+        // Background half returns Send data without touching ShellState; EXIF deferred.
+        let (prepared, info, source_file) = load_prepared(&dir, quota).unwrap();
+        assert!(source_file.is_none());
+        let mut state = ShellState::new(Profile::Default);
+        // The window/canvas already exists before the background load finishes (M1-23).
+        state.set_canvas(640, 480, 1.0);
+        assert!(!state.has_image());
+        state.install_loaded_prepared(prepared, info, source_file.as_deref());
+        assert!(state.has_image());
+        assert!(state.needs_render());
+        let dirty = state
+            .render_frame()
+            .expect("installing tiles after window creation yields a dirty frame");
+        assert!(dirty.width() > 0 && dirty.height() > 0);
+        assert!(!state.needs_render());
+        assert!(state.exif().is_none());
+        assert_eq!(state.info.as_ref().unwrap().width, 1024);
+        assert!(load_prepared(Path::new("/nonexistent/prepared-dir"), quota).is_err());
     }
 
     #[test]

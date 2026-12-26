@@ -6,9 +6,10 @@ The measured numbers, targets and publication rules live in [../docs/BENCHMARKS.
 
 - `gen_fixture.py` — deterministic RGB PNG generator (Python standard library only).
 - `gen_prepared.py` — deterministic prepared tile directory (`manifest.json` + raw RGBA tiles + overview PNG) for GUI benchmarks, Python standard library only.
-- `gui.ps1` — Windows GUI benchmark: launch → first visible window (Win32 `IsWindowVisible`) and peak/steady working set (`GetProcessMemoryInfo`), emits JSON. Run locally on a Windows machine; no CI runner is used for GUI numbers.
+- `gui.ps1` — Windows GUI benchmark: launch → first visible window (Win32 `IsWindowVisible`), `first_pixel_ms` / `window_created_ms` parsed from the child's stderr `peekaboo-startup` line, and peak/steady working set (`GetProcessMemoryInfo`), emits JSON; `-BareWindow` measures the bare GPUI floor, `-CacheDir` measures 50 MP prepared tiles. Run locally on a Windows machine; no CI runner is used for GUI numbers.
 - `mem.ps1` — Windows peak working set (via `GetProcessMemoryInfo`) and wall time, emits JSON.
 - `mem.sh` — macOS (`/usr/bin/time -l`) and Linux (`/usr/bin/time -v`) peak RSS and wall time, emits JSON (requires `python3`).
+- `startup.py` — cross-platform window-visible and first-pixel-visible benchmark with interleaved `--bench-bare-window` floor and baseline-relative `--gate` checks (M1-23); see [../docs/BENCHMARKS.md](../docs/BENCHMARKS.md#targets-and-recorded-misses).
 - `baseline.py` — freezes a version baseline (binary sizes, CLI/MCP scenarios, macOS GUI window-visible and `footprint`) into `docs/benchmarks/<label>.json`; see [../docs/BENCHMARKS.md](../docs/BENCHMARKS.md#version-baseline).
 - `ceilings.json` — per-command, per-platform CLI peak-RSS ceilings enforced in CI.
 - `check_ceilings.py` — runs `mem.sh` / `mem.ps1` on each command in `ceilings.json` and fails when a median peak RSS exceeds its ceiling (`--self-test` checks the rejection logic without a binary); used by the `memory-ceiling` job in `.github/workflows/ci.yml`.

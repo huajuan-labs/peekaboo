@@ -216,7 +216,7 @@ The draft names **Noto Sans SC** and **Geist Mono**. Neither is installed everyw
 - No scrollbars designed (thumbnail strip overflow, long EXIF lists, settings overflow). Use the platform/CPUI default until designed.
 - No warning, error or danger colors, no toast/banner, no context menu or dropdown, no tooltip. Add them with the same contrast test before use.
 - No zoom-to-fit, selection rectangle or crop mode overlays.
-- Memory profiles `96 / 140 / 256 MB` and the `≤ 40 MB` idle target shown in the UI are product values from [ARCHITECTURE.md](ARCHITECTURE.md); they are data, not design tokens.
+- Memory profiles `96 / 140 / 256 MB` shown in the UI are product values from [ARCHITECTURE.md](ARCHITECTURE.md); they are data, not design tokens. (Startup and idle memory targets now follow the per-platform ceiling + baseline-delta policy in [BENCHMARKS.md](BENCHMARKS.md#targets-and-recorded-misses).)
 
 ## Enforcement (M1-10)
 

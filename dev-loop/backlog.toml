@@ -1491,7 +1491,9 @@ title = "Create the window first, load image/EXIF/histogram asynchronously; amen
 milestone = "M1"
 area = "bench"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "workbuddy-main"
+claimed_at = "2026-12-26"
 source = "docs/DESIGN-REVIEW-2026-12-24.md §6; README status 2026-12-24"
 acceptance = [
   "Prepared image, EXIF and histogram work starts only after the window exists",

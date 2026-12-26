@@ -4,6 +4,9 @@
 //! compile the state/viewport model and tests but ship a stub binary.
 
 #![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+// M1-23: release GUI launches on Windows without a console flash; debug builds stay
+// console-attached for logs. Piped stderr from `peekaboo view` still inherits handles.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assoc_handoff;
 mod codec_bridge;
@@ -17,6 +20,7 @@ mod prefs;
 mod scan_cache;
 mod settings;
 mod source_tree;
+mod startup;
 mod state;
 mod theme;
 mod welcome;
@@ -45,7 +49,7 @@ peekaboo-gui — 秒看 viewer shell
 Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
        [--strip bottom|left|right|none] [--wheel smart|zoom|navigate]
        [--scope folder|recursive|library] [--grouping flat|folder] [--immersive] [--debug]
-       [--settings] [--bench-pan SECS] [--bench-out FILE]
+       [--settings] [--bench-pan SECS] [--bench-out FILE] [--bench-bare-window]
        peekaboo-gui --version
 
 Options:
@@ -63,14 +67,18 @@ Options:
   --settings        open the settings dialog on launch
   --bench-pan SECS  run a synthetic 300% pan benchmark for SECS seconds, print JSON and quit
   --bench-out FILE  write the --bench-pan JSON report to FILE as well as stdout
+  --bench-bare-window open an empty GPUI window with no shell state to measure the
+                      same-build framework floor for window-visible and idle memory
   -V, --version     print version
   -h, --help        print this help";
 
-/// Opt-in GUI benchmark driver (M1-22); off by default in normal use.
+/// Opt-in GUI benchmark driver (M1-22 / M1-23); off by default in normal use.
 #[derive(Debug, Clone, Default)]
 pub struct BenchOptions {
     pub pan_secs: Option<u64>,
     pub out: Option<PathBuf>,
+    pub bare_window: bool,
+    pub started_at: Option<std::time::Instant>,
 }
 
 #[derive(Debug)]
@@ -184,6 +192,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                 let path = args.next().ok_or("--bench-out requires a file path")?;
                 bench.out = Some(PathBuf::from(path));
             }
+            "--bench-bare-window" => bench.bare_window = true,
             "--immersive" => immersive = true,
             "--no-cache" => no_cache = true,
             "--debug" => debug = true,
@@ -243,6 +252,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
 }
 
 fn main() {
+    let started_at = std::time::Instant::now();
     let parsed = match parse_args(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
         Err(message) => {
@@ -250,9 +260,10 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let Some(args) = parsed else {
+    let Some(mut args) = parsed else {
         return;
     };
+    args.bench.started_at = Some(started_at);
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
@@ -388,6 +399,10 @@ mod tests {
         assert!(parse(&["--bench-pan", "abc"]).is_err());
         assert!(parse(&["--bench-pan"]).is_err());
         assert!(parse(&["--bench-out"]).is_err());
+        let bare = parse(&["--bench-bare-window"]).unwrap().unwrap();
+        assert!(bare.bench.bare_window);
+        assert_eq!(bare.bench.started_at, None);
+        assert!(!parse(&[]).unwrap().unwrap().bench.bare_window);
     }
 
     #[test]

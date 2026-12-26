@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::CliError;
 
 /// JSON result of `peekaboo view`.
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct ViewOutput {
     pub gui: String,
     pub path: String,
@@ -64,27 +64,122 @@ pub fn run_view(path: &Path, profile: Option<&str>) -> Result<ViewOutput, Box<dy
     if let Some(profile) = profile {
         cmd.args(["--profile", profile]);
     }
-    // Capture the GUI's output so the CLI contract (JSON on stdout, structured
-    // error JSON on stderr) holds even when the child prints diagnostics.
     let out = cmd.output()?;
     let exit_code = out.status.code().unwrap_or(-1);
     if exit_code != 0 {
-        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(CliError::boxed(
-            "error",
-            format!(
-                "peekaboo-gui exited with status {exit_code}: {}",
-                if detail.is_empty() {
-                    "no diagnostic"
-                } else {
-                    &detail
-                }
-            ),
-        ));
+        return Err(gui_failure(exit_code, &out.stderr));
     }
     Ok(ViewOutput {
         gui: gui.display().to_string(),
         path: path.display().to_string(),
         exit_code,
     })
+}
+
+/// Wraps a non-zero GUI exit and its captured stderr pipe into a `CliError` so the
+/// CLI's outer handler emits structured error JSON on its own stderr. Works with
+/// release GUI-subsystem binaries on Windows because `cmd.output()` passes pipe
+/// handles directly rather than relying on an attached console.
+fn gui_failure(exit_code: i32, stderr: &[u8]) -> Box<dyn Error> {
+    let detail = String::from_utf8_lossy(stderr).trim().to_string();
+    CliError::boxed(
+        "error",
+        format!(
+            "peekaboo-gui exited with status {exit_code}: {}",
+            if detail.is_empty() {
+                "no diagnostic"
+            } else {
+                &detail
+            }
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ErrorDetail, ErrorOutput, SCHEMA_VERSION, classify};
+
+    fn structured_json(err: &(dyn Error + 'static)) -> serde_json::Value {
+        let (code, message, format) = classify(err);
+        serde_json::to_value(ErrorOutput {
+            error: ErrorDetail {
+                code,
+                message,
+                format,
+            },
+            schema_version: SCHEMA_VERSION,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn missing_path_and_gui_stderr_map_to_structured_error_json() {
+        let err = run_view(Path::new("/nonexistent/peekaboo-view-test"), None).unwrap_err();
+        let json = structured_json(&*err);
+        assert_eq!(json["schema_version"], serde_json::json!(SCHEMA_VERSION));
+        assert_eq!(json["error"]["code"], "io_error");
+
+        let err = gui_failure(1, b"peekaboo-gui: decode failed: unsupported AVIF");
+        let json = structured_json(&*err);
+        assert_eq!(json["error"]["code"], "error");
+        assert!(
+            json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("decode failed: unsupported AVIF")
+        );
+        let empty = structured_json(&*gui_failure(2, b"  \n"));
+        assert!(
+            empty["error"]["message"]
+                .as_str()
+                .unwrap()
+                .ends_with("no diagnostic")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn piped_stderr_from_child_gui_reaches_cli_error_json() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Mutex;
+
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap();
+
+        let dir = std::env::temp_dir().join(format!("peekaboo-view-stub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("photo.png");
+        std::fs::write(&input, b"not a real png").unwrap();
+        let stub = dir.join("fake-gui");
+        std::fs::write(
+            &stub,
+            b"#!/bin/sh\nprintf 'gui diagnostic: cannot open' >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let previous = std::env::var_os("PEEKABOO_GUI");
+        // SAFETY: serialized by ENV_LOCK and restored before returning.
+        unsafe { std::env::set_var("PEEKABOO_GUI", &stub) };
+        let result = run_view(&input, None);
+        // SAFETY: same ENV_LOCK guard still held; previous environment restored.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("PEEKABOO_GUI", value),
+                None => std::env::remove_var("PEEKABOO_GUI"),
+            }
+        }
+
+        let err = result.unwrap_err();
+        let json = structured_json(&*err);
+        assert_eq!(json["error"]["code"], "error");
+        assert!(
+            json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("gui diagnostic: cannot open")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

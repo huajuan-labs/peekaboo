@@ -137,25 +137,62 @@ def compile_window_tool() -> Path:
 
 
 def measure_window_visible(tool: Path, gui: Path, args, runs: int):
-    values, areas = [], []
+    """Measures external OS window-visible and in-app first-pixel times.
+
+    Uses isolated `PEEKABOO_CONFIG_DIR` per run and waits for the child's
+    `peekaboo-startup` milestone report (M1-23). `visible_ms_*` is the external
+    CGWindowList window-on-screen time; `first_pixel_ms_*` is the app's first-pixel
+    timestamp since process start (first image-pixel upload for image launches,
+    first UI render for idle/bare windows). Deltas are paired per run.
+    """
+    values, areas, pixels, created, deltas, renders = [], [], [], [], [], []
     for _ in range(runs):
-        proc = subprocess.run(
-            [str(tool), str(gui), *args], capture_output=True, text=True
-        )
+        with tempfile.TemporaryDirectory(prefix="peekaboo-gui-vis-cfg-") as cfg:
+            env = dict(
+                os.environ,
+                PEEKABOO_CONFIG_DIR=cfg,
+                PEEKABOO_BENCH_WAIT_PIXELS="1",
+            )
+            proc = subprocess.run(
+                [str(tool), str(gui), *args],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
         try:
             parsed = json.loads(proc.stdout.strip().splitlines()[-1])
         except Exception:
             sys.exit(f"window measurement failed: {proc.stdout!r} {proc.stderr!r}")
         if parsed.get("ms") is None:
             sys.exit(f"window never became visible: {proc.stdout!r}")
-        values.append(round(parsed["ms"], 1))
+        visible = round(parsed["ms"], 1)
+        values.append(visible)
         areas.append(parsed["area"])
+        first_pixel = parsed.get("first_pixel_ms")
+        created_ms = parsed.get("window_created_ms")
+        if first_pixel is not None:
+            pixels.append(round(float(first_pixel), 2))
+            deltas.append(round(float(first_pixel) - visible, 2))
+        if created_ms is not None:
+            created.append(round(float(created_ms), 2))
+        render_ms = parsed.get("first_render_ms")
+        if render_ms is not None:
+            renders.append(round(float(render_ms), 2))
     return {
         "runs_count": runs,
         "visible_ms_median": median(values),
         "visible_ms_min": min(values),
         "visible_ms_runs": values,
         "window_area_pt2": areas[0],
+        "first_pixel_ms_median": median(pixels) if pixels else None,
+        "first_pixel_ms_runs": pixels,
+        "window_created_ms_median": median(created) if created else None,
+        "window_created_ms_runs": created,
+        "first_render_ms_median": median(renders) if renders else None,
+        "first_render_ms_runs": renders,
+        "first_pixel_minus_window_visible_ms_median": (
+            median(deltas) if deltas else None
+        ),
     }
 
 
@@ -279,8 +316,20 @@ def main():
     gui_metrics = {}
     if not args.skip_gui and platform.system() == "Darwin" and gui.exists():
         tool = compile_window_tool()
+        bare_vis = measure_window_visible(
+            tool, gui, ["--bench-bare-window"], args.runs
+        )
+        gui_metrics["bare_window_floor"] = bare_vis
+        bare_steady, bare_peak = footprint_mb(gui, ["--bench-bare-window"])
+        gui_metrics["bare_window_footprint_mb"] = bare_steady
+        gui_metrics["bare_window_footprint_peak_mb"] = bare_peak
         gui_metrics["window_visible_idle"] = measure_window_visible(
             tool, gui, [], args.runs
+        )
+        gui_metrics["idle_window_visible_delta_over_bare_ms"] = round(
+            gui_metrics["window_visible_idle"]["visible_ms_median"]
+            - bare_vis["visible_ms_median"],
+            2,
         )
         idle_steady, idle_peak = footprint_mb(gui, [])
         gui_metrics["footprint_idle_mb"] = idle_steady

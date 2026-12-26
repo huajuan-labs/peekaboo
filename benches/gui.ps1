@@ -14,6 +14,7 @@ param(
     [string]$CacheDir = "",
     [int]$SettleMs = 3000,
     [int]$TimeoutMs = 8000,
+    [switch]$BareWindow,
     [string]$Out = ""
 )
 
@@ -96,21 +97,62 @@ public static class PeekabooWin32 {
 
 function Measure-Run {
     param([string[]]$ArgList)
-    $arguments = @()
-    if ($ArgList) { $arguments = $ArgList }
-    if ($arguments.Count -eq 0) {
-        $proc = Start-Process -FilePath $binaryPath -PassThru
-    } else {
-        $proc = Start-Process -FilePath $binaryPath -ArgumentList $arguments -PassThru
+    $cfgDir = Join-Path ([System.IO.Path]::GetTempPath()) ("peekaboo-gui-cfg-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $binaryPath
+    $psi.UseShellExecute = $false
+    # Redirect stderr to a pipe, not a console: release GUI-subsystem binaries on
+    # Windows inherit pipe handles, so `peekaboo-startup` lines arrive here too (M1-23).
+    $psi.RedirectStandardError = $true
+    $psi.EnvironmentVariables["PEEKABOO_CONFIG_DIR"] = $cfgDir
+    # Use Arguments (works on Windows PowerShell 5.1 and pwsh 7); ArgumentList is .NET Core only.
+    $quotedArgs = @()
+    foreach ($a in $ArgList) { $quotedArgs += ('"' + $a.TrimEnd('\') + '"') }
+    $psi.Arguments = ($quotedArgs -join " ")
+    $proc = [System.Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    try {
+        [void]$proc.Start()
+    } catch {
+        $proc.Dispose()
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $cfgDir
+        throw
     }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $visibleMs = $null
+    $firstPixelMs = $null
+    $windowCreatedMs = $null
+    $milestoneComplete = $false
+    $streamEnded = $false
+    $errTask = $proc.StandardError.ReadLineAsync()
     $peakWs = 0.0
     $steadyWs = 0.0
     $area = 0.0
+    $prefixLen = "peekaboo-startup ".Length
     try {
         while ($sw.ElapsedMilliseconds -lt $TimeoutMs -and -not $proc.HasExited) {
             $elapsed = $sw.ElapsedMilliseconds
+            if (-not $streamEnded -and $errTask.IsCompleted) {
+                $line = $errTask.Result
+                if ($null -eq $line) {
+                    $streamEnded = $true
+                } else {
+                    if ($line.StartsWith("peekaboo-startup ")) {
+                        try {
+                            $obj = $line.Substring($prefixLen) | ConvertFrom-Json
+                            if ($null -ne $obj.window_created_ms -and $null -eq $windowCreatedMs) {
+                                $windowCreatedMs = [double]$obj.window_created_ms
+                            }
+                            if ($null -ne $obj.first_pixel_ms -and $null -eq $firstPixelMs) {
+                                $firstPixelMs = [double]$obj.first_pixel_ms
+                            }
+                            if ($obj.milestone_complete -eq $true) { $milestoneComplete = $true }
+                        } catch {}
+                    }
+                    $errTask = $proc.StandardError.ReadLineAsync()
+                }
+            }
             if ($null -eq $visibleMs) {
                 $a = [PeekabooWin32]::VisibleWindowArea([uint32]$proc.Id)
                 if ($a -gt 10000) {
@@ -132,9 +174,14 @@ function Measure-Run {
             $proc.Kill()
             $proc.WaitForExit(3000) | Out-Null
         }
+        $proc.Dispose()
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $cfgDir
     }
     return @{
         visible_ms = $visibleMs
+        first_pixel_ms = $firstPixelMs
+        window_created_ms = $windowCreatedMs
+        milestone_complete = $milestoneComplete
         window_area_px2 = [math]::Round($area)
         peak_working_set_mb = [math]::Round($peakWs / 1MB, 2)
         steady_working_set_mb = [math]::Round($steadyWs / 1MB, 2)
@@ -150,7 +197,9 @@ function Median([double[]]$Values) {
 }
 
 $guiArgs = @()
-if ($CacheDir -ne "") {
+if ($BareWindow) {
+    $guiArgs = @("--bench-bare-window")
+} elseif ($CacheDir -ne "") {
     $resolved = (Resolve-Path $CacheDir).Path
     $guiArgs = @("--cache-dir", $resolved)
 }
@@ -161,17 +210,26 @@ for ($i = 0; $i -lt $Runs; $i++) {
 }
 
 $visible = @($samples | Where-Object { $null -ne $_.visible_ms } | ForEach-Object { [double]$_.visible_ms })
+$firstPixels = @($samples | Where-Object { $null -ne $_.first_pixel_ms } | ForEach-Object { [double]$_.first_pixel_ms })
+$windowCreated = @($samples | Where-Object { $null -ne $_.window_created_ms } | ForEach-Object { [double]$_.window_created_ms })
+$pairedDeltas = @($samples | Where-Object { $null -ne $_.visible_ms -and $null -ne $_.first_pixel_ms } | ForEach-Object { [double]$_.first_pixel_ms - [double]$_.visible_ms })
 $peaks = @($samples | ForEach-Object { [double]$_.peak_working_set_mb })
 $steadies = @($samples | ForEach-Object { [double]$_.steady_working_set_mb })
 $report = [ordered]@{
     platform = "$([Environment]::OSVersion.VersionString) ($([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture))"
     binary = $binaryPath
-    cache_dir = if ($CacheDir -ne "") { (Resolve-Path $CacheDir).Path } else { $null }
+    bare_window = [bool]$BareWindow
+    cache_dir = if ($CacheDir -ne "" -and -not $BareWindow) { (Resolve-Path $CacheDir).Path } else { $null }
     binary_size_mib = [math]::Round((Get-Item $binaryPath).Length / 1MB, 2)
     runs_count = $Runs
     visible_ms_median = Median -Values $visible
     visible_ms_min = if ($visible.Count -gt 0) { ($visible | Measure-Object -Minimum).Minimum } else { $null }
     visible_ms_runs = @($samples | ForEach-Object { $_.visible_ms })
+    first_pixel_ms_median = Median -Values $firstPixels
+    first_pixel_ms_runs = @($samples | ForEach-Object { $_.first_pixel_ms })
+    window_created_ms_median = Median -Values $windowCreated
+    window_created_ms_runs = @($samples | ForEach-Object { $_.window_created_ms })
+    first_pixel_minus_window_visible_ms_median = Median -Values $pairedDeltas
     peak_working_set_mb_median = Median -Values $peaks
     steady_working_set_mb_median = Median -Values $steadies
     window_area_px2 = $samples[0].window_area_px2

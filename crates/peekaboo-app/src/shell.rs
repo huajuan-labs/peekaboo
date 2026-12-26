@@ -253,9 +253,11 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
     let initial_prefs = loaded_prefs.prefs;
     let saved_bounds = resolved.window_bounds;
     let open_settings = view.open_settings;
-    if let Some(dir) = &cache_dir {
-        state.open_prepared(dir)?;
-    }
+    // M1-23: no prepared/EXIF/histogram work before the window exists. `--cache-dir`
+    // is handed to `ShellView` and loaded on a background executor after `open_window`.
+    let initial_prepared_dir = cache_dir;
+    let initial_image_expected =
+        initial_prepared_dir.is_some() || open_path.as_ref().is_some_and(|path| path.is_file());
     if let Some(dir) = &folder {
         state.set_folder(dir);
     }
@@ -311,6 +313,36 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
                     cx,
                 )
             });
+        if bench.bare_window {
+            let bare_started = bench.started_at.unwrap_or_else(Instant::now);
+            if let Err(err) = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Peekaboo bare baseline".into()),
+                        appears_transparent: true,
+                        traffic_light_position: None,
+                    }),
+                    ..Default::default()
+                },
+                move |_window, cx| {
+                    let created_at = Instant::now();
+                    cx.new(|_cx| BareWindowView {
+                        tracker: crate::startup::StartupTracker::new(
+                            bare_started,
+                            created_at,
+                            false,
+                            true,
+                        ),
+                    })
+                },
+            ) {
+                eprintln!("peekaboo-gui: 无法创建基准窗口 (failed to create bare window): {err}");
+                std::process::exit(1);
+            }
+            cx.activate(true);
+            return;
+        }
         if let Err(err) = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -323,6 +355,7 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
             },
             |window, cx| {
                 let os_open = Arc::clone(&os_open_paths);
+                let process_started_at = bench.started_at.unwrap_or_else(Instant::now);
                 if state.immersive() {
                     window.toggle_fullscreen();
                 }
@@ -330,7 +363,14 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
                     eprintln!("peekaboo-gui: could not install trackpad pinch bridge");
                 }
                 cx.new(|cx| {
-                    let mut view = ShellView::new(state, cache, cx);
+                    let mut view = ShellView::new(
+                        state,
+                        cache,
+                        initial_prepared_dir,
+                        initial_image_expected,
+                        process_started_at,
+                        cx,
+                    );
                     view.os_open_paths = Some(os_open);
                     view.prefs = initial_prefs;
                     view.tree_visible = view.prefs.tree_visible.unwrap_or(false);
@@ -371,6 +411,10 @@ struct ShellView {
     bench: crate::BenchOptions,
     bench_started: bool,
     bench_started_at: Option<Instant>,
+    /// Deferred `--cache-dir` directory loaded only after window creation (M1-23).
+    initial_prepared_dir: Option<PathBuf>,
+    initial_prepared_started: bool,
+    startup: crate::startup::StartupTracker,
     strip_scroll: ScrollHandle,
     sidebar_scroll: ScrollHandle,
     /// GPU textures for cached strip thumbnails, keyed by core cache entry key.
@@ -467,8 +511,30 @@ struct ShellView {
     focus_handle: FocusHandle,
 }
 
+struct BareWindowView {
+    tracker: crate::startup::StartupTracker,
+}
+
+impl Render for BareWindowView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.tracker.mark_first_render(Instant::now());
+        if let Some(report) = self.tracker.take_report(Instant::now()) {
+            eprintln!("{}", crate::startup::StartupTracker::format_line(&report));
+        }
+        div().size_full().bg(rgb(theme::BG_APP))
+    }
+}
+
 impl ShellView {
-    fn new(state: ShellState, cache: IngestCache, cx: &mut Context<Self>) -> Self {
+    fn new(
+        state: ShellState,
+        cache: IngestCache,
+        initial_prepared_dir: Option<PathBuf>,
+        initial_image_expected: bool,
+        process_started_at: Instant,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let window_created_at = Instant::now();
         let mut view = Self {
             state,
             cache,
@@ -480,6 +546,14 @@ impl ShellView {
             bench: crate::BenchOptions::default(),
             bench_started: false,
             bench_started_at: None,
+            initial_prepared_dir,
+            initial_prepared_started: false,
+            startup: crate::startup::StartupTracker::new(
+                process_started_at,
+                window_created_at,
+                initial_image_expected,
+                false,
+            ),
             strip_scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
             thumb_images: HashMap::new(),
@@ -537,7 +611,69 @@ impl ShellView {
             focus_handle: cx.focus_handle(),
         };
         view.arm_shortcuts_hint_timer(cx);
+        // M1-23: never let external benchmark scripts wait forever on a failed open.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::startup::STARTUP_FALLBACK_TIMEOUT)
+                .await;
+            this.update(cx, |view, _cx| {
+                view.flush_startup_report(Instant::now());
+            })
+            .ok();
+        })
+        .detach();
         view
+    }
+
+    /// Reports startup milestones once, when due (or at the fallback deadline).
+    fn flush_startup_report(&mut self, now: Instant) {
+        if let Some(report) = self.startup.take_report(now) {
+            eprintln!("{}", crate::startup::StartupTracker::format_line(&report));
+        }
+    }
+
+    /// Loads `--cache-dir` (manifest/mmap + header info) on a worker thread after
+    /// the window exists, then installs tiles and reads EXIF asynchronously (M1-23).
+    fn start_initial_prepared(&mut self, cx: &mut Context<Self>) {
+        if self.initial_prepared_started {
+            return;
+        }
+        self.initial_prepared_started = true;
+        let Some(dir) = self.initial_prepared_dir.take() else {
+            return;
+        };
+        self.open_epoch = self.open_epoch.wrapping_add(1);
+        let epoch = self.open_epoch;
+        let quota_bytes = self.state.budget.tile_cache_mb as usize * 1024 * 1024;
+        let task = cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { crate::state::load_prepared(&dir, quota_bytes) })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.open_epoch != epoch {
+                    return;
+                }
+                match loaded {
+                    Ok((prepared, info, source_file)) => {
+                        view.state
+                            .install_loaded_prepared(prepared, info, source_file.as_deref());
+                        view.reveal_selection = true;
+                        view.startup.mark_prepared_ready(Instant::now());
+                        if let Some(source_file) = source_file {
+                            view.spawn_exif(source_file, epoch, cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(message) => {
+                        view.state.set_open_error(Some(message));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        });
+        task.detach();
     }
 
     /// Opens the native file/folder picker and opens the selection (⌘O / 打开 button).
@@ -1439,6 +1575,11 @@ impl ShellView {
                         report.alloc_bytes,
                         report.dirty_bytes,
                     );
+                    // `render_frame` only reports a dirty rect when image tiles were drawn.
+                    if self.state.has_image() {
+                        self.startup.mark_image_pixels(Instant::now());
+                        self.flush_startup_report(Instant::now());
+                    }
                 }
             }
             FrameDecision::Defer { wait } => {
@@ -5207,6 +5348,7 @@ impl Render for ShellView {
         if let Some(path) = self.state.take_pending_open() {
             self.request_open(path, cx);
         }
+        self.start_initial_prepared(cx);
         // Sync immersive state when fullscreen was toggled outside our shortcuts
         // (green traffic light / macOS Esc), ignoring transient animation frames.
         if let Some(toggled_at) = self.immersive_toggle_at
@@ -5274,6 +5416,8 @@ impl Render for ShellView {
         self.canvas_fb_h = fb_h;
         self.state.set_canvas(fb_w, fb_h, scale);
         self.paint_dirty(window, cx);
+        self.startup.mark_first_render(Instant::now());
+        self.flush_startup_report(Instant::now());
         self.start_pan_bench(cx);
         if self.image.is_none() || self.settings_open {
             self.update_recent_thumbnails(cx);

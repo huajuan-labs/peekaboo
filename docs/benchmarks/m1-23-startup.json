@@ -1,0 +1,159 @@
+{
+  "schema_version": 1,
+  "kind": "startup-bench",
+  "platform": "macOS",
+  "os_release": "27.0.0",
+  "arch": "arm64",
+  "memory_metric": "phys_footprint",
+  "commit": "0de28ef",
+  "runs": 5,
+  "cache_dir": "/Users/wu/my_code/Peekaboo/spikes/m05-cpui/target/bench-assets",
+  "targets": {
+    "window_absolute_ceiling_ms": {
+      "idle": 200.0,
+      "mp50": 230.0
+    },
+    "idle_window_created_delta_over_bare_ms_max": 50.0,
+    "mp50_window_created_delta_over_idle_ms_max": 50.0,
+    "mp50_first_pixel_ms_ceiling": 600.0,
+    "mp50_first_pixel_delta_over_idle_ms_max": 250.0,
+    "idle_footprint_absolute_ceiling_mb": 140.0,
+    "idle_delta_over_bare_mb_max": 40.0,
+    "mp50_steady_ceiling_mb": 275.0,
+    "mp50_peak_ceiling_mb": 299.0
+  },
+  "scenarios": {
+    "bare_window": {
+      "visible_ms_median": 407.8,
+      "first_pixel_ms_median": 360.3,
+      "window_created_ms_median": 360.3,
+      "visible_ms_runs": [
+        367.2,
+        466.0,
+        407.8,
+        434.2,
+        331.9
+      ],
+      "first_pixel_ms_runs": [
+        246.8,
+        405.9,
+        360.3,
+        364.6,
+        252.1
+      ],
+      "window_created_ms_runs": [
+        246.7,
+        405.9,
+        360.3,
+        364.5,
+        252.1
+      ],
+      "footprint_steady_mb": 92.0,
+      "footprint_peak_mb": 142.0
+    },
+    "idle": {
+      "visible_ms_median": 395.1,
+      "first_pixel_ms_median": 307.7,
+      "window_created_ms_median": 293.2,
+      "visible_ms_runs": [
+        395.1,
+        380.2,
+        411.3,
+        330.6,
+        425.5
+      ],
+      "first_pixel_ms_runs": [
+        307.7,
+        293.1,
+        344.2,
+        265.0,
+        336.6
+      ],
+      "window_created_ms_runs": [
+        293.2,
+        278.6,
+        329.8,
+        250.8,
+        320.8
+      ],
+      "footprint_steady_mb": 122.0,
+      "footprint_peak_mb": 174.0
+    },
+    "mp50": {
+      "visible_ms_median": 386.7,
+      "first_pixel_ms_median": 554.7,
+      "window_created_ms_median": 295.4,
+      "visible_ms_runs": [
+        386.7,
+        395.4,
+        439.2,
+        385.6,
+        348.9
+      ],
+      "first_pixel_ms_runs": [
+        576.2,
+        554.7,
+        586.2,
+        520.9,
+        472.0
+      ],
+      "window_created_ms_runs": [
+        293.8,
+        295.4,
+        354.2,
+        310.4,
+        252.1
+      ],
+      "footprint_steady_mb": 184.0,
+      "footprint_peak_mb": 250.0
+    }
+  },
+  "baseline_relative_gates": {
+    "idle_window_created_delta_over_bare_ms": {
+      "value": -30.5,
+      "max": 50.0,
+      "pass": true
+    },
+    "mp50_window_created_delta_over_idle_ms": {
+      "value": 16.8,
+      "max": 50.0,
+      "pass": true
+    },
+    "mp50_first_pixel_absolute_ceiling_ms": {
+      "value": 554.7,
+      "max": 600.0,
+      "pass": true
+    },
+    "mp50_first_pixel_delta_over_idle_ms": {
+      "value": 255.9,
+      "max": 250.0,
+      "pass": false
+    },
+    "idle_memory_delta_over_bare_mb": {
+      "value": 21.0,
+      "max": 40.0,
+      "pass": true
+    },
+    "idle_memory_absolute_ceiling_mb": {
+      "value": 122.0,
+      "max": 140.0,
+      "pass": true
+    },
+    "mp50_memory_steady_ceiling_mb": {
+      "value": 184.0,
+      "max": 275.0,
+      "pass": true
+    },
+    "mp50_memory_peak_ceiling_mb": {
+      "value": 250.0,
+      "max": 299.0,
+      "pass": true
+    }
+  },
+  "load_average_1m": 15.95166015625,
+  "external_window_visible_deltas_ms": {
+    "idle_over_bare_paired_median": 3.5,
+    "mp50_over_idle_paired_median": 15.2
+  },
+  "gate_pass": false
+}

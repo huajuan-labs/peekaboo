@@ -20,6 +20,8 @@
 > 2026-12-23（**M3 后基线，提交 `d551d65`**，macOS M4，release 构建）：GUI 窗口可见时间 **164.2 ms**（空闲）/ **219.6 ms**（50 MP），`phys_footprint` **108.0 MB**（空闲）/ **189.0 MB**（50 MP），二进制大小 3.08 / 2.92 / 3.61 MiB；CLI `info` **3.06 MB / 6.00 ms**。**未达标项（如实记录、未调低目标）：** 空闲窗口 ≤ 40 MB（GPUI Retina 基线本身的开销，见 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)）、50 MP 峰值 ≤ 150 MB / ≤ 160 MB 门槛（M3-03 后台直方图扫描后比空闲多出 81 MB）、50 MP 冷启动 < 200 ms。数据见 [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)；逐项目标对照表见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)。
 >
 > 2026-12-24（**Windows GUI 基线**，Windows 参考机，Windows 11 build 26300，i5-11400，提交 `67b6946`，release 构建）：`peekaboo-gui` **4.58 MiB**，窗口可见时间 **284.5 ms**（空闲）/ **253.2 ms**（50 MP 预切瓦片），峰值工作集 **68.03 MB**（空闲）/ **88.23 MB**（50 MP，+20.2 MB）。**未达标项（如实记录、未调低目标）：** 空闲工作集 ≤ 40 MB、窗口可见时间（目标 < 200 ms / ≤ 230 ms 门槛）以及 `peekaboo-gui` ≤ 4.0 MiB。数据见 [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json)。
+>
+> 2026-12-26（**M1-23 先建窗口再异步加载**）：预制瓦片、文件头信息与 EXIF 现在都在窗口创建之后由后台执行器加载（此前 `--cache-dir` 会在建窗之前同步执行 `open_prepared` 与 `read_exif`）；直方图保持按需懒算。Windows release 版 `peekaboo-gui` 使用 Windows GUI 子系统（不再弹黑色控制台窗口），`peekaboo view` 仍通过 stderr 管道拿到诊断并输出结构化错误 JSON。空闲与 50 MP 目标现按平台记为「绝对上限 + 框架基线差值」（见 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) 2026-12-26 修订；`benches/startup.py` 在 macOS 与 Windows 上测量窗口可见和首像素可见时间）。实测数值、基线地板与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md)。
 
 </details>
 
@@ -27,7 +29,7 @@
 
 大多数看图软件为了塞给你并不需要的功能，牺牲了内存和耐心：常驻后台进程、弹窗、捆绑安装器。Peekaboo 走相反的路：
 
-- **极小的驻留内存** —— 50 MP JPEG 缩略图在有界内存内完成（**峰值 32 MB / 283 ms**）；正朝空闲窗口 ≤ 40 MB 推进，未达标项公开记录、不藏起来
+- **有界驻留内存** —— 50 MP JPEG 缩略图在有界内存内完成（**峰值 32 MB / 283 ms**）；GUI 内存与启动按「绝对上限 + 纯 GPUI 裸窗口基线差值」考核（旧「空闲 ≤ 40 MB」承诺在 GPUI 约 100 MB 窗口栈上不可达；目标与未达标项公开在 [BENCHMARKS.md](docs/BENCHMARKS.md)）
 - **极快的文件分诊** —— `info` 只读文件头：单文件 **2.9 MB / 4.6 ms**
 - **无广告、无捆绑、无遥测、无后台进程**
 - **面向 AI agent 原生设计** —— 现在就提供 JSON CLI 和 MCP stdio 服务，默认只读

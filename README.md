@@ -20,6 +20,8 @@
 > 2026-12-23 (**post-M3 baseline, commit `d551d65`**, macOS M4, release): GUI window visible **164.2 ms** idle / **219.6 ms** 50 MP, `phys_footprint` **108.0 MB** idle / **189.0 MB** 50 MP, binaries 3.08 / 2.92 / 3.61 MiB; CLI `info` **3.06 MB / 6.00 ms**. **Target misses (recorded, not adjusted):** idle window ≤ 40 MB (GPUI Retina baseline cost, see [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)), 50 MP peak ≤ 150 MB / ≤ 160 MB gate (+81 MB over idle after the M3-03 background histogram pass), and 50 MP cold start < 200 ms. Data: [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json); full target-by-target table in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 >
 > 2026-12-24 (**Windows GUI baseline**, Windows reference machine, Windows 11 build 26300, i5-11400, commit `67b6946`, release): `peekaboo-gui` **4.58 MiB**, GUI window visible **284.5 ms** idle / **253.2 ms** 50 MP prepared tiles, peak working set **68.03 MB** idle / **88.23 MB** 50 MP (+20.2 MB). **Target misses (recorded, not adjusted):** idle working set ≤ 40 MB, idle/50 MP window visible (< 200 ms / ≤ 230 ms gate), and `peekaboo-gui` ≤ 4.0 MiB. Data: [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json).
+>
+> 2026-12-26 (**M1-23 window-first async startup**): prepared tiles, header info and EXIF now load on background executors only after the window exists (EXIF previously ran synchronously before window creation for `--cache-dir`); histogram stays lazy. Windows release `peekaboo-gui` builds with the Windows GUI subsystem (no console flash) while `peekaboo view` still captures stderr into structured error JSON. Idle and 50 MP targets are now recorded per platform as an absolute ceiling plus a framework-baseline delta (ADR 0001 Amendment 2026-12-26; `benches/startup.py` measures window-visible and first-pixel-visible on macOS and Windows). Measured numbers, floors and recorded misses live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and the amended rule in [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md).
 
 </details>
 
@@ -27,7 +29,7 @@
 
 Most image viewers trade your RAM and patience for features you never asked for: background services, pop-ups, bundled installers. Peekaboo takes the opposite approach:
 
-- **Tiny resident set** — streams 50 MP JPEGs in bounded memory (50 MP thumbnail: **32 MB peak / 283 ms**); working toward a ≤ 40 MB idle window, and target misses are published rather than hidden
+- **Bounded resident set** — streams 50 MP JPEGs in bounded memory (50 MP thumbnail: **32 MB peak / 283 ms**); GUI memory and startup are gated by an absolute ceiling plus a baseline-relative delta over the bare GPUI window floor (the old ≤ 40 MB idle promise was unreachable on GPUI's ~100 MB window stack; targets and misses are published in [BENCHMARKS.md](docs/BENCHMARKS.md))
 - **Fast triage** — `info` reads only the header: **2.9 MB / 4.6 ms** per file
 - **No ads, no bundling, no telemetry, no background process**
 - **Agent-native** — a JSON CLI and an MCP stdio server today, read-only by default

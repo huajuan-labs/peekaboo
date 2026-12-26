@@ -76,7 +76,7 @@ Tracked reservations are wired into:
 
 Untracked legacy constructors (`Framebuffer::new`, `TileCache::new`, `ThumbnailCache` via strip helpers) leave `reservation` empty for source compatibility and stay bounded per allocation by `DecodeLimits`. `peekaboo budget [--profile lean|default|roomy]` prints these enforced caps. The caps are policy; measured RSS/footprint is tracked in [BENCHMARKS.md](BENCHMARKS.md).
 
-Idle target with no image loaded: ≤ 40 MB.
+Idle window memory target: per-platform absolute ceiling plus same-build bare-GPUI baseline delta ([BENCHMARKS.md](BENCHMARKS.md#targets-and-recorded-misses), ADR 0001 Amendment 2026-12-26); the earlier ≤ 40 MB absolute target was retired because bare GPUI windows already exceed it.
 
 ## Hard rules for contributors (including AI agents)
 
