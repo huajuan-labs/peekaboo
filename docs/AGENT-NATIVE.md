@@ -15,8 +15,8 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 | Surface | Status |
 | --- | --- |
-| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2 — 9 read-only + 4 opt-in write tools; see below |
+| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / groups / collections), `cache`; see [CLI.md](CLI.md) |
+| MCP server (`peekaboo-mcp`, stdio) | M2 — 11 read-only + 6 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | M1/M3 — macOS shell with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar |
 
 ## MCP tools (M2)
@@ -39,7 +39,11 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
 | `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
-| `batch` | **no** | runs a `convert`/`rename`/`resize` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
+| `batch` | **no** | runs a `convert`/`rename`/`resize`/`copy` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
+| `browse_groups` | yes | group live index records (IDX-04) by `directory` (default) or `capture-date` / `format` / `resolution` / `camera` / `tags`, with per-group counts, bytes and overlay facets; `index` optional |
+| `collections` | yes | list virtual collections stored in the index, or show one collection's member paths (`name` optional); collections reference indexed paths only and never copy, move or rename files |
+| `collection_edit` | **no** | `action` = `create` / `add` / `remove` / `delete` on a virtual collection in the index (`name`, `paths` for create/add/remove, `index` optional); edits only the rebuildable index file, never user images; disabled unless `--allow-writes` |
+| `collection_export` | **no** | copy every member of a collection into `to` through the batch write path (`copy` ops, byte-identical, colliding names suffixed `-2`, `-3`, destination folder created on write, existing files refused unless `force: true`); disabled unless `--allow-writes` |
 
 All write tools are off by default; a denied write returns a structured `is_error: true` tool
 result, never a silent no-op.

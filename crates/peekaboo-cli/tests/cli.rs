@@ -2123,6 +2123,277 @@ fn cli_index_refresh_stats_incremental_and_corrupt_reports() {
 }
 
 #[test]
+fn cli_index_groups_collections_and_batch_export() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-cli-idx04-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let photos = dir.join("photos");
+    let one = photos.join("one");
+    let two = photos.join("two");
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    let index = dir.join("cache").join("index.jsonl");
+    let a = one.join("a.png");
+    let b = one.join("b.png");
+    let c = two.join("a.png");
+    image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30]))
+        .save(&a)
+        .unwrap();
+    image::RgbImage::from_pixel(9, 7, image::Rgb([40, 50, 60]))
+        .save(&b)
+        .unwrap();
+    image::RgbImage::from_pixel(12, 8, image::Rgb([70, 80, 90]))
+        .save(&c)
+        .unwrap();
+    let original_a = std::fs::read(&a).unwrap();
+    let original_b = std::fs::read(&b).unwrap();
+    let original_c = std::fs::read(&c).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let index_str = index.to_str().unwrap();
+    let a_str = a.to_str().unwrap();
+    let b_str = b.to_str().unwrap();
+    let c_str = c.to_str().unwrap();
+    let invoke = |args: &[&str]| Command::new(bin).args(args).output().unwrap();
+
+    let refresh = invoke(&[
+        "index",
+        "refresh",
+        photos.to_str().unwrap(),
+        "--index",
+        index_str,
+    ]);
+    assert!(refresh.status.success(), "stderr: {:?}", refresh.stderr);
+
+    // Grouping defaults to the directory an image lives in and exposes overlay axes.
+    let groups = invoke(&["index", "groups", "--index", index_str]);
+    assert!(groups.status.success(), "stderr: {:?}", groups.stderr);
+    let v: Value = serde_json::from_slice(&groups.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["by"], "directory");
+    assert_eq!(v["total"], 3);
+    assert_eq!(v["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(v["groups"][0]["overlays"]["formats"]["Png"], 2);
+    assert_eq!(v["groups"][0]["overlays"]["resolutions"]["12x8"], 1);
+    assert_eq!(v["groups"][0]["overlays"]["resolutions"]["9x7"], 1);
+
+    let by_format = invoke(&["index", "groups", "--by", "format", "--index", index_str]);
+    assert!(by_format.status.success(), "stderr: {:?}", by_format.stderr);
+    let v: Value = serde_json::from_slice(&by_format.stdout).unwrap();
+    assert_eq!(v["by"], "format");
+    assert_eq!(v["groups"][0]["key"], "Png");
+    assert_eq!(v["groups"][0]["count"], 3);
+
+    let bad_axis = invoke(&["index", "groups", "--by", "bogus", "--index", index_str]);
+    assert_error_json(&bad_axis, "invalid_argument");
+
+    // Collection lifecycle: create, add, show, list, remove, tags grouping.
+    let create = invoke(&[
+        "index",
+        "collections",
+        "create",
+        "fav",
+        a_str,
+        c_str,
+        "--index",
+        index_str,
+    ]);
+    assert!(create.status.success(), "stderr: {:?}", create.stderr);
+    let v: Value = serde_json::from_slice(&create.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["action"], "create");
+    assert_eq!(v["count"], 2);
+    assert_eq!(v["changed"], 2);
+
+    let duplicate = invoke(&[
+        "index",
+        "collections",
+        "create",
+        "fav",
+        a_str,
+        "--index",
+        index_str,
+    ]);
+    assert_error_json(&duplicate, "invalid_argument");
+
+    let add = invoke(&[
+        "index",
+        "collections",
+        "add",
+        "fav",
+        b_str,
+        "--index",
+        index_str,
+    ]);
+    assert!(add.status.success(), "stderr: {:?}", add.stderr);
+    let v: Value = serde_json::from_slice(&add.stdout).unwrap();
+    assert_eq!(v["changed"], 1);
+    assert_eq!(v["count"], 3);
+
+    let unknown_path = invoke(&[
+        "index",
+        "collections",
+        "add",
+        "fav",
+        dir.join("missing.png").to_str().unwrap(),
+        "--index",
+        index_str,
+    ]);
+    assert_error_json(&unknown_path, "invalid_argument");
+
+    let show = invoke(&["index", "collections", "show", "fav", "--index", index_str]);
+    assert!(show.status.success(), "stderr: {:?}", show.stderr);
+    let v: Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["name"], "fav");
+    assert_eq!(v["count"], 3);
+    assert_eq!(v["paths"].as_array().unwrap().len(), 3);
+
+    let list = invoke(&["index", "collections", "list", "--index", index_str]);
+    assert!(list.status.success(), "stderr: {:?}", list.stderr);
+    let v: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["collections"][0]["name"], "fav");
+    assert_eq!(v["collections"][0]["count"], 3);
+
+    let tags = invoke(&["index", "groups", "--by", "tags", "--index", index_str]);
+    assert!(tags.status.success(), "stderr: {:?}", tags.stderr);
+    let v: Value = serde_json::from_slice(&tags.stdout).unwrap();
+    let counts: std::collections::BTreeMap<String, u64> = v["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["key"].as_str().unwrap().to_string(),
+                g["count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        std::collections::BTreeMap::from([("fav".to_string(), 3)])
+    );
+
+    let remove = invoke(&[
+        "index",
+        "collections",
+        "remove",
+        "fav",
+        b_str,
+        "--index",
+        index_str,
+    ]);
+    assert!(remove.status.success(), "stderr: {:?}", remove.stderr);
+    let v: Value = serde_json::from_slice(&remove.stdout).unwrap();
+    assert_eq!(v["changed"], 1);
+    assert_eq!(v["count"], 2);
+
+    // Export through the batch write path: dry-run first, then opt-in copy.
+    let dest = dir.join("export");
+    let dest_str = dest.to_str().unwrap();
+    let dry = invoke(&[
+        "index",
+        "collections",
+        "export",
+        "fav",
+        "--to",
+        dest_str,
+        "--index",
+        index_str,
+    ]);
+    assert!(dry.status.success(), "stderr: {:?}", dry.stderr);
+    let v: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["dry_run"], true);
+    assert_eq!(v["results"].as_array().unwrap().len(), 2);
+    assert_eq!(v["results"][0]["status"], "planned");
+    assert!(!dest.exists(), "dry-run must not create files");
+
+    let write = invoke(&[
+        "index",
+        "collections",
+        "export",
+        "fav",
+        "--to",
+        dest_str,
+        "--index",
+        index_str,
+        "--allow-writes",
+    ]);
+    assert!(write.status.success(), "stderr: {:?}", write.stderr);
+    let v: Value = serde_json::from_slice(&write.stdout).unwrap();
+    assert_eq!(v["dry_run"], false);
+    assert_eq!(v["results"][0]["status"], "ok");
+    // Colliding file names from different folders get a deterministic suffix.
+    assert_eq!(std::fs::read(dest.join("a.png")).unwrap(), original_a);
+    assert_eq!(std::fs::read(dest.join("a-2.png")).unwrap(), original_c);
+    assert_eq!(std::fs::read(&a).unwrap(), original_a);
+    assert_eq!(std::fs::read(&c).unwrap(), original_c);
+
+    // A second export refuses to overwrite existing files.
+    let again = invoke(&[
+        "index",
+        "collections",
+        "export",
+        "fav",
+        "--to",
+        dest_str,
+        "--index",
+        index_str,
+        "--allow-writes",
+    ]);
+    assert_eq!(again.status.code(), Some(1));
+    let v: Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(v["results"][0]["status"], "error");
+    let err: Value = serde_json::from_slice(&again.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "error");
+
+    let forced = invoke(&[
+        "index",
+        "collections",
+        "export",
+        "fav",
+        "--to",
+        dest_str,
+        "--index",
+        index_str,
+        "--allow-writes",
+        "--force",
+    ]);
+    assert!(forced.status.success(), "stderr: {:?}", forced.stderr);
+    assert_eq!(std::fs::read(dest.join("a.png")).unwrap(), original_a);
+
+    // Delete removes only the virtual collection.
+    let delete = invoke(&[
+        "index",
+        "collections",
+        "delete",
+        "fav",
+        "--index",
+        index_str,
+    ]);
+    assert!(delete.status.success(), "stderr: {:?}", delete.stderr);
+    let v: Value = serde_json::from_slice(&delete.stdout).unwrap();
+    assert_eq!(v["changed"], 2);
+    let list = invoke(&["index", "collections", "list", "--index", index_str]);
+    let v: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert!(v["collections"].as_array().unwrap().is_empty());
+
+    // Scanning, grouping, collection edits and export leave every source byte-identical.
+    assert_eq!(std::fs::read(&a).unwrap(), original_a);
+    assert_eq!(std::fs::read(&b).unwrap(), original_b);
+    assert_eq!(std::fs::read(&c).unwrap(), original_c);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_batch_preflight_conflicts_force_and_atomic_writes() {
     let dir = std::env::temp_dir().join(format!(
         "peekaboo-cli-batch-force-{}-{}",

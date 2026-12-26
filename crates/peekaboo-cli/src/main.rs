@@ -140,7 +140,9 @@ fn parse_profile_choice(
     })
 }
 
-fn resolve_profile(flag: Option<String>) -> Result<peekaboo_core::Profile, Box<dyn Error>> {
+pub(crate) fn resolve_profile(
+    flag: Option<String>,
+) -> Result<peekaboo_core::Profile, Box<dyn Error>> {
     parse_profile_choice(flag, std::env::var("PEEKABOO_PROFILE").ok())
 }
 
@@ -461,6 +463,124 @@ enum IndexCommand {
         /// Index file path (default: <cache>/index.jsonl)
         #[arg(long)]
         index: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Group indexed images (default: by the directory each image already lives in).
+    Groups {
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Grouping axis: directory, capture-date, format, resolution, camera or tags
+        #[arg(long, default_value = "directory")]
+        by: String,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Virtual collections stored in the index (never copies, moves or renames files).
+    Collections {
+        #[command(subcommand)]
+        action: CollectionsCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum CollectionsCommand {
+    /// List collections with member counts and byte totals.
+    List {
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Show one collection and its member paths.
+    Show {
+        /// Collection name
+        name: String,
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Create a collection from indexed paths.
+    Create {
+        /// Collection name
+        name: String,
+        /// Indexed image paths to include
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Add indexed paths to a collection (creates it when missing).
+    Add {
+        /// Collection name
+        name: String,
+        /// Indexed image paths to add
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Remove paths from a collection.
+    Remove {
+        /// Collection name
+        name: String,
+        /// Indexed image paths to remove
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Delete a collection (indexed records and user files are untouched).
+    Delete {
+        /// Collection name
+        name: String,
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Copy collection members into a folder through the batch write path.
+    /// Dry-run unless --allow-writes; never overwrites unless --force.
+    Export {
+        /// Collection name
+        name: String,
+        /// Destination folder for the copied images
+        #[arg(long)]
+        to: PathBuf,
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Explicit opt-in: actually copy files (otherwise dry-run)
+        #[arg(long, visible_alias = "apply")]
+        allow_writes: bool,
+        /// Allow overwriting an existing destination file
+        #[arg(long)]
+        force: bool,
+        /// Memory profile: lean, default or roomy
+        #[arg(long)]
+        profile: Option<String>,
         /// Pretty-print JSON output
         #[arg(long)]
         pretty: bool,
@@ -797,6 +917,94 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             IndexCommand::Stats { index, pretty } => {
                 index::run_stats(index, pretty, compact)?;
             }
+            IndexCommand::Groups { index, by, pretty } => {
+                index::run_groups(index, &by, pretty, compact)?;
+            }
+            IndexCommand::Collections { action } => match action {
+                CollectionsCommand::List { index, pretty } => {
+                    index::run_collections_list(index, pretty, compact)?;
+                }
+                CollectionsCommand::Show {
+                    name,
+                    index,
+                    pretty,
+                } => {
+                    index::run_collections_show(&name, index, pretty, compact)?;
+                }
+                CollectionsCommand::Create {
+                    name,
+                    paths,
+                    index,
+                    pretty,
+                } => {
+                    index::run_collections_edit(
+                        index::CollectionEdit::Create { name, paths },
+                        index,
+                        pretty,
+                        compact,
+                    )?;
+                }
+                CollectionsCommand::Add {
+                    name,
+                    paths,
+                    index,
+                    pretty,
+                } => {
+                    index::run_collections_edit(
+                        index::CollectionEdit::Add { name, paths },
+                        index,
+                        pretty,
+                        compact,
+                    )?;
+                }
+                CollectionsCommand::Remove {
+                    name,
+                    paths,
+                    index,
+                    pretty,
+                } => {
+                    index::run_collections_edit(
+                        index::CollectionEdit::Remove { name, paths },
+                        index,
+                        pretty,
+                        compact,
+                    )?;
+                }
+                CollectionsCommand::Delete {
+                    name,
+                    index,
+                    pretty,
+                } => {
+                    index::run_collections_edit(
+                        index::CollectionEdit::Delete { name },
+                        index,
+                        pretty,
+                        compact,
+                    )?;
+                }
+                CollectionsCommand::Export {
+                    name,
+                    to,
+                    index,
+                    allow_writes,
+                    force,
+                    profile,
+                    pretty,
+                } => {
+                    index::run_collections_export(
+                        index::ExportRequest {
+                            name,
+                            to,
+                            index,
+                            allow_writes,
+                            force,
+                            profile,
+                            pretty,
+                        },
+                        compact,
+                    )?;
+                }
+            },
         },
         Command::Cache { action } => match action {
             CacheCommand::Stats { cache_dir, pretty } => {

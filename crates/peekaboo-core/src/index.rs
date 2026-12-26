@@ -23,9 +23,11 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::batch::{Operation, Plan};
 use crate::scan::{L1Entry, LayeredScan, ScanEntry, ScanError, ScanOptions, ScanReport, ScanStats};
 
 /// Schema version of the on-disk JSONL index.
@@ -48,7 +50,116 @@ struct IndexHeader {
     format: String,
     #[serde(default)]
     roots: Vec<PathBuf>,
+    /// Virtual collections stored alongside the records (IDX-04). Omitted while empty so
+    /// index files written before collections existed stay byte-identical.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    collections: BTreeMap<String, Collection>,
 }
+
+/// A virtual collection of indexed paths (IDX-04).
+///
+/// Collections live in the index header and only ever reference paths — creating, editing
+/// or deleting a collection never copies, moves, renames or rewrites any user file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Collection {
+    pub name: String,
+    /// Live indexed paths belonging to the collection, sorted by path.
+    #[serde(default)]
+    pub paths: BTreeSet<PathBuf>,
+    /// Creation / last-edit timestamps in Unix nanoseconds (0 when unknown).
+    #[serde(default)]
+    pub created_ns: u64,
+    #[serde(default)]
+    pub updated_ns: u64,
+}
+
+/// Axis used to group indexed images for browsing (IDX-04).
+///
+/// The default is [`GroupAxis::Directory`]: the directory an image already lives in.
+/// The remaining axes are overlays that never move a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GroupAxis {
+    Directory,
+    CaptureDate,
+    Format,
+    Resolution,
+    Camera,
+    Tags,
+}
+
+impl GroupAxis {
+    /// Every supported axis in presentation order (directory first, as the default).
+    pub const ALL: [GroupAxis; 6] = [
+        GroupAxis::Directory,
+        GroupAxis::CaptureDate,
+        GroupAxis::Format,
+        GroupAxis::Resolution,
+        GroupAxis::Camera,
+        GroupAxis::Tags,
+    ];
+
+    /// Parses a CLI / JSON axis token.
+    pub fn parse(token: &str) -> Option<Self> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "directory" | "dir" | "folder" => Some(Self::Directory),
+            "capture-date" | "capture_date" | "date" | "timeline" => Some(Self::CaptureDate),
+            "format" => Some(Self::Format),
+            "resolution" => Some(Self::Resolution),
+            "camera" => Some(Self::Camera),
+            "tags" | "tag" | "collections" => Some(Self::Tags),
+            _ => None,
+        }
+    }
+
+    /// Stable token used in JSON output and CLI flags.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Directory => "directory",
+            Self::CaptureDate => "capture-date",
+            Self::Format => "format",
+            Self::Resolution => "resolution",
+            Self::Camera => "camera",
+            Self::Tags => "tags",
+        }
+    }
+}
+
+/// Counts and ranges for the overlay axes inside one group.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GroupOverlays {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_date_min: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture_date_max: Option<String>,
+    pub formats: BTreeMap<String, usize>,
+    pub resolutions: BTreeMap<String, usize>,
+    pub cameras: BTreeMap<String, usize>,
+    pub tags: BTreeMap<String, usize>,
+}
+
+/// One group of indexed images (for example one directory) plus its overlays.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Group {
+    pub key: String,
+    pub count: usize,
+    pub bytes: u64,
+    pub overlays: GroupOverlays,
+}
+
+/// Result of grouping live index records by one axis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GroupReport {
+    pub by: GroupAxis,
+    pub total: usize,
+    pub total_bytes: u64,
+    pub groups: Vec<Group>,
+}
+
+/// Group key used for images without a value for the chosen axis.
+pub const GROUP_UNKNOWN: &str = "unknown";
+/// Group key for images that belong to no collection (the `tags` axis).
+pub const GROUP_UNTAGGED: &str = "untagged";
 
 /// One indexed path: fingerprint, optional L1 metadata and tombstone flag.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +212,8 @@ pub enum IndexError {
     Corrupt { path: PathBuf, message: String },
     /// The underlying layered scan failed.
     Scan(ScanError),
+    /// A collection operation was rejected (invalid name, duplicate, unknown path or name).
+    Collection { message: String },
 }
 
 impl IndexError {
@@ -110,6 +223,7 @@ impl IndexError {
             IndexError::Io { .. } => "io_error",
             IndexError::Corrupt { .. } => "invalid_argument",
             IndexError::Scan(err) => err.code(),
+            IndexError::Collection { .. } => "invalid_argument",
         }
     }
 }
@@ -124,6 +238,7 @@ impl fmt::Display for IndexError {
                 write!(f, "index at {} is not valid: {message}", path.display())
             }
             IndexError::Scan(err) => write!(f, "{err}"),
+            IndexError::Collection { message } => write!(f, "{message}"),
         }
     }
 }
@@ -150,6 +265,7 @@ pub struct Index {
     path: PathBuf,
     roots: Vec<PathBuf>,
     records: BTreeMap<PathBuf, IndexRecord>,
+    collections: BTreeMap<String, Collection>,
 }
 
 impl Index {
@@ -159,6 +275,7 @@ impl Index {
             path: path.into(),
             roots: Vec::new(),
             records: BTreeMap::new(),
+            collections: BTreeMap::new(),
         }
     }
 
@@ -244,6 +361,7 @@ impl Index {
             path,
             roots: header.roots,
             records,
+            collections: header.collections,
         })
     }
 
@@ -274,6 +392,7 @@ impl Index {
                 schema_version: INDEX_SCHEMA_VERSION,
                 format: INDEX_FORMAT.into(),
                 roots: self.roots.clone(),
+                collections: self.collections.clone(),
             };
             let mut bytes = 0;
             let header_json = serde_json::to_string(&header).map_err(|err| IndexError::Io {
@@ -357,6 +476,297 @@ impl Index {
         before - self.records.len()
     }
 
+    // ---- Virtual collections (IDX-04) ----
+
+    /// All collections keyed by name, in name order.
+    pub fn collections(&self) -> &BTreeMap<String, Collection> {
+        &self.collections
+    }
+
+    /// One collection by name.
+    pub fn collection(&self, name: &str) -> Option<&Collection> {
+        self.collections.get(name)
+    }
+
+    /// Validates a collection name: 1–64 characters, no surrounding whitespace, no control
+    /// characters.
+    fn validate_collection_name(name: &str) -> Result<(), IndexError> {
+        if name.is_empty()
+            || name.len() > 64
+            || name.trim() != name
+            || name.chars().any(char::is_control)
+        {
+            return Err(IndexError::Collection {
+                message: format!(
+                    "invalid collection name {name:?} (expected 1-64 characters, no control characters or surrounding whitespace)"
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn now_ns() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Ensures every path is a live (non-tombstone) record of this index.
+    fn ensure_live_paths<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a Path>,
+    ) -> Result<(), IndexError> {
+        for path in paths {
+            let live = self
+                .records
+                .get(path)
+                .is_some_and(|record| !record.tombstone);
+            if !live {
+                return Err(IndexError::Collection {
+                    message: format!(
+                        "path is not in the live index: '{}' (run `peekaboo index refresh` first)",
+                        path.display()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates a new virtual collection containing `paths` (each must be a live index
+    /// record). Returns the number of paths stored. Never touches user files.
+    pub fn create_collection(
+        &mut self,
+        name: &str,
+        paths: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<usize, IndexError> {
+        Self::validate_collection_name(name)?;
+        if self.collections.contains_key(name) {
+            return Err(IndexError::Collection {
+                message: format!("collection '{name}' already exists"),
+            });
+        }
+        let paths: BTreeSet<PathBuf> = paths.into_iter().collect();
+        self.ensure_live_paths(paths.iter().map(PathBuf::as_path))?;
+        let now = Self::now_ns();
+        let count = paths.len();
+        self.collections.insert(
+            name.to_string(),
+            Collection {
+                name: name.to_string(),
+                paths,
+                created_ns: now,
+                updated_ns: now,
+            },
+        );
+        Ok(count)
+    }
+
+    /// Adds paths to a collection, creating it when missing. Returns how many paths were
+    /// newly added (0 when they were already members).
+    pub fn add_to_collection(
+        &mut self,
+        name: &str,
+        paths: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<usize, IndexError> {
+        Self::validate_collection_name(name)?;
+        let paths: BTreeSet<PathBuf> = paths.into_iter().collect();
+        self.ensure_live_paths(paths.iter().map(PathBuf::as_path))?;
+        let now = Self::now_ns();
+        let collection = self
+            .collections
+            .entry(name.to_string())
+            .or_insert_with(|| Collection {
+                name: name.to_string(),
+                paths: BTreeSet::new(),
+                created_ns: now,
+                updated_ns: now,
+            });
+        let before = collection.paths.len();
+        collection.paths.extend(paths);
+        let added = collection.paths.len() - before;
+        if added > 0 {
+            collection.updated_ns = now;
+        }
+        Ok(added)
+    }
+
+    /// Removes paths from a collection. Returns how many members were removed. An emptied
+    /// collection stays until it is deleted explicitly.
+    pub fn remove_from_collection(
+        &mut self,
+        name: &str,
+        paths: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<usize, IndexError> {
+        let collection = self
+            .collections
+            .get_mut(name)
+            .ok_or_else(|| IndexError::Collection {
+                message: format!("unknown collection '{name}'"),
+            })?;
+        let mut removed = 0;
+        for path in paths {
+            if collection.paths.remove(&path) {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            collection.updated_ns = Self::now_ns();
+        }
+        Ok(removed)
+    }
+
+    /// Deletes a collection and returns how many member paths it held. Indexed records and
+    /// user files are untouched.
+    pub fn delete_collection(&mut self, name: &str) -> Result<usize, IndexError> {
+        self.collections
+            .remove(name)
+            .map(|collection| collection.paths.len())
+            .ok_or_else(|| IndexError::Collection {
+                message: format!("unknown collection '{name}'"),
+            })
+    }
+
+    /// Paths of a collection that are still live in the index, in path order.
+    pub fn collection_live_paths(&self, name: &str) -> Result<Vec<PathBuf>, IndexError> {
+        let collection = self
+            .collections
+            .get(name)
+            .ok_or_else(|| IndexError::Collection {
+                message: format!("unknown collection '{name}'"),
+            })?;
+        Ok(collection
+            .paths
+            .iter()
+            .filter(|path| {
+                self.records
+                    .get(*path)
+                    .is_some_and(|record| !record.tombstone)
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// Builds a batch plan of `copy` operations that exports a collection into `dest`.
+    ///
+    /// Copying is byte-identical and never modifies sources; the caller executes the plan
+    /// through the batch write path (dry-run unless writes are enabled, no overwrite unless
+    /// forced). Duplicate file names from different directories get a deterministic `-2`,
+    /// `-3` suffix before the extension.
+    pub fn collection_export_plan(&self, name: &str, dest: &Path) -> Result<Plan, IndexError> {
+        let paths = self.collection_live_paths(name)?;
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        let mut operations = Vec::with_capacity(paths.len());
+        for path in paths {
+            let file_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "image".to_string());
+            let unique = unique_destination_name(&file_name, &mut used);
+            operations.push(Operation {
+                op: "copy".to_string(),
+                path: Some(path.to_string_lossy().into_owned()),
+                out: Some(dest.join(unique).to_string_lossy().into_owned()),
+                from: None,
+                to: None,
+                size: None,
+            });
+        }
+        Ok(Plan { operations })
+    }
+
+    // ---- Grouping / overlays (IDX-04) ----
+
+    /// Groups live index records by `axis` (the directory an image lives in by default) and
+    /// collects overlay facets (capture date range, formats, resolutions, cameras, tags) per
+    /// group. Pure read: never touches user files.
+    pub fn group(&self, axis: GroupAxis) -> GroupReport {
+        struct Acc {
+            count: usize,
+            bytes: u64,
+            overlays: GroupOverlays,
+        }
+        let mut groups: BTreeMap<String, Acc> = BTreeMap::new();
+        let mut total = 0;
+        let mut total_bytes = 0;
+        for record in self.live() {
+            total += 1;
+            total_bytes += record.size;
+            let facets = RecordFacets::from_record(record, &self.collections);
+            let keys: Vec<String> = match axis {
+                GroupAxis::Directory => vec![directory_key(&record.path)],
+                GroupAxis::CaptureDate => vec![facets.capture_date.clone()],
+                GroupAxis::Format => vec![facets.format.clone()],
+                GroupAxis::Resolution => vec![facets.resolution.clone()],
+                GroupAxis::Camera => vec![facets.camera.clone()],
+                GroupAxis::Tags => {
+                    if facets.tags.is_empty() {
+                        vec![GROUP_UNTAGGED.to_string()]
+                    } else {
+                        facets.tags.clone()
+                    }
+                }
+            };
+            for key in keys {
+                let acc = groups.entry(key).or_insert_with(|| Acc {
+                    count: 0,
+                    bytes: 0,
+                    overlays: GroupOverlays::default(),
+                });
+                acc.count += 1;
+                acc.bytes += record.size;
+                if facets.capture_date != GROUP_UNKNOWN {
+                    if acc
+                        .overlays
+                        .capture_date_min
+                        .as_deref()
+                        .is_none_or(|min| facets.capture_date.as_str() < min)
+                    {
+                        acc.overlays.capture_date_min = Some(facets.capture_date.clone());
+                    }
+                    if acc
+                        .overlays
+                        .capture_date_max
+                        .as_deref()
+                        .is_none_or(|max| facets.capture_date.as_str() > max)
+                    {
+                        acc.overlays.capture_date_max = Some(facets.capture_date.clone());
+                    }
+                }
+                *acc.overlays
+                    .formats
+                    .entry(facets.format.clone())
+                    .or_insert(0) += 1;
+                *acc.overlays
+                    .resolutions
+                    .entry(facets.resolution.clone())
+                    .or_insert(0) += 1;
+                *acc.overlays
+                    .cameras
+                    .entry(facets.camera.clone())
+                    .or_insert(0) += 1;
+                for tag in &facets.tags {
+                    *acc.overlays.tags.entry(tag.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        GroupReport {
+            by: axis,
+            total,
+            total_bytes,
+            groups: groups
+                .into_iter()
+                .map(|(key, acc)| Group {
+                    key,
+                    count: acc.count,
+                    bytes: acc.bytes,
+                    overlays: acc.overlays,
+                })
+                .collect(),
+        }
+    }
+
     /// Rebuilds from a scan report without touching the filesystem.
     pub fn replace_with_report(
         &mut self,
@@ -435,6 +845,159 @@ impl Index {
         let mut refresh = self.replace_with_report(&report, options.roots.clone());
         refresh.bytes_written = self.save()?;
         Ok(refresh)
+    }
+}
+
+/// Facets extracted from one index record for grouping and overlays.
+struct RecordFacets {
+    capture_date: String,
+    format: String,
+    resolution: String,
+    camera: String,
+    tags: Vec<String>,
+}
+
+impl RecordFacets {
+    fn from_record(record: &IndexRecord, collections: &BTreeMap<String, Collection>) -> Self {
+        let l1 = record.l1.as_ref();
+        let exif = l1.and_then(|entry| entry.exif.as_ref());
+        let capture_date = exif
+            .and_then(|exif| exif.capture_time.as_deref())
+            .and_then(parse_capture_date)
+            .unwrap_or_else(|| mtime_date(record.mtime_ns));
+        let format = l1
+            .map(|entry| entry.format.trim())
+            .filter(|format| !format.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                record
+                    .path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .filter(|ext| !ext.is_empty())
+                    .map(|ext| ext.to_ascii_lowercase())
+            })
+            .unwrap_or_else(|| GROUP_UNKNOWN.to_string());
+        let resolution = match l1.and_then(|entry| entry.width.zip(entry.height)) {
+            Some((width, height)) => format!("{width}x{height}"),
+            None => GROUP_UNKNOWN.to_string(),
+        };
+        let camera = {
+            let make = exif
+                .and_then(|exif| exif.make.as_deref())
+                .unwrap_or("")
+                .trim();
+            let model = exif
+                .and_then(|exif| exif.model.as_deref())
+                .unwrap_or("")
+                .trim();
+            let joined = match (make.is_empty(), model.is_empty()) {
+                (false, false) if make.eq_ignore_ascii_case(model) => make.to_string(),
+                (false, false) => format!("{make} {model}"),
+                (false, true) => make.to_string(),
+                (true, false) => model.to_string(),
+                (true, true) => String::new(),
+            };
+            if joined.is_empty() {
+                GROUP_UNKNOWN.to_string()
+            } else {
+                joined
+            }
+        };
+        let tags = collections
+            .values()
+            .filter(|collection| collection.paths.contains(&record.path))
+            .map(|collection| collection.name.clone())
+            .collect();
+        Self {
+            capture_date,
+            format,
+            resolution,
+            camera,
+            tags,
+        }
+    }
+}
+
+/// Group key for the directory an image already lives in.
+fn directory_key(path: &Path) -> String {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_string_lossy().into_owned(),
+        _ => ".".to_string(),
+    }
+}
+
+/// Parses an EXIF `YYYY:MM:DD HH:MM:SS` (or ISO `YYYY-MM-DD…`) timestamp into `YYYY-MM-DD`.
+fn parse_capture_date(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    if bytes.len() < 10 {
+        return None;
+    }
+    let sep = bytes[4];
+    if !(sep == b':' || sep == b'-') || bytes[7] != sep {
+        return None;
+    }
+    let num = |range: std::ops::Range<usize>| -> Option<u32> {
+        std::str::from_utf8(&bytes[range]).ok()?.parse::<u32>().ok()
+    };
+    let year = num(0..4)?;
+    let month = num(5..7)?;
+    let day = num(8..10)?;
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+/// UTC calendar date of a Unix-nanosecond mtime, or [`GROUP_UNKNOWN`] when absent.
+fn mtime_date(mtime_ns: u64) -> String {
+    if mtime_ns == 0 {
+        return GROUP_UNKNOWN.to_string();
+    }
+    let days = (mtime_ns / 1_000_000_000) as i64 / 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Howard Hinnant's civil-from-days inverse (proleptic Gregorian, UTC).
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = if month <= 2 { y + 1 } else { y };
+    (year, month, day)
+}
+
+/// Returns a destination file name that does not collide with earlier names
+/// (case-insensitively, so macOS/Windows file systems never clash).
+fn unique_destination_name(file_name: &str, used: &mut BTreeSet<String>) -> String {
+    let candidate = |n: usize| -> String {
+        if n == 1 {
+            return file_name.to_string();
+        }
+        let path = Path::new(file_name);
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match path.extension() {
+            Some(ext) if !stem.is_empty() => format!("{stem}-{n}.{}", ext.to_string_lossy()),
+            _ => format!("{file_name}-{n}"),
+        }
+    };
+    let mut n = 1;
+    loop {
+        let name = candidate(n);
+        if used.insert(name.to_lowercase()) {
+            return name;
+        }
+        n += 1;
     }
 }
 
@@ -623,6 +1186,329 @@ mod tests {
             .collect();
         assert_eq!(entries, vec!["index.jsonl"]);
 
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn snapshot_bytes(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+            for entry in fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.insert(path.clone(), fs::read(&path).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(root, &mut out);
+        out
+    }
+
+    #[test]
+    fn collections_round_trip_survive_refresh_and_never_touch_files() {
+        let root = temp_dir("collections");
+        let index_path = root.join("cache").join("index.jsonl");
+        let photos = root.join("photos");
+        let sub = photos.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let a = photos.join("a.png");
+        let b = photos.join("b.png");
+        let c = sub.join("c.png");
+        write_png(&a, 12, 8);
+        write_png(&b, 9, 7);
+        write_png(&c, 5, 5);
+        let before = snapshot_bytes(&photos);
+
+        let mut index = Index::new(&index_path);
+        index.refresh(&scan_options(&photos)).unwrap();
+
+        // Unknown paths, duplicate names and invalid names are rejected.
+        let missing = photos.join("missing.png");
+        assert!(matches!(
+            index.create_collection("bad", [missing.clone()]),
+            Err(IndexError::Collection { .. })
+        ));
+        assert!(matches!(
+            index.create_collection(" ", [a.clone()]),
+            Err(IndexError::Collection { .. })
+        ));
+        let err = index
+            .create_collection("fav\nname", [a.clone()])
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_argument");
+
+        assert_eq!(
+            index
+                .create_collection("fav", [a.clone(), b.clone()])
+                .unwrap(),
+            2
+        );
+        assert!(matches!(
+            index.create_collection("fav", [a.clone()]),
+            Err(IndexError::Collection { .. })
+        ));
+        assert_eq!(index.add_to_collection("fav", [c.clone()]).unwrap(), 1);
+        assert_eq!(index.add_to_collection("fav", [c.clone()]).unwrap(), 0);
+        assert_eq!(index.add_to_collection("new", [c.clone()]).unwrap(), 1);
+        assert_eq!(
+            index
+                .remove_from_collection("fav", [b.clone(), a.clone()])
+                .unwrap(),
+            2
+        );
+        assert!(matches!(
+            index.remove_from_collection("ghost", [a.clone()]),
+            Err(IndexError::Collection { .. })
+        ));
+        assert_eq!(index.collection("fav").unwrap().paths.len(), 1);
+
+        // Collections persist in the index header and survive a refresh.
+        index.save().unwrap();
+        let mut index = Index::open(&index_path).unwrap();
+        assert_eq!(
+            index.collection("fav").unwrap().paths,
+            BTreeSet::from([c.clone()])
+        );
+        assert_eq!(index.collections().len(), 2);
+        assert!(index.collection("fav").unwrap().created_ns > 0);
+        index.refresh(&scan_options(&photos)).unwrap();
+        assert_eq!(index.collection_live_paths("fav").unwrap(), vec![c.clone()]);
+        assert_eq!(index.collection_live_paths("new").unwrap(), vec![c.clone()]);
+
+        // Deleting a collection removes only the virtual entry.
+        assert_eq!(index.delete_collection("new").unwrap(), 1);
+        assert!(matches!(
+            index.delete_collection("new"),
+            Err(IndexError::Collection { .. })
+        ));
+        index.save().unwrap();
+        let reopened = Index::open(&index_path).unwrap();
+        assert!(reopened.collection("new").is_none());
+        assert!(reopened.collection("fav").is_some());
+
+        // Every source file is byte-identical and in place.
+        assert_eq!(snapshot_bytes(&photos), before);
+
+        // An index with no collections omits the field, keeping old files compatible.
+        let plain = root.join("plain.jsonl");
+        Index::new(&plain).save().unwrap();
+        let header = fs::read_to_string(&plain).unwrap();
+        assert!(!header.contains("collections"), "{header}");
+        assert!(Index::open(&plain).unwrap().collections().is_empty());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn entry(path: &Path, size: u64, mtime_ns: u64, l1: Option<L1Entry>) -> ScanEntry {
+        ScanEntry {
+            path: path.to_path_buf(),
+            size,
+            mtime_ns,
+            l1,
+            l2: None,
+        }
+    }
+
+    fn l1_entry(width: u32, height: u32, exif: Option<crate::scan::ExifSummary>) -> L1Entry {
+        L1Entry {
+            format: "Png".into(),
+            width: Some(width),
+            height: Some(height),
+            color_type: Some("Rgb8".into()),
+            exif,
+            optional: false,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn grouping_defaults_to_directory_and_reports_overlay_axes() {
+        let root = temp_dir("grouping");
+        let index_path = root.join("index.jsonl");
+        let dir_a = root.join("photos").join("a");
+        let dir_b = root.join("photos").join("b");
+        let x = dir_a.join("x.png");
+        let y = dir_a.join("y.png");
+        let z = dir_b.join("z.png");
+        // 2024-05-02T00:00:00Z in Unix nanoseconds.
+        let may_second = 1_714_608_000u64 * 1_000_000_000;
+        let report = ScanReport {
+            entries: vec![
+                entry(
+                    &x,
+                    100,
+                    may_second,
+                    Some(l1_entry(
+                        12,
+                        8,
+                        Some(crate::scan::ExifSummary {
+                            capture_time: Some("2024:05:06 07:08:09".into()),
+                            make: Some("Acme".into()),
+                            model: Some("Cam1".into()),
+                            orientation: Some(1),
+                        }),
+                    )),
+                ),
+                entry(&y, 50, may_second, Some(l1_entry(12, 8, None))),
+                entry(
+                    &z,
+                    200,
+                    1,
+                    Some(l1_entry(
+                        30,
+                        20,
+                        Some(crate::scan::ExifSummary {
+                            capture_time: Some("2024-05-01T10:00:00".into()),
+                            make: Some("Acme".into()),
+                            model: Some("Cam1".into()),
+                            orientation: None,
+                        }),
+                    )),
+                ),
+            ],
+            stats: ScanStats::default(),
+        };
+        let mut index = Index::new(&index_path);
+        index.replace_with_report(&report, vec![root.join("photos")]);
+        let _ = index.save();
+
+        // Default axis: the directory an image already lives in.
+        let by_dir = index.group(GroupAxis::Directory);
+        assert_eq!(by_dir.by, GroupAxis::Directory);
+        assert_eq!(by_dir.total, 3);
+        assert_eq!(by_dir.total_bytes, 350);
+        assert_eq!(by_dir.groups.len(), 2);
+        let group_a = &by_dir.groups[0];
+        assert_eq!(group_a.key, dir_a.to_string_lossy());
+        assert_eq!(group_a.count, 2);
+        assert_eq!(group_a.bytes, 150);
+        assert_eq!(group_a.overlays.formats.get("Png"), Some(&2));
+        assert_eq!(group_a.overlays.resolutions.get("12x8"), Some(&2));
+        assert_eq!(group_a.overlays.cameras.get("Acme Cam1"), Some(&1));
+        assert_eq!(group_a.overlays.cameras.get("unknown"), Some(&1));
+        assert_eq!(
+            group_a.overlays.capture_date_min.as_deref(),
+            Some("2024-05-02")
+        );
+        assert_eq!(
+            group_a.overlays.capture_date_max.as_deref(),
+            Some("2024-05-06")
+        );
+
+        // Overlay axes can be used as groupings on their own.
+        let by_format = index.group(GroupAxis::Format);
+        assert_eq!(by_format.groups.len(), 1);
+        assert_eq!(by_format.groups[0].key, "Png");
+        assert_eq!(by_format.groups[0].count, 3);
+
+        let by_res = index.group(GroupAxis::Resolution);
+        let res: BTreeMap<_, _> = by_res
+            .groups
+            .iter()
+            .map(|g| (g.key.as_str(), g.count))
+            .collect();
+        assert_eq!(res, BTreeMap::from([("12x8", 2), ("30x20", 1)]));
+
+        let by_camera = index.group(GroupAxis::Camera);
+        let cameras: BTreeMap<_, _> = by_camera
+            .groups
+            .iter()
+            .map(|g| (g.key.as_str(), g.count))
+            .collect();
+        assert_eq!(
+            cameras,
+            BTreeMap::from([("Acme Cam1", 2), (GROUP_UNKNOWN, 1)])
+        );
+
+        let by_date = index.group(GroupAxis::CaptureDate);
+        let dates: BTreeMap<_, _> = by_date
+            .groups
+            .iter()
+            .map(|g| (g.key.as_str(), g.count))
+            .collect();
+        assert_eq!(
+            dates,
+            BTreeMap::from([("2024-05-01", 1), ("2024-05-02", 1), ("2024-05-06", 1)])
+        );
+
+        // Collections act as virtual tags without touching any file.
+        index
+            .create_collection("fav", [x.clone(), z.clone()])
+            .unwrap();
+        let by_tags = index.group(GroupAxis::Tags);
+        let tags: BTreeMap<_, _> = by_tags
+            .groups
+            .iter()
+            .map(|g| (g.key.as_str(), g.count))
+            .collect();
+        assert_eq!(tags, BTreeMap::from([("fav", 2), (GROUP_UNTAGGED, 1)]));
+        let by_dir = index.group(GroupAxis::Directory);
+        assert_eq!(
+            by_dir.groups[0].overlays.tags.get("fav"),
+            Some(&1),
+            "directory overlay counts tagged members"
+        );
+
+        let json = serde_json::to_value(&by_dir).unwrap();
+        assert_eq!(json["by"], "directory");
+        assert_eq!(json["groups"][0]["key"], dir_a.to_string_lossy().as_ref());
+
+        assert_eq!(GroupAxis::parse("directory"), Some(GroupAxis::Directory));
+        assert_eq!(GroupAxis::parse("DATE"), Some(GroupAxis::CaptureDate));
+        assert_eq!(GroupAxis::parse("tags"), Some(GroupAxis::Tags));
+        assert_eq!(GroupAxis::parse("bogus"), None);
+        assert_eq!(GroupAxis::CaptureDate.as_str(), "capture-date");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn collection_export_plan_copies_and_deduplicates_names() {
+        let root = temp_dir("export-plan");
+        let index_path = root.join("index.jsonl");
+        let one = root.join("one");
+        let two = root.join("two");
+        fs::create_dir_all(&one).unwrap();
+        fs::create_dir_all(&two).unwrap();
+        let a1 = one.join("a.png");
+        let a2 = two.join("a.png");
+        let b = two.join("b.png");
+        for path in [&a1, &a2, &b] {
+            write_png(path, 4, 4);
+        }
+        let mut index = Index::new(&index_path);
+        index.refresh(&scan_options(&root)).unwrap();
+        index
+            .create_collection("all", [b.clone(), a2.clone(), a1.clone()])
+            .unwrap();
+        let dest = root.join("export");
+        let plan = index.collection_export_plan("all", &dest).unwrap();
+        assert_eq!(plan.operations.len(), 3);
+        let outs: Vec<String> = plan
+            .operations
+            .iter()
+            .map(|op| {
+                assert_eq!(op.op, "copy");
+                op.out.clone().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            outs,
+            vec![
+                dest.join("a.png").to_string_lossy().into_owned(),
+                dest.join("a-2.png").to_string_lossy().into_owned(),
+                dest.join("b.png").to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(
+            plan.operations[0].path.as_deref(),
+            Some(a1.to_string_lossy().as_ref())
+        );
+        assert!(matches!(
+            index.collection_export_plan("ghost", &dest),
+            Err(IndexError::Collection { .. })
+        ));
         fs::remove_dir_all(&root).unwrap();
     }
 }

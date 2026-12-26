@@ -254,6 +254,41 @@ Storage is a single atomic JSONL snapshot: a header line (`schema_version: 1`, `
 
 `stats` reports `format`, `roots`, `live`, `tombstones` and on-disk `bytes` without modifying anything. Exit codes: `0` success; `1` runtime error (`invalid_argument` for a corrupt index or invalid options, `io_error` for an unreadable index path, or the underlying scan error code); `2` clap usage error.
 
+### `peekaboo index groups [--by directory|capture-date|format|resolution|camera|tags] [--index PATH] [--pretty]`
+
+Groups live index records (IDX-04, VIEWING §9.4). The default axis is `directory`: the folder an image already lives in. The other axes are overlays that never move a file: `capture-date` (EXIF capture date `YYYY-MM-DD`, falling back to the UTC mtime date), `format`, `resolution` (`WxH`), `camera` (EXIF make/model) and `tags` (collection names containing the path; `untagged` for the rest). Records without a value land in the `unknown` group. Each group reports `key`, `count`, `bytes` and `overlays` (`capture_date_min` / `capture_date_max` plus `formats`, `resolutions`, `cameras` and `tags` histograms). `index` in the output is the index file used; an unknown axis returns structured `invalid_argument`. Pure read: no user file is modified, moved or renamed.
+
+```json
+{"index": "/Users/me/Library/Caches/Peekaboo/index.jsonl", "by": "directory", "total": 3, "total_bytes": 350,
+ "groups": [{"key": "/Users/me/Photos/a", "count": 2, "bytes": 150,
+             "overlays": {"capture_date_min": "2024-05-02", "capture_date_max": "2024-05-06",
+                          "formats": {"Png": 2}, "resolutions": {"12x8": 2}, "cameras": {"Acme Cam1": 1, "unknown": 1}, "tags": {"fav": 1}}}],
+ "schema_version": 1}
+```
+
+### `peekaboo index collections <list|show|create|add|remove|delete|export> ...`
+
+Virtual collections stored in the index header (IDX-04). They reference live indexed paths and **never copy, move, rename or rewrite any user file**; only the rebuildable index file is written. Every command emits JSON with `schema_version: 1`; `--index PATH` overrides the index file.
+
+| Command | Effect |
+| --- | --- |
+| `list` | `{index, collections: [{name, count, bytes, created_ns, updated_ns}]}` |
+| `show <NAME>` | `{index, name, count, bytes, created_ns, updated_ns, paths: [...]}` (live members only) |
+| `create <NAME> <PATH>...` | creates a collection from live indexed paths; `{index, action: "create", name, changed, count, created_ns, updated_ns}` |
+| `add <NAME> <PATH>...` | adds live indexed paths (creates the collection when missing); `changed` is the number newly added |
+| `remove <NAME> <PATH>...` | removes paths; an emptied collection stays until `delete`; `changed` is the number removed |
+| `delete <NAME>` | deletes the collection; indexed records and user files are untouched |
+| `export <NAME> --to DIR [--allow-writes\|--apply] [--force] [--profile ...]` | copies members through the batch write path (see below) |
+
+Collection names are 1–64 characters with no control characters or surrounding whitespace; duplicate names and paths not in the live index return structured `invalid_argument`. `export` is **dry-run by default** (`"dry_run": true`, every item `"status": "planned"`), copies byte-identically only with `--allow-writes`/`--apply`, creates the destination folder on write (never on dry-run), refuses to overwrite existing files unless `--force` is given, and suffixes colliding file names from different folders deterministically (`a.png`, `a-2.png`, …). Exit code is `1` when any item errors.
+
+```json
+{"index": "/Users/me/Library/Caches/Peekaboo/index.jsonl", "collection": "fav", "to": "/Users/me/Export",
+ "allow_writes": false, "force": false, "dry_run": true,
+ "results": [{"op": "copy", "status": "planned", "detail": "/Users/me/Photos/a/x.png -> /Users/me/Export/x.png"}],
+ "schema_version": 1}
+```
+
 ### `peekaboo cache stats [--cache-dir PATH] [--pretty]` / `peekaboo cache purge --what index|thumbs|tiles|all [--cache-dir PATH] [--pretty]`
 
 Reports and clears the three bounded caches (IDX-03, VIEWING §9.3). `--cache-dir` defaults to `PEEKABOO_CACHE_DIR` or the platform user cache directory; all output is JSON with `schema_version: 1`. Only cache data is deleted — no user image is ever read, modified, moved or renamed.
@@ -285,7 +320,7 @@ missing input. Sequential chaining (op A writes X, op B later reads X) is allowe
 unless `--force` is passed (`--force` never permits overwriting an input file or a cross-op
 conflict).
 
-**Staging, retry and journal (M2-16).** `convert` and `resize` write to a hidden sibling staging
+**Staging, retry and journal (M2-16).** `convert`, `resize` and `copy` write to a hidden sibling staging
 file named `.peekaboo-tmp-<uuid>.<original-extension>` in the destination directory, fsync it and
 rename it into place; a failed write removes its staging file. Batch staging files are ignored by
 `scan`, `index`, `list` and cache accounting. Replacing an existing destination is only allowed
@@ -312,6 +347,7 @@ Plan format — `{"operations": [...]}`, where each item is one of:
 | `convert` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`) | convert via `core::convert_image_with_profile` (streams non-interlaced PNG / baseline JPEG; PNG output is encoded with `png::Encoder::stream_writer`, JPEG output encodes forward from a read-only mmap of a temp RGB spool that is unlinked on drop); staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 | `rename` | `from`, `to` (must not exist unless `--force`) | rename with the same replace-with-retry policy |
 | `resize` | `path`, `out` (must not exist unless `--force`), `size` (longest edge) | downscale via `core::write_thumbnail_with_profile`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+| `copy` | `path`, `out` (must not exist unless `--force`) | byte-identical file copy (no decode/re-encode), used by `index collections export`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 
 ```json
 {"operations": [

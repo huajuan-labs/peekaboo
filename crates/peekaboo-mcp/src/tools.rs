@@ -4,7 +4,7 @@
 //! and wraps core results in MCP `ToolResult`. Read-only tools are always available; tools that
 //! write to disk require the host's explicit `--allow-writes` opt-in.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
@@ -237,16 +237,87 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "batch",
-            description: "Run a batch plan of convert/rename/resize operations with the same validation as CLI `peekaboo batch`. Requires --allow-writes; executes immediately when enabled (no dry-run without --allow-writes).",
+            description: "Run a batch plan of convert/rename/resize/copy operations with the same validation as CLI `peekaboo batch`. Requires --allow-writes; executes immediately when enabled (no dry-run without --allow-writes).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "plan": {
-                        "description": "Either a path string to a JSON batch plan file, or an inline object {\"operations\": [...]} with op in convert/rename/resize"
+                        "description": "Either a path string to a JSON batch plan file, or an inline object {\"operations\": [...]} with op in convert/rename/resize/copy"
                     },
                     "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
                 },
                 "required": ["plan"],
+                "additionalProperties": false
+            }),
+            writes: true,
+            destructive: true,
+        },
+        ToolSpec {
+            name: "browse_groups",
+            description: "Group indexed images (IDX-04) by the directory each image lives in (default) or by capture-date / format / resolution / camera / tags, with per-group counts, bytes and overlay facets (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "by": {
+                        "type": "string",
+                        "enum": ["directory", "capture-date", "format", "resolution", "camera", "tags"],
+                        "description": "Grouping axis (default: directory)"
+                    },
+                    "index": { "type": "string", "description": "Index file path (default: platform cache index.jsonl)" }
+                },
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "collections",
+            description: "List virtual collections stored in the index, or show one collection's member paths. Collections reference paths only and never copy, move or rename files (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Collection name; omit to list all collections" },
+                    "index": { "type": "string", "description": "Index file path (default: platform cache index.jsonl)" }
+                },
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "collection_edit",
+            description: "Create, add to, remove from or delete a virtual collection stored in the index (references indexed paths only, never touches image files). Requires --allow-writes.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "add", "remove", "delete"] },
+                    "name": { "type": "string", "description": "Collection name" },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Indexed image paths (required for create/add/remove)"
+                    },
+                    "index": { "type": "string", "description": "Index file path (default: platform cache index.jsonl)" }
+                },
+                "required": ["action", "name"],
+                "additionalProperties": false
+            }),
+            writes: true,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "collection_export",
+            description: "Copy every member of a virtual collection into a destination folder through the batch write path (byte-identical copy, never overwrites unless force=true, never modifies sources). Requires --allow-writes.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Collection name" },
+                    "to": { "type": "string", "description": "Destination folder" },
+                    "force": { "type": "boolean", "description": "Allow overwriting existing destination files (default false)" },
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] },
+                    "index": { "type": "string", "description": "Index file path (default: platform cache index.jsonl)" }
+                },
+                "required": ["name", "to"],
                 "additionalProperties": false
             }),
             writes: true,
@@ -336,6 +407,82 @@ fn core_error(err: &(dyn std::error::Error + 'static)) -> ToolResult {
 fn with_schema_version(mut value: Value) -> Value {
     value["schema_version"] = json!(1);
     value
+}
+
+fn index_path_arg(args: &Value) -> Result<PathBuf, String> {
+    match args.get("index") {
+        None | Some(Value::Null) => peekaboo_core::default_cache_root()
+            .map(|root| root.join(peekaboo_core::DEFAULT_INDEX_FILE))
+            .map_err(|e| e.to_string()),
+        Some(Value::String(path)) if !path.is_empty() => Ok(PathBuf::from(path)),
+        Some(_) => Err("invalid string argument 'index'".into()),
+    }
+}
+
+fn parse_paths_arg(args: &Value) -> Result<Vec<PathBuf>, String> {
+    match args.get("paths") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(path) if !path.is_empty() => Ok(PathBuf::from(path)),
+                _ => Err("'paths' must be an array of non-empty strings".to_string()),
+            })
+            .collect(),
+        Some(_) => Err("'paths' must be an array of strings".into()),
+    }
+}
+
+fn index_tool_error(err: &peekaboo_core::IndexError) -> ToolResult {
+    ToolResult::structured_error(err.code(), err.to_string())
+}
+
+fn collection_summary_json(
+    index: &peekaboo_core::Index,
+    collection: &peekaboo_core::Collection,
+) -> Value {
+    let live: Vec<&peekaboo_core::IndexRecord> = collection
+        .paths
+        .iter()
+        .filter_map(|member| index.get(member))
+        .filter(|record| !record.tombstone)
+        .collect();
+    json!({
+        "name": collection.name,
+        "count": live.len(),
+        "bytes": live.iter().map(|record| record.size).sum::<u64>(),
+        "created_ns": collection.created_ns,
+        "updated_ns": collection.updated_ns,
+    })
+}
+
+fn collection_show_json(
+    index: &peekaboo_core::Index,
+    name: &str,
+) -> Result<Value, peekaboo_core::IndexError> {
+    let collection =
+        index
+            .collection(name)
+            .ok_or_else(|| peekaboo_core::IndexError::Collection {
+                message: format!("unknown collection '{name}'"),
+            })?;
+    let paths = index.collection_live_paths(name)?;
+    let bytes: u64 = paths
+        .iter()
+        .filter_map(|member| index.get(member))
+        .map(|record| record.size)
+        .sum();
+    Ok(json!({
+        "name": collection.name,
+        "count": paths.len(),
+        "bytes": bytes,
+        "created_ns": collection.created_ns,
+        "updated_ns": collection.updated_ns,
+        "paths": paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>(),
+    }))
 }
 
 /// Dispatch a `tools/call` to a core function. Unknown tools and argument errors fail fast.
@@ -744,6 +891,203 @@ pub fn call(
                 ToolResult::json(value)
             }
         }
+        "browse_groups" => {
+            let axis = match args.get("by") {
+                None | Some(Value::Null) => peekaboo_core::GroupAxis::Directory,
+                Some(Value::String(token)) => match peekaboo_core::GroupAxis::parse(token) {
+                    Some(axis) => axis,
+                    None => {
+                        return ToolResult::error(format!(
+                            "invalid grouping axis '{token}' (expected directory, capture-date, format, resolution, camera or tags)"
+                        ));
+                    }
+                },
+                Some(_) => return ToolResult::error("'by' must be a string"),
+            };
+            let path = match index_path_arg(&args) {
+                Ok(path) => path,
+                Err(e) => return ToolResult::error(e),
+            };
+            let index = match peekaboo_core::Index::open(&path) {
+                Ok(index) => index,
+                Err(e) => return index_tool_error(&e),
+            };
+            let mut value = serde_json::to_value(index.group(axis)).unwrap();
+            value["index"] = json!(path.display().to_string());
+            ToolResult::json(with_schema_version(value))
+        }
+        "collections" => {
+            let path = match index_path_arg(&args) {
+                Ok(path) => path,
+                Err(e) => return ToolResult::error(e),
+            };
+            let index = match peekaboo_core::Index::open(&path) {
+                Ok(index) => index,
+                Err(e) => return index_tool_error(&e),
+            };
+            match args.get("name") {
+                None | Some(Value::Null) => {
+                    let collections: Vec<Value> = index
+                        .collections()
+                        .values()
+                        .map(|collection| collection_summary_json(&index, collection))
+                        .collect();
+                    ToolResult::json(with_schema_version(json!({
+                        "index": path.display().to_string(),
+                        "collections": collections,
+                    })))
+                }
+                Some(Value::String(name)) if !name.is_empty() => {
+                    match collection_show_json(&index, name) {
+                        Ok(mut value) => {
+                            value["index"] = json!(path.display().to_string());
+                            ToolResult::json(with_schema_version(value))
+                        }
+                        Err(e) => index_tool_error(&e),
+                    }
+                }
+                Some(_) => ToolResult::error("invalid string argument 'name'"),
+            }
+        }
+        "collection_edit" => {
+            let action = match arg_str(&args, "action") {
+                Ok(a) => a,
+                Err(e) => return ToolResult::error(e),
+            };
+            let name = match arg_str(&args, "name") {
+                Ok(n) => n,
+                Err(e) => return ToolResult::error(e),
+            };
+            let paths = match parse_paths_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let path = match index_path_arg(&args) {
+                Ok(path) => path,
+                Err(e) => return ToolResult::error(e),
+            };
+            let mut index = match peekaboo_core::Index::open(&path) {
+                Ok(index) => index,
+                Err(e) => return index_tool_error(&e),
+            };
+            let result = match action {
+                "create" => {
+                    if paths.is_empty() {
+                        return ToolResult::error("'paths' must not be empty for create");
+                    }
+                    index
+                        .create_collection(name, paths)
+                        .map(|count| ("create", count, count))
+                }
+                "add" => {
+                    if paths.is_empty() {
+                        return ToolResult::error("'paths' must not be empty for add");
+                    }
+                    index.add_to_collection(name, paths).map(|added| {
+                        let count = index.collection(name).map_or(0, |c| c.paths.len());
+                        ("add", added, count)
+                    })
+                }
+                "remove" => {
+                    if paths.is_empty() {
+                        return ToolResult::error("'paths' must not be empty for remove");
+                    }
+                    index.remove_from_collection(name, paths).map(|removed| {
+                        let count = index.collection(name).map_or(0, |c| c.paths.len());
+                        ("remove", removed, count)
+                    })
+                }
+                "delete" => index
+                    .delete_collection(name)
+                    .map(|removed| ("delete", removed, 0)),
+                other => {
+                    return ToolResult::error(format!(
+                        "invalid collection action '{other}' (expected create, add, remove or delete)"
+                    ));
+                }
+            };
+            match result {
+                Ok((action, changed, count)) => {
+                    if let Err(e) = index.save() {
+                        return index_tool_error(&e);
+                    }
+                    ToolResult::json(with_schema_version(json!({
+                        "index": path.display().to_string(),
+                        "action": action,
+                        "name": name,
+                        "changed": changed,
+                        "count": count,
+                    })))
+                }
+                Err(e) => index_tool_error(&e),
+            }
+        }
+        "collection_export" => {
+            let name = match arg_str(&args, "name") {
+                Ok(n) => n,
+                Err(e) => return ToolResult::error(e),
+            };
+            let to = match arg_str(&args, "to") {
+                Ok(t) => t,
+                Err(e) => return ToolResult::error(e),
+            };
+            let force = match args.get("force") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => return ToolResult::error("'force' must be a boolean"),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let path = match index_path_arg(&args) {
+                Ok(path) => path,
+                Err(e) => return ToolResult::error(e),
+            };
+            let index = match peekaboo_core::Index::open(&path) {
+                Ok(index) => index,
+                Err(e) => return index_tool_error(&e),
+            };
+            let plan = match index.collection_export_plan(name, Path::new(to)) {
+                Ok(plan) => plan,
+                Err(e) => return index_tool_error(&e),
+            };
+            if !plan.operations.is_empty()
+                && let Err(e) = std::fs::create_dir_all(to)
+            {
+                return ToolResult::structured_error("io_error", e.to_string());
+            }
+            let report = peekaboo_core::batch::run_batch_plan_with_options(
+                &plan,
+                true,
+                profile,
+                peekaboo_core::batch::BatchOptions { force },
+            );
+            let had_errors = report.had_errors();
+            let mut value = serde_json::to_value(report).unwrap();
+            value["index"] = json!(path.display().to_string());
+            value["collection"] = json!(name);
+            value["to"] = json!(to);
+            value["force"] = json!(force);
+            if had_errors {
+                let payload = json!({
+                    "error": format!("collection export completed with errors (profile '{}')", profile.name()),
+                    "collection": name,
+                    "to": to,
+                    "results": value["results"],
+                    "schema_version": 1,
+                });
+                ToolResult {
+                    content: vec![crate::protocol::Content {
+                        kind: "text",
+                        text: payload.to_string(),
+                    }],
+                    is_error: true,
+                }
+            } else {
+                ToolResult::json(with_schema_version(value))
+            }
+        }
         _ => ToolResult::error(format!("unknown tool '{name}'")),
     }
 }
@@ -770,8 +1114,8 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 13);
-        assert_eq!(specs.iter().filter(|s| s.writes).count(), 4);
+        assert_eq!(specs.len(), 17);
+        assert_eq!(specs.iter().filter(|s| s.writes).count(), 6);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
             read_only,
@@ -784,22 +1128,47 @@ mod tests {
                 "pick_color",
                 "exif",
                 "histogram",
-                "ocr"
+                "ocr",
+                "browse_groups",
+                "collections"
             ]
         );
         let write_names: Vec<_> = specs.iter().filter(|s| s.writes).map(|s| s.name).collect();
-        assert_eq!(write_names, vec!["thumbnail", "convert", "rename", "batch"]);
+        assert_eq!(
+            write_names,
+            vec![
+                "thumbnail",
+                "convert",
+                "rename",
+                "batch",
+                "collection_edit",
+                "collection_export"
+            ]
+        );
         let list = tools_list();
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 17);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
+            let name = tool["name"].as_str().unwrap();
             let is_write = matches!(
-                tool["name"].as_str().unwrap(),
-                "thumbnail" | "convert" | "rename" | "batch"
+                name,
+                "thumbnail"
+                    | "convert"
+                    | "rename"
+                    | "batch"
+                    | "collection_edit"
+                    | "collection_export"
+            );
+            let destructive = matches!(
+                name,
+                "thumbnail" | "convert" | "rename" | "batch" | "collection_export"
             );
             assert_eq!(tool["annotations"]["readOnlyHint"], !is_write, "{tool}");
-            assert_eq!(tool["annotations"]["destructiveHint"], is_write, "{tool}");
+            assert_eq!(
+                tool["annotations"]["destructiveHint"], destructive,
+                "{tool}"
+            );
         }
     }
 
@@ -1394,6 +1763,180 @@ mod tests {
             !oob_path.exists(),
             "invalid region must not write a thumbnail"
         );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn browse_groups_and_collections_are_index_backed_and_export_is_opt_in() {
+        let dir = temp_dir("collections");
+        let index_path = dir.join("index.jsonl");
+        let one = dir.join("one");
+        let two = dir.join("two");
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let a = one.join("a.png");
+        let b = one.join("b.png");
+        let c = two.join("a.png");
+        for path in [&a, &b, &c] {
+            image::RgbImage::from_pixel(6, 4, image::Rgb([10, 20, 30]))
+                .save(path)
+                .unwrap();
+        }
+        let original_a = std::fs::read(&a).unwrap();
+        let original_b = std::fs::read(&b).unwrap();
+        let original_c = std::fs::read(&c).unwrap();
+
+        // Build the index through the same core entry point the CLI uses.
+        let mut index = peekaboo_core::Index::new(&index_path);
+        let options = peekaboo_core::ScanOptions {
+            roots: vec![dir.clone()],
+            ..Default::default()
+        };
+        index.refresh(&options).unwrap();
+        let index_arg = index_path.to_string_lossy().into_owned();
+
+        // Grouping is read-only and works without --allow-writes.
+        let groups = read_only_call("browse_groups", Some(&json!({"index": index_arg})));
+        assert!(!groups.is_error, "{}", groups.content[0].text);
+        let v: Value = serde_json::from_str(&groups.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["by"], "directory");
+        assert_eq!(v["total"], 3);
+        assert_eq!(v["groups"].as_array().unwrap().len(), 2);
+        assert_eq!(v["groups"][0]["overlays"]["formats"]["Png"], 2);
+
+        let by_format = read_only_call(
+            "browse_groups",
+            Some(&json!({"index": index_arg, "by": "format"})),
+        );
+        assert!(!by_format.is_error, "{}", by_format.content[0].text);
+        let v: Value = serde_json::from_str(&by_format.content[0].text).unwrap();
+        assert_eq!(v["by"], "format");
+        assert_eq!(v["groups"][0]["key"], "Png");
+        assert_eq!(v["groups"][0]["count"], 3);
+
+        let bad_axis = read_only_call(
+            "browse_groups",
+            Some(&json!({"index": index_arg, "by": "bogus"})),
+        );
+        assert!(bad_axis.is_error);
+
+        // Collection edits require host --allow-writes.
+        let denied = read_only_call(
+            "collection_edit",
+            Some(&json!({
+                "index": index_arg,
+                "action": "create",
+                "name": "fav",
+                "paths": [a, c]
+            })),
+        );
+        assert!(denied.is_error);
+        assert!(denied.content[0].text.contains("--allow-writes"));
+        assert!(
+            peekaboo_core::Index::open(&index_path)
+                .unwrap()
+                .collections()
+                .is_empty()
+        );
+
+        let perms = Permissions::new(true);
+        let created = call(
+            "collection_edit",
+            Some(&json!({
+                "index": index_arg,
+                "action": "create",
+                "name": "fav",
+                "paths": [a, c]
+            })),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!created.is_error, "{}", created.content[0].text);
+        let v: Value = serde_json::from_str(&created.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["action"], "create");
+        assert_eq!(v["count"], 2);
+
+        // Read back through the read-only tool.
+        let listed = read_only_call("collections", Some(&json!({"index": index_arg})));
+        assert!(!listed.is_error, "{}", listed.content[0].text);
+        let v: Value = serde_json::from_str(&listed.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["collections"][0]["name"], "fav");
+        assert_eq!(v["collections"][0]["count"], 2);
+
+        let shown = read_only_call(
+            "collections",
+            Some(&json!({"index": index_arg, "name": "fav"})),
+        );
+        assert!(!shown.is_error, "{}", shown.content[0].text);
+        let v: Value = serde_json::from_str(&shown.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["paths"].as_array().unwrap().len(), 2);
+
+        let missing = read_only_call(
+            "collections",
+            Some(&json!({"index": index_arg, "name": "ghost"})),
+        );
+        assert!(missing.is_error);
+        assert_eq!(structured_error_code(&missing), "invalid_argument");
+
+        // Export is a write tool: refused without --allow-writes, never writes.
+        let dest = dir.join("export");
+        let denied_export = read_only_call(
+            "collection_export",
+            Some(&json!({"index": index_arg, "name": "fav", "to": dest})),
+        );
+        assert!(denied_export.is_error);
+        assert!(!dest.exists());
+
+        let exported = call(
+            "collection_export",
+            Some(&json!({"index": index_arg, "name": "fav", "to": dest})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!exported.is_error, "{}", exported.content[0].text);
+        let v: Value = serde_json::from_str(&exported.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["results"].as_array().unwrap().len(), 2);
+        assert_eq!(v["results"][0]["status"], "ok");
+        // Same-named files from different folders get a deterministic suffix.
+        assert_eq!(std::fs::read(dest.join("a.png")).unwrap(), original_a);
+        assert_eq!(std::fs::read(dest.join("a-2.png")).unwrap(), original_c);
+
+        // A second export refuses to overwrite; force allows it.
+        let again = call(
+            "collection_export",
+            Some(&json!({"index": index_arg, "name": "fav", "to": dest})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(again.is_error);
+        let forced = call(
+            "collection_export",
+            Some(&json!({"index": index_arg, "name": "fav", "to": dest, "force": true})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!forced.is_error, "{}", forced.content[0].text);
+        assert_eq!(std::fs::read(dest.join("a.png")).unwrap(), original_a);
+
+        // Delete the collection: only the index changes, every source file stays identical.
+        let deleted = call(
+            "collection_edit",
+            Some(&json!({"index": index_arg, "action": "delete", "name": "fav"})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!deleted.is_error, "{}", deleted.content[0].text);
+        let v: Value = serde_json::from_str(&deleted.content[0].text).unwrap();
+        assert_eq!(v["changed"], 2);
+        assert_eq!(std::fs::read(&a).unwrap(), original_a);
+        assert_eq!(std::fs::read(&b).unwrap(), original_b);
+        assert_eq!(std::fs::read(&c).unwrap(), original_c);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
