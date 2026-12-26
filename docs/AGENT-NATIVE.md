@@ -1,6 +1,6 @@
 # Agent-native contract
 
-Peekaboo is built so that an AI agent can do everything a human can, without screen scraping or simulated input: a JSON CLI today, an MCP server in M2.
+Peekaboo is built so that an AI agent can do everything a human can, without screen scraping or simulated input: a JSON CLI and an MCP stdio server over the same core.
 
 ## Principles
 
@@ -9,15 +9,15 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 3. **No pixel decode unless asked.** Metadata commands read headers only, so an agent can inspect thousands of files cheaply.
 4. **GUI parity.** Every capability added to the GUI must have a CLI/JSON equivalent.
 5. **No network in the core.** No telemetry, no update checks, no background service.
-6. **AI features are sidecars.** OCR, upscaling and similar packs are separate processes, downloaded on demand, killed after idle, never linked into the core binary. See [PACKS.md](PACKS.md) for the M4-04 lifecycle (HTTPS + SHA-256, `--allow-writes` / `--allow-download`, no telemetry or update checks).
+6. **AI features are sidecars.** OCR, upscaling and similar packs are separate processes, never linked into the core binary; bundled packs are installed explicitly from local builds with no automatic download or update check, and a manifest `url` pack is fetched only with explicit `--allow-download`. Sidecars are killed after idle. See [PACKS.md](PACKS.md) for the M4-04 lifecycle (SHA-256 verification, `--allow-writes` / `--allow-download`, no telemetry or update checks).
 
 ## Surfaces
 
 | Surface | Status |
 | --- | --- |
 | CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / groups / collections), `cache`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2 — 11 read-only + 6 opt-in write tools; see below |
-| GUI (`peekaboo-gui`) | M1/M3 — macOS shell with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar |
+| MCP server (`peekaboo-mcp`, stdio) | M2 — 11 read-only + 8 opt-in write tools; see below |
+| GUI (`peekaboo-gui`) | M1/M3 — macOS and Windows GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar (Linux stub M1-17) |
 
 ## MCP tools (M2)
 
@@ -74,8 +74,8 @@ M4-01) and Windows OCR pack (`powershell -File packs\ocr-windows\build.ps1`, bac
 `Windows.Media.Ocr`, M4-05) need no model download; the CLI alias `peekaboo ocr <PATH>`
 uses the same discovery. When no sidecar is installed the call returns a structured
 `is_error` naming the sidecar and `PEEKABOO_OCR_BIN`. The pack lifecycle
-(`peekaboo pack`, HTTPS + SHA-256 download on demand, idle shutdown) is implemented in
-M4-04 — [PACKS.md](PACKS.md).
+(`peekaboo pack`, explicit local `--from-local` install or `--allow-download` for `url`
+packs, SHA-256 verification, idle shutdown) is implemented in M4-04 — [PACKS.md](PACKS.md).
 
 **Crash-loop quarantine (M4-06).** The MCP server mirrors the shared quarantine record
 `<pack store root>/quarantine/ocr.json` written by `peekaboo-packs` and the CLI/GUI. Three
@@ -98,11 +98,12 @@ the MCP server never links `peekaboo-packs`.
 - Every tool returns JSON with stable field names; changes are additive within a minor version.
 - Long operations either report progress or fail fast. No hidden background processes.
 
-## What agents must not rely on yet
+## Contract guarantees
 
-- All three CLI subcommands (`info`, `thumb`, `budget`) emit JSON on stdout; diagnostics stay on stderr.
+- All CLI subcommands emit JSON on stdout; diagnostics stay on stderr.
 - Failures emit structured error JSON on stderr (`{"schema_version":1,"error":{"code":…,"message":…}}`), stdout stays empty, exit code 1.
 - Every JSON object carries `schema_version: 1` (CLI outputs and MCP tool results).
+- Known gaps are listed in [README.md](../README.md#known-limitations) and tracked in [ROADMAP.md](../ROADMAP.md).
 
 ## Why this matters for the product
 

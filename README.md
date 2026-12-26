@@ -8,20 +8,22 @@
 
 **A tiny, clean, agent-native image viewer written in Rust.**
 
-> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS and Windows (Linux is still a stub, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. Open work is tracked in [ROADMAP.md](ROADMAP.md); the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All numbers below are measured baselines; target misses are recorded explicitly rather than adjusted.
+> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS and Windows (Linux is still a stub, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. Open work is tracked in [ROADMAP.md](ROADMAP.md); the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All measured numbers, regression gates, framework floors and recorded target misses live in [BENCHMARKS.md](docs/BENCHMARKS.md) and the frozen JSON baselines under `docs/benchmarks/`.
 
 <details>
-<summary>Measured baselines and gate results (macOS M4 and Windows, December 2026)</summary>
+<summary>Measurement history and gate results (macOS M4 and Windows, December 2026)</summary>
 
-> 2026-12-23 (M0.5b GPUI gate re-run): frame time p95 **4.14 ms** (PASS ≤ 16 ms), image working set **12 MB** over the same-build baseline (PASS ≤ 60 MB), 50 MP 1:1 total **251 MB peak / 240 MB steady**, window visible **183 ms** (**FAIL** ≤ 150 ms; bare GPUI window 140.7 ms). [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) is amended to a baseline-relative criterion (image working set ≤ 60 MB; total ≤ 299 MB peak / ≤ 275 MB steady on this Mac). Our software renderer cleared the frame-time gate at 3.83 ms p95 (CPUI) and 4.14 ms p95 (GPUI). See [the M0.5 report](docs/spikes/m0.5-report.md) and [the M0.5b report](docs/spikes/m0.5b-report.md).
+> **UI stack gate (M0.5 / M0.5b):** the CPUI spike failed the macOS Retina footprint and window-visible gates; the GPUI re-run passed the frame-time and image-working-set gates but missed the window-visible gate. [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md) records the amended baseline-relative criterion; see [the M0.5 report](docs/spikes/m0.5-report.md) and [the M0.5b report](docs/spikes/m0.5b-report.md).
 >
-> 2026-12-23 (**v0.1.0 baseline**, commit `dcdbadb`, release): GUI window visible **140.2 ms** (now PASS ≤ 150 ms; 50 MP **165.6 ms**), idle `phys_footprint` **141.0 MB**, 50 MP **144.0 MB** (**+3.0 MB over idle**), binaries 2.87 / 2.84 / 3.47 MiB; CLI `info` **2.91 MB / 4.56 ms**, `thumb` 50 MP **31.95 MB / 283.3 ms**, MCP round-trip **2.59 MB / 5.02 ms**. Frozen data: [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json); regression gates, stretch targets and the per-version optimization log live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md). The v0.1.0 baseline milestone also included `aa72859`, which streams JPEG thumbnails through a 1 MiB window and cuts 50 MP `thumb` peak RSS to **11.62 MB** (−63.6 %) at the same wall time.
+> **v0.1.0 baseline** (`dcdbadb`, release, frozen in [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json)): includes streaming JPEG thumbnails through a bounded window (`aa72859`).
 >
-> 2026-12-23 (**post-M3 baseline, commit `d551d65`**, macOS M4, release): GUI window visible **164.2 ms** idle / **219.6 ms** 50 MP, `phys_footprint` **108.0 MB** idle / **189.0 MB** 50 MP, binaries 3.08 / 2.92 / 3.61 MiB; CLI `info` **3.06 MB / 6.00 ms**. **Target misses (recorded, not adjusted):** idle window ≤ 40 MB (GPUI Retina baseline cost, see [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)), 50 MP peak ≤ 150 MB / ≤ 160 MB gate (+81 MB over idle after the M3-03 background histogram pass), and 50 MP cold start < 200 ms. Data: [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json); full target-by-target table in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
+> **Post-M3 macOS baseline** (`d551d65`, frozen in [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)): recorded idle-window, 50 MP peak and cold-start misses are listed without lowering the targets.
 >
-> 2026-12-24 (**Windows GUI baseline**, Windows reference machine, Windows 11 build 26300, i5-11400, commit `67b6946`, release): `peekaboo-gui` **4.58 MiB**, GUI window visible **284.5 ms** idle / **253.2 ms** 50 MP prepared tiles, peak working set **68.03 MB** idle / **88.23 MB** 50 MP (+20.2 MB). **Target misses (recorded, not adjusted):** idle working set ≤ 40 MB, idle/50 MP window visible (< 200 ms / ≤ 230 ms gate), and `peekaboo-gui` ≤ 4.0 MiB. Data: [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json).
+> **Windows GUI baseline** (`67b6946`, frozen in [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json)): recorded working-set, binary-size and window-visible misses are listed without lowering the targets.
 >
-> 2026-12-26 (**M1-23 window-first async startup**): prepared tiles, header info and EXIF now load on background executors only after the window exists (EXIF previously ran synchronously before window creation for `--cache-dir`); histogram stays lazy. Windows release `peekaboo-gui` builds with the Windows GUI subsystem (no console flash) while `peekaboo view` still captures stderr into structured error JSON. Idle and 50 MP targets are now recorded per platform as an absolute ceiling plus a framework-baseline delta (ADR 0001 Amendment 2026-12-26; `benches/startup.py` measures window-visible and first-pixel-visible on macOS and Windows). Measured numbers, floors and recorded misses live in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) and the amended rule in [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md).
+> **M1-23 window-first async startup:** prepared tiles, header info and EXIF load on background executors only after the window exists; the histogram stays lazy. Windows release `peekaboo-gui` uses the GUI subsystem (no console flash) while `peekaboo view` captures stderr into structured error JSON. Idle and 50 MP targets are recorded per platform as an absolute ceiling plus a framework-baseline delta (`benches/startup.py`).
+
+All numbers, floors and misses: [docs/BENCHMARKS.md](docs/BENCHMARKS.md); amended rule: [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md).
 
 </details>
 
@@ -29,8 +31,8 @@
 
 Most image viewers trade your RAM and patience for features you never asked for: background services, pop-ups, bundled installers. Peekaboo takes the opposite approach:
 
-- **Bounded resident set** — streams 50 MP JPEGs in bounded memory (50 MP thumbnail: **32 MB peak / 283 ms**); GUI memory and startup are gated by an absolute ceiling plus a baseline-relative delta over the bare GPUI window floor (the old ≤ 40 MB idle promise was unreachable on GPUI's ~100 MB window stack; targets and misses are published in [BENCHMARKS.md](docs/BENCHMARKS.md))
-- **Fast triage** — `info` reads only the header: **2.9 MB / 4.6 ms** per file
+- **Bounded resident set** — streams 50 MP JPEGs in bounded memory; GUI memory and startup are gated by an absolute ceiling plus a baseline-relative delta over the bare GPUI window floor (the old ≤ 40 MB idle promise was unreachable on GPUI's window stack; targets and misses are published in [BENCHMARKS.md](docs/BENCHMARKS.md))
+- **Fast triage** — `info` reads only the header, never pixel data (numbers in [BENCHMARKS.md](docs/BENCHMARKS.md))
 - **No ads, no bundling, no telemetry, no background process**
 - **Agent-native** — a JSON CLI and an MCP stdio server today, read-only by default
 - **Apache-2.0 licensed** — open-source core with an explicit patent grant
@@ -75,8 +77,8 @@ Toolchain prerequisites are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); every
 ## What works today
 
 - **GUI (macOS, Windows):** opens JPEG/PNG files and folders directly, thumbnail strip, pan/zoom/rotate/fit/1:1, EXIF and histogram sidebars, a settings dialog (strip, sidebar, scroll mode, scan scope, grouping, recent, associations), opt-in file associations
-- **CLI (macOS, Windows, Linux):** JSON subcommands for header inspection, thumbnails, EXIF, histograms, pixel sampling, comparison, batch convert/rename, sidecar packs and file associations — see [docs/CLI.md](docs/CLI.md)
-- **MCP stdio server:** 9 read-only tools plus 4 opt-in write tools (`--allow-writes`)
+- **CLI (macOS, Windows, Linux):** JSON subcommands for header inspection, thumbnails, EXIF, histograms, pixel sampling, comparison, batch convert/rename/resize/copy, logical grouping and virtual collections, index/cache maintenance, sidecar packs and file associations — see [docs/CLI.md](docs/CLI.md)
+- **MCP stdio server:** 11 read-only tools plus 8 opt-in write tools (`--allow-writes`) — see [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md)
 
 `info` reads **only the image header** — no pixel data is decoded. Output is JSON, ready for Claude, Codex, or your own tooling:
 
@@ -93,14 +95,14 @@ Toolchain prerequisites are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); every
 
 Built-in pixel decoding covers **PNG and JPEG** (full JPEG decode streams through `zune-jpeg`; thumbnails use reduced-IDCT decoding). `peekaboo info` and `peekaboo formats` also recognise HEIC/HEIF, AVIF, JPEG XL and common camera RAW signatures from headers, and report each format's capability status; HEIC/AVIF/JXL pixel decoding is offered by an optional local sidecar pack ([`packs/codec`](packs/codec), M3-07) that decodes to PNG. EXIF orientation (1–8) is normalised on decode, thumbnails, conversion and inspection (M1-20); full colour management (ICC) is still in progress. Full field reference: [docs/CLI.md](docs/CLI.md); format policy and licences: [docs/CODECS.md](docs/CODECS.md).
 
-Measured on macOS (release build, v0.1.0 baseline, commit `dcdbadb`): binaries `peekaboo` **2.87 MiB**, `peekaboo-mcp` **2.84 MiB**, `peekaboo-gui` **3.47 MiB**; `info` **2.91 MB / 4.56 ms**, `thumb` on a 50 MP JPEG **31.95 MB / 283.3 ms**, GUI window visible **140.2 ms** (50 MP footprint **144.0 MB**, +3.0 MB over idle). Frozen baseline: [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json); see [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for gates, stretch targets and the optimization log.
+Release binaries, CLI/MCP round-trips and GUI footprint are measured on macOS and Windows with reproducible commands; see [BENCHMARKS.md](docs/BENCHMARKS.md) for tables, gates, stretch targets and the optimization log, plus [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json) for the frozen v0.1.0 data.
 
 ## Design principles
 
 1. **Never decode the whole image for display.** Tile-based streaming, viewport + neighbor tiles only.
 2. **Every allocation that matters goes through one quota manager.** Exceeding a budget triggers LRU eviction, not swapping.
 3. **No GC, no runtime, no WebView.** A single Rust binary.
-4. **AI is an optional sidecar, never part of the core.** Model packs are downloaded on demand, idle for 30s then exit.
+4. **AI is an optional sidecar, never part of the core.** Bundled packs are installed explicitly offline (no automatic download or update check); a manifest `url` pack is fetched only with explicit `--allow-download`. Sidecars run as separate processes and exit after an idle timeout. See [PACKS.md](docs/PACKS.md).
 5. **Machine-readable first.** Any capability the GUI has, the CLI exposes as JSON.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
@@ -108,11 +110,18 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 ## How it's built
 
 - **UI shell: GPUI (Zed)** — chosen after the CPUI spike failed the macOS Retina gate; macOS and Windows shells are built (M1-16), Linux is still a stub (M1-17)
-- **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable (3.83 ms p95 while panning a 50 MP image at 300 % on Retina)
+- **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable (frame-time results in [BENCHMARKS.md](docs/BENCHMARKS.md))
 - **CLI / MCP:** pure Rust, JSON, no UI dependency
 - **AI is opt-in sidecars:** separate processes, never linked into the core binary
 
 Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md).
+
+## Known limitations
+
+- **GUI ingest status:** arbitrary JPEG/PNG files open directly through a bounded ingest pipeline (M1-18), with EXIF orientation normalisation and a reduced preview before full tiles; HEIC/HEIF, AVIF, JPEG XL and RAW still require an explicitly installed local `codec` pack or remain unsupported, and prepared tile directories remain available via `--cache-dir`. See [docs/CLI.md](docs/CLI.md), [docs/CODECS.md](docs/CODECS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ingest-pipeline).
+- **Platform coverage:** the Linux GUI is still a stub (M1-17); the Windows and macOS GPUI shells are built, but per-platform footprint and startup target misses are recorded honestly in [BENCHMARKS.md](docs/BENCHMARKS.md). Windows Precision Touchpad pinch uses the Ctrl+wheel subclass path and has not been confirmed on physical hardware.
+- **Colour management:** ICC/HDR display transforms and full sRGB normalisation are not implemented yet (M3-04, M3-09); colour-space fields and unmanaged-image reporting are in progress.
+- **Browsing and editing:** the GUI is a viewer with bounded non-destructive edits (export writes a copy); the 2D thumbnail wall, magnifier/minimap, A/B comparison and global virtual collections UI are still open in [ROADMAP.md](ROADMAP.md) and [docs/VIEWING.md](docs/VIEWING.md).
 
 ## Documentation
 
@@ -140,11 +149,11 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 | --- | --- | --- |
 | M0 | Repo, CLI skeleton, benchmarks, CI | **done** (public Apache-2.0 [`v0.1.0` release](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) published; manifests refreshed with real release checksums) |
 | M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switched to GPUI** |
-| M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame p95 4.14 ms PASS, image working set 12 MB PASS) |
+| M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame-time and image-working-set gates passed, window-visible gate failed; see [BENCHMARKS.md](docs/BENCHMARKS.md)) |
 | M1 | GPUI shell + software tile renderer, quota manager, file association | **in progress** — macOS and Windows shells (M1-16), gestures, file associations, theme generation, arbitrary-image ingest (M1-18) and streaming pixel commands + quota reservations (M1-19) landed, and EXIF orientation is normalised (M1-20); Linux GUI is a stub (M1-17) |
-| M2 | CLI + MCP server and agent-native tooling | **in progress** — JSON CLI (11+ subcommands including `view`, `exif`, `formats`), MCP stdio server (read-only default, opt-in writes) and streaming JPEG decode landed |
-| M3 | Batch convert/rename, EXIF, histogram, format support | **in progress** — batch dry-run, EXIF viewer, histogram, optional-format sniffing (`formats`) and codec sidecar pack landed; colour management and remaining packs open |
-| M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | **in progress** — pack lifecycle (M4-04), local macOS Vision OCR sidecar (M4-01) and codec pack (M3-07) landed; upscale/cutout packs open |
+| M2 | CLI + MCP server and agent-native tooling | **in progress** — JSON CLI (including `view`, `exif`, `formats`, `index`, `cache`, `collection`), MCP stdio server (11 read-only + 8 opt-in write tools) and streaming JPEG decode landed |
+| M3 | Batch convert/rename, EXIF, histogram, format support | **in progress** — batch dry-run/journal/resume, EXIF viewer, histogram, optional-format sniffing (`formats`), codec sidecar pack and logical grouping / virtual collections (IDX-04) landed; colour management and remaining packs open |
+| M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | **in progress** — pack lifecycle (M4-04), local macOS Vision and Windows OCR sidecars (M4-01/M4-05) and codec pack (M3-07) landed; upscale/cutout packs open |
 
 Every roadmap item is tracked with acceptance criteria and verification commands in [`dev-loop/backlog.toml`](dev-loop/backlog.toml); `python3 dev-loop/dev_loop.py next` picks the next one.
 
