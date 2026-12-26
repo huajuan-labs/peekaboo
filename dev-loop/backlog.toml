@@ -1503,9 +1503,14 @@ title = "Create the window first, load image/EXIF/histogram asynchronously; amen
 milestone = "M1"
 area = "bench"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "workbuddy-main"
 claimed_at = "2026-12-26"
+verified_at = "2026-12-26"
+verified_head = "9bb2e7a"
+done_at = "2026-12-26"
+commit = "52842ce"
+notes = "Window-first async startup: --cache-dir manifest/mmap/inspect loads on background_executor() after cx.open_window, tiles install on the UI thread with EXIF deferred; one peekaboo-startup stderr report plus --bench-bare-window floor; benches/startup.py interleaved paired-delta gate; ADR 0001 Amendment 2026-12-26 (absolute ceiling + framework-baseline delta; <=40 MB idle promise retired); release Windows GUI subsystem. macOS 5-round run (load ~16): 50 MP window_created delta +16.8 ms (<=50), first_pixel 554.7 ms (<=800, delta +255.9<=500), idle +21.0 MB over bare (<=40), 50 MP steady 184 MB / peak 250 MB: all 8 baseline-relative gates pass. Windows startup.py numbers pending the Windows reference machine; a fresh macOS --gate re-run with final constants awaits an unlocked session (locked screen stops GPUI display link, first_pixel_ms honestly null)."
 source = "docs/DESIGN-REVIEW-2026-12-24.md §6; README status 2026-12-24"
 acceptance = [
   "Prepared image, EXIF and histogram work starts only after the window exists",
