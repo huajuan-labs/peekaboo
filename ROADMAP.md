@@ -121,6 +121,12 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [ ] Pack capability status, crash quarantine and manifest path validation (M4-06)
 - [ ] Stable Image Info Schema v1 shared by CLI, MCP, index L1 and GUI (INF-09)
 
+## Performance practice follow-ups (2026-12-26)
+
+- [ ] ADR 0002: GPU is the compositor, not the compute engine — record the compute boundary and revisit triggers (INF-11, P2)
+- [ ] Profiling playbook: per-platform CPU and frame tools, and the boundary against GPU kernel profilers (INF-10, P2)
+- [ ] Report tail frame latency in GUI benchmarks: frame and interval p99 plus a hitch count (BENCH-04, P2)
+
 ## Working the roadmap
 
 Every item above (plus the hard rules, distribution plan and spike follow-ups) is tracked with IDs, acceptance criteria and verification commands in [`dev-loop/backlog.toml`](dev-loop/backlog.toml). Read [`dev-loop/README.md`](dev-loop/README.md) for the iteration protocol and run `python3 dev-loop/dev_loop.py next` to pick the next requirement.

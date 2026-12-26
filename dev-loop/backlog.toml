@@ -2764,3 +2764,58 @@ acceptance = [
   "The versioning rule is documented: added fields bump the minor version, removals or renames bump the major version and are listed in CHANGELOG.md; docs/CLI.md and docs/AGENT-NATIVE.md are updated in the same change",
 ]
 verify = ["cargo test -p peekaboo-core -p peekaboo-cli -p peekaboo-mcp"]
+
+# ---------------------------------------------------------------------------
+# Performance practice follow-ups (2026-12-26) — profiling playbook, GPU
+# compute boundary, tail frame latency. From the glass-gpu review session.
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "INF-11"
+title = "ADR 0002: GPU is the compositor, not the compute engine — record the compute boundary and revisit triggers"
+milestone = "INF"
+area = "docs"
+priority = "P2"
+status = "open"
+depends_on = ["M1-22"]
+source = "2026-12-26 glass-gpu review session; docs/ARCHITECTURE.md §Frame pipeline; docs/adr/0001-ui-stack-and-architecture.md"
+acceptance = [
+  "docs/adr/0002-gpu-compute-boundary.md records the decision: compressed decode and pixel passes stay in the CPU streaming tile path (M3-09, M3-10; derived tiles cached under the existing quota), the GPU only uploads and composes (GPUI 0.2.2 immutable RenderImage, full-canvas upload bounded by FrameCoalescer M1-22), and no compute-shader path is added before a measured trigger",
+  "The ADR states the reasons with sources: entropy decoding is serial and GPU-unfriendly, CPU→GPU upload is a full-frame copy for one screen of work, decoded pixels held in VRAM conflict with the footprint quotas, and a compute-shader path multiplies the Metal / D3D12 / Vulkan test surface on hosts without GPU CI",
+  "The ADR lists numeric revisit triggers: pan or zoom resample over the 16 ms gate on a reference machine, per-frame HDR or wide-gamut transform measured over the gate (M3-10), a source class where tile build dominates (for example > 100 MP), or a pack that needs GPU acceleration (M4-02 upscale / denoise); each re-opens the decision with BENCHMARKS.md numbers first",
+  "The ADR notes that OS fixed-function decoders (macOS ImageIO, Windows WIC HEIF/AV1 extensions with a runtime probe) are a separate platform-decoder route owned by M3-05 and are not blocked by this decision",
+  "docs/ARCHITECTURE.md links ADR 0002 next to ADR 0001",
+]
+verify = ["python -c \"import pathlib; t=pathlib.Path('docs/adr/0002-gpu-compute-boundary.md').read_text(encoding='utf-8'); assert all(k in t for k in ('FrameCoalescer','M3-10','M4-02','16 ms'))\"", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "INF-10"
+title = "Profiling playbook: per-platform CPU and frame tools, and the boundary against GPU kernel profilers"
+milestone = "INF"
+area = "docs"
+priority = "P2"
+status = "open"
+depends_on = ["INF-11"]
+source = "2026-12-26 glass-gpu review session; docs/DEVELOPMENT.md; docs/ARCHITECTURE.md §Verification"
+acceptance = [
+  "docs/PROFILING.md records one minimal recipe per platform — macOS Instruments (Time Profiler, Allocations, Metal System Trace), Windows samply plus WPS/ETW and a GPU frame capture (PIX or RenderDoc), Linux perf and samply — each with the command, the question it answers and which BENCHMARKS.md number it explains",
+  "The playbook states the compute boundary from ADR 0002: decode and pixel passes run in the CPU streaming tile path while the GPU composes and uploads, so CUDA-level kernel profilers (Nsight Compute / Nsight Systems) are not adopted until a compute-shader path exists",
+  "docs/DEVELOPMENT.md and docs/BENCHMARKS.md link to the playbook; numbers in it point to docs/BENCHMARKS.md instead of being restated",
+]
+verify = ["python -c \"import pathlib; t=pathlib.Path('docs/PROFILING.md').read_text(encoding='utf-8'); assert all(k in t for k in ('Instruments','samply','perf','RenderDoc','ADR 0002'))\"", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "BENCH-04"
+title = "Report tail frame latency in GUI benchmarks: frame and interval p99 plus a hitch count"
+milestone = "INF"
+area = "bench"
+priority = "P2"
+status = "open"
+depends_on = ["INF-08"]
+source = "benches/frame.py (p95 only today); docs/BENCHMARKS.md §Regression gates"
+acceptance = [
+  "benches/frame.py emits frame_p99_ms, render_p99_ms, upload_p99_ms and interval_p99_ms next to the existing p95 fields, plus a hitch count of frames whose interval exceeds twice the 60 Hz refresh (33 ms)",
+  "The 16 ms gate stays on p95 (ADR 0001); p99 and hitch count are reported for regression visibility and are not gated until two consecutive baselines show stable numbers",
+  "docs/BENCHMARKS.md records p99 and hitch numbers for the macOS pan run and lists the same fields for Windows once INF-08 lands; benches/README.md explains them",
+]
+verify = ["python -c \"import pathlib; s=pathlib.Path('benches/frame.py').read_text(encoding='utf-8'); assert 'p99' in s and 'hitch' in s\"", "python dev-loop/dev_loop.py lint"]
