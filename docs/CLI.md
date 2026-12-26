@@ -2,7 +2,7 @@
 
 `peekaboo` is the machine-readable interface. Every capability the GUI gains must appear here as JSON — see [AGENT-NATIVE.md](AGENT-NATIVE.md).
 
-Status: M0/M1/M2/M3/M4. Seventeen subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
+Status: M0/M1/M2/M3/M4. Nineteen subcommands exist today, all emitting JSON on stdout with a `schema_version` field.
 
 ## Conventions
 
@@ -412,8 +412,9 @@ viewer works fully offline with no packs installed, and no pack is downloaded or
 started unless explicitly requested. The pack store is `PEEKABOO_PACKS_DIR` (or the
 platform data dir) and the manifest is `PEEKABOO_PACKS_MANIFEST` (or `<root>/packs.json`).
 A downloadable pack is an HTTPS single-file payload verified by SHA-256 before
-installation; a locally built pack may omit `url` and be installed with
-`--from-local PATH`.
+installation and fetched only with explicit `--allow-download`; a locally built pack
+may omit `url` and be installed with `--from-local PATH`. Bundled packs are local builds
+with no `url`, so the core viewer works fully offline.
 
 | Subcommand | Result | Opt-in / errors |
 | --- | --- | --- |
@@ -481,7 +482,7 @@ Launches `peekaboo-gui` with `<PATH>` (an image file or folder) and waits for it
 
 Result: `{"gui": "<gui path>", "path": "<requested path>", "exit_code": 0, "schema_version": 1}`.
 
-Exit codes: `0` the GUI exited cleanly; `1` runtime error — `io_error` if `<PATH>` or the GUI binary does not exist, `invalid_argument` for an unknown `--profile`, `error` if the GUI exited non-zero (its stderr text is included in the error message); `2` usage/argument error from clap. The GUI itself is macOS-only in this build; on other platforms its binary prints a diagnostic and exits 1.
+Exit codes: `0` the GUI exited cleanly; `1` runtime error — `io_error` if `<PATH>` or the GUI binary does not exist, `invalid_argument` for an unknown `--profile`, `error` if the GUI exited non-zero (its stderr text is included in the error message); `2` usage/argument error from clap. The GUI runs on macOS and Windows; on Linux `peekaboo-gui` is still a stub (M1-17) that prints a diagnostic and exits 1.
 
 ## Viewer shell (`peekaboo-gui`)
 

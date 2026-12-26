@@ -18,18 +18,18 @@
 - [x] CPUI shell: window, toolbar, canvas with custom drawing (spike at `spikes/m05-cpui`)
 - [x] Load a 50 MP JPEG full-screen on Retina, pan at 300 % zoom (Windows pre-check + macOS Retina run done)
 - [x] Measure p95 frame time, footprint and time-to-window; publish the numbers ([report](docs/spikes/m0.5-report.md))
-- [x] Pass / fail against [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md): **FAILED on macOS Retina** (300 % pan p95 3.83 ms PASS; 1:1 footprint 118.6 MiB FAIL; window visible 253–318 ms FAIL; CI PASS) → switch the shell to GPUI
+- [x] Pass / fail against [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md): **FAILED on macOS Retina** (pan frame time PASS; 1:1 footprint and window-visible time FAIL; CI PASS) → switch the shell to GPUI; measured numbers in [BENCHMARKS.md](docs/BENCHMARKS.md) and [spikes/m0.5-report.md](docs/spikes/m0.5-report.md)
 - [x] Real 50 MP camera JPEG follow-up (M05-05): 8640×5760 CC BY-SA photo, 300 % / 1:1 pan matches synthetic within noise; footprint deltas explained by tile-grid alignment ([report](docs/spikes/m0.5-report.md#real-50-mp-camera-jpeg-follow-up-m05-05))
-- [x] Mmap read-only tile files (M05-06): `RawTileDecoder` maps tile files read-only; real 50 MP footprint 1:1 pan −33.55 MiB / 300 % −12.89 MiB / static −11.94 MiB ([report](docs/spikes/m0.5-report.md#mmap-read-only-tile-files-m05-06), [BENCHMARKS](docs/BENCHMARKS.md#optimization-log-by-version))
-- [x] Dirty-rect / partial repaint (M05-07): `StreamRenderer::render_dirty` skips unchanged frames and repaints only the union of old/new image rects with clipped blits; app and CPUI spike skip uploads when nothing changed; pan p95 unchanged (300 % 3.77→3.55 ms, 1:1 4.38→3.89 ms) ([report](docs/spikes/m0.5-report.md#dirty-rect--partial-repaint-m05-07))
-- [x] Lazy startup and configurable tile quota (M05-08): first frame loads only visible tiles (2 vs 12 at 300 %), ring prefetched from the first viewport change; 1:1 loaded footprint 110.9 MiB vs panning working set 111.4 MiB (+0.5 MiB); quota via profile 32/48/96 MiB or `PreparedImage::open` ([report](docs/spikes/m0.5-report.md#lazy-startup-and-configurable-tile-quota-m05-08))
+- [x] Mmap read-only tile files (M05-06): `RawTileDecoder` maps tile files read-only; real 50 MP footprint drops across 1:1 pan, 300 % pan and static ([report](docs/spikes/m0.5-report.md#mmap-read-only-tile-files-m05-06), [BENCHMARKS](docs/BENCHMARKS.md#optimization-log-by-version))
+- [x] Dirty-rect / partial repaint (M05-07): `StreamRenderer::render_dirty` skips unchanged frames and repaints only the union of old/new image rects with clipped blits; app and CPUI spike skip uploads when nothing changed; pan p95 unchanged ([report](docs/spikes/m0.5-report.md#dirty-rect--partial-repaint-m05-07))
+- [x] Lazy startup and configurable tile quota (M05-08): first frame loads only visible tiles, ring prefetched from the first viewport change; quota via profile or `PreparedImage::open` ([report](docs/spikes/m0.5-report.md#lazy-startup-and-configurable-tile-quota-m05-08), [BENCHMARKS](docs/BENCHMARKS.md))
 - [x] Spike assets cleaned up after review (M05-09): `spikes/m05-cpui/target/` and real-photo fixture deleted; regeneration commands documented in [SPIKE-M0.5.md](docs/SPIKE-M0.5.md#regenerating-the-spike-assets) and the spike README
 
 ## M0.5b — GPUI fallback spike (gate for M1 shell)
 
-- [x] GPUI baseline on the Retina Mac: minimal and full-screen window-visible time, footprint breakdown — minimal 170.5 ms / 102 MB; full-display + 3024×1842 framebuffer 139 MB steady, 189 MB peak (69 MB IOSurface, 21 MB framebuffer + 25 MB GPU texture); [report](docs/spikes/m0.5b-report.md)
+- [x] GPUI baseline on the Retina Mac: minimal and full-screen window-visible time and footprint breakdown; [report](docs/spikes/m0.5b-report.md), numbers in [BENCHMARKS.md](docs/BENCHMARKS.md)
 - [x] If GPUI's Retina swapchain also exceeds 60 MB, amend ADR 0001 with a baseline-relative footprint criterion (amendments 2026-12-23 / 2026-12-23b)
-- [x] Port the spike canvas / tile cache to GPUI; re-run 300 % pan p95, 1:1 footprint and window-visible time — render p95 4.14 ms PASS, image working set 12 MB PASS, 1:1 251 MB peak / 240 MB steady, window visible 183 ms FAIL (≤ 150 ms); [re-run](docs/spikes/m0.5-report.md#m05b-gpui-gate-re-run-m05b-05)
+- [x] Port the spike canvas / tile cache to GPUI; re-run 300 % pan p95, 1:1 footprint and window-visible time — render p95 and image working set PASS, window-visible time FAIL; [re-run](docs/spikes/m0.5-report.md#m05b-gpui-gate-re-run-m05b-05), numbers in [BENCHMARKS.md](docs/BENCHMARKS.md)
 - [x] Confirm the GPUI shell in ADR 0001, README, ARCHITECTURE and DEVELOPMENT
 
 ## M1 — Viewer core
