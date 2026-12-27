@@ -1319,6 +1319,7 @@ mod tests {
             exif,
             optional: false,
             error: None,
+            info_v1: None,
         }
     }
 

@@ -3,20 +3,15 @@
 //! One request per line on stdin, one response per line on stdout, flushed immediately. No
 //! threads, no background processes, no network; long operations fail fast.
 
-mod ocr;
-mod protocol;
-mod tools;
-
 use std::io::{self, BufRead, Write};
 
-use serde_json::{Value, json};
-
-use ocr::Sidecars;
-use protocol::{
+use peekaboo_mcp::ocr::Sidecars;
+use peekaboo_mcp::protocol::{
     INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, MCP_PROTOCOL_VERSION, METHOD_NOT_FOUND,
     PARSE_ERROR, Request, Response, ToolResult,
 };
-use tools::{Permissions, call, tools_list};
+use peekaboo_mcp::tools::{Permissions, call, tools_list};
+use serde_json::{Value, json};
 
 const SERVER_NAME: &str = "peekaboo-mcp";
 

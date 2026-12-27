@@ -7,7 +7,8 @@ Status: M0/M1/M2/M3/M4. Nineteen subcommands exist today, all emitting JSON on s
 ## Conventions
 
 - **stdout carries data only.** Every subcommand emits JSON by default; `--json` is accepted on any subcommand (before or after the name) and forces single-line compact JSON.
-- **Every JSON object carries `schema_version` (currently `1`).** Field names are stable; changes are additive within a minor version.
+- **Every JSON object carries `schema_version` (currently `1`).** Field names are stable; changes are additive within a minor version. The shared header metadata object is [Image Info Schema v1](#image-info-schema-v1) (`peekaboo-image-info-v1`), defined once in `peekaboo-core::info_schema` and emitted identically by `peekaboo info`, MCP `image_info` and index L1 records; the GUI info sidebar renders the same object. Adding fields bumps the minor version (`1.1`, `1.2`, …); removing or renaming fields bumps the major version (`2.0`) and is listed in [CHANGELOG.md](../CHANGELOG.md).
+- **Legacy `ImageInfo` objects** (flat `width`, `height`, `color_type`, `bytes`) remain in `compare`, `watch` and `prepare` payloads for compatibility; they are not part of Image Info Schema v1.
 - **stderr carries diagnostics as structured error JSON.** On a runtime failure the process prints `{"schema_version":1,"error":{"code":"<code>","message":"<text>"}}` to stderr and exits with code 1; stdout stays empty. Argument-parse errors from clap exit 2 with plain text.
   - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_error`, `error` (fallback).
   - `unsupported_format` errors also carry `"format"` (e.g. `"HEIC"`).
@@ -19,30 +20,57 @@ Status: M0/M1/M2/M3/M4. Nineteen subcommands exist today, all emitting JSON on s
 
 ### `peekaboo info <PATH> [--pretty]`
 
-Reads only the image header — width, height, colour type, format, file size — and prints JSON. No pixel data is decoded.
+Reads only the image header (bounded by `L1_HEADER_BYTES`) and prints an [Image Info Schema v1](#image-info-schema-v1) JSON object. No pixel data is decoded.
 
 ```json
 {
+  "schema_version": 1,
   "path": "photo.jpg",
   "format": "Jpeg",
-  "width": 4032,
-  "height": 3024,
-  "color_type": "Rgb8",
-  "bytes": 2841932,
-  "schema_version": 1
+  "dimensions": {
+    "raw": {"width": 4032, "height": 3024},
+    "display": {"width": 3024, "height": 4032}
+  },
+  "orientation": 6,
+  "color": {
+    "space": null,
+    "icc_present": null,
+    "icc_name": null,
+    "wide_gamut": null,
+    "hdr": null,
+    "transfer": null,
+    "bits_per_channel": 8
+  },
+  "alpha": false,
+  "frames": {"count": 1, "loop": null},
+  "dpi": null,
+  "exif": {"make": "Acme", "orientation": 6},
+  "fingerprint": {"size": 2841932, "mtime_ns": 1760000000000000000}
 }
 ```
 
+`--pretty` pretty-prints the JSON.
+
+### Image Info Schema v1
+
+Defined once in `peekaboo-core::info_schema` (`IMAGE_INFO_SCHEMA_NAME = "peekaboo-image-info-v1"`, `IMAGE_INFO_SCHEMA_VERSION = 1`). CLI `peekaboo info`, MCP `image_info`, index L1 `info_v1` records and the GUI info sidebar all read this object, so they cannot drift on key names or values; `crates/peekaboo-cli/tests/info_schema_parity.rs` asserts byte-for-byte JSON equality across those surfaces for a fixture set (RGB PNG, RGBA PNG, oriented JPEG and plain JPEG).
+
 | Field | Type | Meaning |
 | --- | --- | --- |
+| `schema_version` | number | schema major version (`1`) |
 | `path` | string | path as given on the command line |
-| `format` | string | `Png`, `Jpeg`, … as reported by the decoder |
-| `width`, `height` | number | pixels |
-| `color_type` | string | `L8`, `La8`, `Rgb8`, `Rgba8`, `L16`, `La16`, `Rgb16`, `Rgba16`, `Rgb32F`, `Rgba32F` |
-| `bytes` | number | file size on disk |
-| `schema_version` | number | JSON schema version (`1`) |
+| `format` | string | `Png`, `Jpeg`, … as reported by the header decoder |
+| `dimensions.raw` | object | `{width, height}` encoded in the file before EXIF orientation |
+| `dimensions.display` | object | `{width, height}` after EXIF orientation (5–8 swap axes) |
+| `orientation` | number \| null | raw EXIF Orientation tag (1–8), `null` when absent |
+| `color` | object | `space`, `icc_present`, `icc_name`, `wide_gamut`, `hdr`, `transfer` (all `null` until M3-04 populates them) plus `bits_per_channel` derived from the header's colour type |
+| `alpha` | boolean | whether the decoded colour type carries an alpha channel |
+| `frames` | object | `{count, loop}`; `count` is `1` for still JPEG/PNG, `loop` is `null` for still images |
+| `dpi` | object \| null | `{x, y}` from EXIF resolution tags when present, otherwise `null` |
+| `exif` | object \| null | subset with `capture_time`, `make`, `model`, `orientation`; `null` when none are present (full EXIF is available via `peekaboo exif` / MCP `exif`) |
+| `fingerprint` | object | `{size, mtime_ns}` file size and modification time in nanoseconds since the UNIX epoch |
 
-`--pretty` pretty-prints the JSON.
+**Versioning rule:** adding fields bumps the minor version (`1.1`, `1.2`, …); removing or renaming fields bumps the major version (`2.0`) and is recorded in [CHANGELOG.md](../CHANGELOG.md). Field names are stable within a major version. The `color` block is part of v1 even while its ICC/HDR fields report `null`.
 
 Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Other formats fail with `decode_error`; files recognised as an optional format family fail with `unsupported_format` (see [`peekaboo formats`](#peekaboo-formats---pretty)).
 
