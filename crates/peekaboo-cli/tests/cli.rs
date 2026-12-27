@@ -466,6 +466,110 @@ fn cli_batch_dry_run_and_opt_in_execution() {
 }
 
 #[test]
+fn cli_batch_watermark_dry_run_success_and_validation_failure() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-watermark-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    let src = dir.join("src.png");
+    image::RgbImage::from_pixel(64, 48, image::Rgb([20, 40, 60]))
+        .save(&src)
+        .unwrap();
+    let overlay = dir.join("logo.png");
+    image::RgbaImage::from_pixel(6, 6, image::Rgba([240, 20, 20, 255]))
+        .save(&overlay)
+        .unwrap();
+    let out = dir.join("marked.png");
+    let bad_out = dir.join("bad.png");
+    let plan_path = dir.join("plan.json");
+
+    // Mixed plan: one valid watermark and one invalid (opacity out of range).
+    let mixed = json!({ "operations": [
+        { "op": "watermark", "path": src, "out": out,
+          "watermark": { "text": "Peekaboo", "anchor": "bottom-right", "opacity": 0.75, "scale": 1 } },
+        { "op": "watermark", "path": src, "out": bad_out,
+          "watermark": { "text": "x", "opacity": 2.0 } }
+    ] });
+    std::fs::write(&plan_path, mixed.to_string()).unwrap();
+
+    // Dry-run validates both without writing; one error makes exit code 1.
+    let dry = Command::new(bin)
+        .args(["batch", plan_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(1), "{:?}", dry.stderr);
+    let dry_json: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_json["schema_version"], 1);
+    assert_eq!(dry_json["dry_run"], true);
+    assert_eq!(dry_json["results"][0]["status"], "planned");
+    assert_eq!(dry_json["results"][0]["op"], "watermark");
+    assert_eq!(dry_json["results"][1]["status"], "error");
+    assert!(
+        dry_json["results"][1]["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("opacity")
+    );
+    assert!(!out.exists() && !bad_out.exists());
+
+    // Valid plan with --allow-writes produces the watermarked image.
+    let valid = json!({ "operations": [
+        { "op": "watermark", "path": src, "out": out,
+          "watermark": { "text": "Peekaboo", "anchor": "bottom-right", "opacity": 0.75, "scale": 1 } },
+        { "op": "watermark", "path": src, "out": dir.join("logo_out.png"),
+          "watermark": { "image": overlay, "anchor": "top-left", "opacity": 1.0, "margin": 4 } }
+    ] });
+    std::fs::write(&plan_path, valid.to_string()).unwrap();
+    let applied = Command::new(bin)
+        .args(["batch", plan_path.to_str().unwrap(), "--allow-writes"])
+        .output()
+        .unwrap();
+    assert!(applied.status.success(), "{:?}", applied.stderr);
+    let applied_json: Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(applied_json["dry_run"], false);
+    assert!(
+        applied_json["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["status"] == "ok")
+    );
+    let marked = image::open(&out).unwrap().to_rgb8();
+    assert_eq!((marked.width(), marked.height()), (64, 48));
+    assert!(
+        marked.pixels().any(|p| p[0] > 80 || p[1] > 80 || p[2] > 80),
+        "watermark text must be visible in the output"
+    );
+    let logo = image::open(dir.join("logo_out.png")).unwrap().to_rgb8();
+    assert_eq!(logo.get_pixel(4, 4), &image::Rgb([240, 20, 20]));
+    assert_eq!(logo.get_pixel(0, 0), &image::Rgb([20, 40, 60]));
+
+    // Validation failure alone: exit 1 and no output file.
+    let invalid = json!({ "operations": [
+        { "op": "watermark", "path": src, "out": bad_out,
+          "watermark": { "text": "x", "anchor": "nowhere" } }
+    ] });
+    std::fs::write(&plan_path, invalid.to_string()).unwrap();
+    let failed = Command::new(bin)
+        .args(["batch", plan_path.to_str().unwrap(), "--allow-writes"])
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let failed_json: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(failed_json["results"][0]["status"], "error");
+    assert!(
+        failed_json["results"][0]["detail"]
+            .as_str()
+            .unwrap_or("")
+            .contains("anchor")
+    );
+    assert!(!bad_out.exists());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn cli_batch_normalises_exif_orientation_for_convert_and_resize() {
     let dir =
         std::env::temp_dir().join(format!("peekaboo-cli-batch-orient-{}", std::process::id()));

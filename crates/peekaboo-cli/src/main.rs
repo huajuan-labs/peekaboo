@@ -247,7 +247,7 @@ enum Command {
         #[arg(long)]
         timeout: Option<u64>,
     },
-    /// Run a JSON batch plan (convert / rename / resize); dry-run unless --apply/--allow-writes.
+    /// Run a JSON batch plan (convert / rename / resize / copy / watermark); dry-run unless --apply/--allow-writes.
     Batch {
         /// Path to a JSON plan file (not needed with --resume)
         #[arg(required_unless_present = "resume")]

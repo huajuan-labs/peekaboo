@@ -29,6 +29,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::Profile;
+use crate::decode::{DecodeLimits, decode_limited};
 use crate::ops::convert_image_with_profile;
 use crate::thumb::write_thumbnail_with_profile;
 
@@ -59,7 +60,7 @@ pub struct Plan {
 }
 
 /// One raw batch operation. Unused fields for a given `op` kind are ignored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Operation {
     pub op: String,
     #[serde(default)]
@@ -72,11 +73,128 @@ pub struct Operation {
     pub to: Option<String>,
     #[serde(default)]
     pub size: Option<u32>,
+    /// Parameters for the `watermark` operation (M3-08).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<WatermarkSpec>,
+}
+
+/// Parameters of a `watermark` operation (M3-08). Exactly one of `text` or `image`
+/// must be set; `anchor` / `position`, `opacity` and the text or overlay options are
+/// validated before any file is written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WatermarkSpec {
+    /// Literal ASCII text drawn with the built-in 5×7 bitmap font.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Overlay image (PNG/JPEG) composited over the source.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// One of `top-left`, `top-center`, `top-right`, `middle-left`, `center`,
+    /// `middle-right`, `bottom-left`, `bottom-center`, `bottom-right` (default).
+    #[serde(default)]
+    pub anchor: Option<String>,
+    /// Explicit top-left pixel position; overrides `anchor`.
+    #[serde(default)]
+    pub position: Option<WatermarkPosition>,
+    /// Blend opacity in `0.0..=1.0` (default `0.6`).
+    #[serde(default)]
+    pub opacity: Option<f32>,
+    /// Text colour as `#RRGGBB` (default `#FFFFFF`).
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Text scale multiplier `1..=16` (default `2`); text only.
+    #[serde(default)]
+    pub scale: Option<u32>,
+    /// Distance in pixels from the anchored edges (default `16`).
+    #[serde(default)]
+    pub margin: Option<u32>,
+    /// Longest-edge target size for an overlay image; image only.
+    #[serde(default)]
+    pub size: Option<u32>,
+}
+
+/// Explicit pixel position of a watermark overlay's top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatermarkPosition {
+    pub x: u32,
+    pub y: u32,
+}
+
+/// Where a watermark is placed when no explicit `position` is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatermarkAnchor {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    MiddleLeft,
+    Center,
+    MiddleRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl WatermarkAnchor {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "top-left" => Ok(Self::TopLeft),
+            "top-center" => Ok(Self::TopCenter),
+            "top-right" => Ok(Self::TopRight),
+            "middle-left" => Ok(Self::MiddleLeft),
+            "center" => Ok(Self::Center),
+            "middle-right" => Ok(Self::MiddleRight),
+            "bottom-left" => Ok(Self::BottomLeft),
+            "bottom-center" => Ok(Self::BottomCenter),
+            "bottom-right" => Ok(Self::BottomRight),
+            other => Err(format!(
+                "invalid watermark anchor '{other}' (expected top-left, top-center, top-right, middle-left, center, middle-right, bottom-left, bottom-center or bottom-right)"
+            )),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top-left",
+            Self::TopCenter => "top-center",
+            Self::TopRight => "top-right",
+            Self::MiddleLeft => "middle-left",
+            Self::Center => "center",
+            Self::MiddleRight => "middle-right",
+            Self::BottomLeft => "bottom-left",
+            Self::BottomCenter => "bottom-center",
+            Self::BottomRight => "bottom-right",
+        }
+    }
+}
+
+/// Validated watermark content: text rendered with the built-in bitmap font or an
+/// overlay image file.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WatermarkContent {
+    Text {
+        text: String,
+        color: [u8; 3],
+        scale: u32,
+    },
+    Image {
+        path: PathBuf,
+        size: Option<u32>,
+    },
+}
+
+/// Fully validated watermark layer passed to the write path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WatermarkLayer {
+    pub content: WatermarkContent,
+    pub anchor: WatermarkAnchor,
+    pub position: Option<(u32, u32)>,
+    pub opacity: f32,
+    pub margin: u32,
 }
 
 /// A validated operation. Execute receives only typed, already-checked fields, so the
 /// write path never re-parses optional strings or uses `unwrap()` / `unreachable!()`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TypedOperation {
     Convert {
         path: PathBuf,
@@ -96,6 +214,11 @@ pub enum TypedOperation {
         path: PathBuf,
         out: PathBuf,
     },
+    Watermark {
+        path: PathBuf,
+        out: PathBuf,
+        layer: WatermarkLayer,
+    },
 }
 
 impl TypedOperation {
@@ -105,13 +228,17 @@ impl TypedOperation {
             Self::Rename { .. } => "rename",
             Self::Resize { .. } => "resize",
             Self::Copy { .. } => "copy",
+            Self::Watermark { .. } => "watermark",
         }
     }
 
     /// Destination path of this operation, if it writes a new file.
     fn output(&self) -> &Path {
         match self {
-            Self::Convert { out, .. } | Self::Resize { out, .. } | Self::Copy { out, .. } => out,
+            Self::Convert { out, .. }
+            | Self::Resize { out, .. }
+            | Self::Copy { out, .. }
+            | Self::Watermark { out, .. } => out,
             Self::Rename { to, .. } => to,
         }
     }
@@ -119,9 +246,10 @@ impl TypedOperation {
     /// Input path of this operation (used for cross-op conflict detection).
     fn input(&self) -> &Path {
         match self {
-            Self::Convert { path, .. } | Self::Resize { path, .. } | Self::Copy { path, .. } => {
-                path
-            }
+            Self::Convert { path, .. }
+            | Self::Resize { path, .. }
+            | Self::Copy { path, .. }
+            | Self::Watermark { path, .. } => path,
             Self::Rename { from, .. } => from,
         }
     }
@@ -138,7 +266,36 @@ impl TypedOperation {
                 out.display()
             ),
             Self::Copy { path, out } => format!("{} -> {}", path.display(), out.display()),
+            Self::Watermark { path, out, layer } => format!(
+                "{} -> {} (watermark {}, {})",
+                path.display(),
+                out.display(),
+                layer.describe(),
+                layer.placement()
+            ),
         }
+    }
+}
+
+impl WatermarkLayer {
+    fn describe(&self) -> String {
+        match &self.content {
+            WatermarkContent::Text { text, scale, .. } => {
+                format!("text '{text}' scale {scale}")
+            }
+            WatermarkContent::Image { path, size } => match size {
+                Some(size) => format!("image '{}' longest edge {size}", path.display()),
+                None => format!("image '{}'", path.display()),
+            },
+        }
+    }
+
+    fn placement(&self) -> String {
+        let anchor = match self.position {
+            Some((x, y)) => format!("position {x},{y}"),
+            None => format!("anchor {}", self.anchor.name()),
+        };
+        format!("{anchor}, opacity {:.2}", self.opacity)
     }
 }
 
@@ -310,6 +467,35 @@ pub fn validate_operation_typed(
             }
             TypedOperation::Copy { path, out }
         }
+        "watermark" => {
+            let path = PathBuf::from(required(&op.path, "path")?);
+            let out = PathBuf::from(required(&op.out, "out")?);
+            let format = image::ImageFormat::from_path(&out)
+                .map_err(|e| format!("invalid output format: {e}"))?;
+            if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+                return Err(format!(
+                    "unsupported output format {format:?} (expected png or jpeg)"
+                ));
+            }
+            if !input_available(&path, produced_inputs)? {
+                return Err(format!("input not found: '{}'", path.display()));
+            }
+            if paths_same(&path, &out)? {
+                return Err(format!(
+                    "refusing to overwrite the input file '{}'",
+                    path.display()
+                ));
+            }
+            if !force && out.exists() {
+                return Err(format!("destination already exists: '{}'", out.display()));
+            }
+            let spec = op
+                .watermark
+                .as_ref()
+                .ok_or_else(|| "missing 'watermark'".to_string())?;
+            let layer = validate_watermark(spec, produced_inputs)?;
+            TypedOperation::Watermark { path, out, layer }
+        }
         other => return Err(format!("unknown operation '{other}'")),
     };
     Ok(typed)
@@ -325,6 +511,133 @@ fn required<'a>(field: &'a Option<String>, name: &str) -> Result<&'a str, String
         .as_deref()
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("missing '{name}'"))
+}
+
+/// Validates the `watermark` object of a `watermark` operation (M3-08) without reading
+/// pixel data. Text is limited to printable ASCII, `scale` 1..=16 and a rendered width of
+/// at most 8192 px; overlay images must exist (or be produced by an earlier op) and
+/// `size` is limited to 1..=16384.
+fn validate_watermark(
+    spec: &WatermarkSpec,
+    produced_inputs: &HashSet<PathBuf>,
+) -> Result<WatermarkLayer, String> {
+    let content = match (&spec.text, &spec.image) {
+        (Some(_), Some(_)) => {
+            return Err("watermark accepts either 'text' or 'image', not both".to_string());
+        }
+        (None, None) => {
+            return Err("watermark requires 'text' or 'image'".to_string());
+        }
+        (Some(text), None) => {
+            if text.trim().is_empty() {
+                return Err("watermark 'text' must not be empty".to_string());
+            }
+            if text.chars().any(|c| c.is_control()) {
+                return Err("watermark 'text' must not contain control characters".to_string());
+            }
+            let chars = text.chars().count();
+            if chars > 128 {
+                return Err("watermark 'text' must be at most 128 characters".to_string());
+            }
+            let scale = spec.scale.unwrap_or(2);
+            if !(1..=16).contains(&scale) {
+                return Err("watermark 'scale' must be in 1..=16".to_string());
+            }
+            if chars as u64 * 6 * scale as u64 > 8192 {
+                return Err(format!(
+                    "watermark text is too large ({chars} chars at scale {scale}; rendered width exceeds 8192 px)"
+                ));
+            }
+            if spec.size.is_some() {
+                return Err("watermark 'size' applies to overlay images, not text".to_string());
+            }
+            let color = match &spec.color {
+                Some(value) => parse_hex_color(value)?,
+                None => [255, 255, 255],
+            };
+            WatermarkContent::Text {
+                text: text.clone(),
+                color,
+                scale,
+            }
+        }
+        (None, Some(image)) => {
+            if image.trim().is_empty() {
+                return Err("watermark 'image' must not be empty".to_string());
+            }
+            if spec.scale.is_some() {
+                return Err("watermark 'scale' applies to text, not overlay images".to_string());
+            }
+            if spec.color.is_some() {
+                return Err("watermark 'color' applies to text, not overlay images".to_string());
+            }
+            let overlay = PathBuf::from(image);
+            if !input_available(&overlay, produced_inputs)? {
+                return Err(format!(
+                    "watermark overlay image not found: '{}'",
+                    overlay.display()
+                ));
+            }
+            let size = match spec.size {
+                Some(0) => return Err("watermark 'size' must be >= 1".to_string()),
+                Some(size) if size > 16_384 => {
+                    return Err("watermark 'size' must be <= 16384".to_string());
+                }
+                other => other,
+            };
+            WatermarkContent::Image {
+                path: overlay,
+                size,
+            }
+        }
+    };
+    let opacity = spec.opacity.unwrap_or(0.6);
+    if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+        return Err("watermark 'opacity' must be between 0.0 and 1.0".to_string());
+    }
+    let anchor = match &spec.anchor {
+        Some(value) => WatermarkAnchor::parse(value)?,
+        None => WatermarkAnchor::BottomRight,
+    };
+    let margin = spec.margin.unwrap_or(16);
+    if margin > 100_000 {
+        return Err("watermark 'margin' must be <= 100000".to_string());
+    }
+    Ok(WatermarkLayer {
+        content,
+        anchor,
+        position: spec.position.map(|p| (p.x, p.y)),
+        opacity,
+        margin,
+    })
+}
+
+/// Parses `#RRGGBB` (case-insensitive); `#RGB` is expanded to `#RRGGBB`.
+fn parse_hex_color(value: &str) -> Result<[u8; 3], String> {
+    let hex = value
+        .strip_prefix('#')
+        .ok_or_else(|| format!("invalid watermark colour '{value}' (expected #RRGGBB)"))?;
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "invalid watermark colour '{value}' (expected #RRGGBB)"
+        ));
+    }
+    let parse = |s: &str| {
+        u8::from_str_radix(s, 16)
+            .map_err(|_| format!("invalid watermark colour '{value}' (expected #RRGGBB)"))
+    };
+    match hex.len() {
+        6 => Ok([parse(&hex[0..2])?, parse(&hex[2..4])?, parse(&hex[4..6])?]),
+        3 => {
+            let r = parse(&hex[0..1])?;
+            let g = parse(&hex[1..2])?;
+            let b = parse(&hex[2..3])?;
+            Ok([r * 17, g * 17, b * 17])
+        }
+        _ => Err(format!(
+            "invalid watermark colour '{value}' (expected #RRGGBB)"
+        )),
+    }
 }
 
 fn canonical_path(path: &Path) -> Result<PathBuf, String> {
@@ -679,6 +992,269 @@ fn execute_typed(
             }
             result
         }
+        TypedOperation::Watermark { path, out, layer } => {
+            let StagingFile {
+                path: staged,
+                handle,
+            } = create_staging_file(out)?;
+            let result = match watermark_image_with_profile(path, &staged, layer, profile) {
+                Ok(()) => finish_staging(&staged, handle, out, allow_replace)
+                    .map(|()| format!("watermarked to {}", out.display())),
+                Err(err) => Err(err),
+            };
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            result
+        }
+    }
+}
+
+/// Applies `layer` to the image at `input` and writes the result to `output` (PNG or
+/// JPEG inferred from `output`'s extension). Decoding is bounded by `profile`'s
+/// [`DecodeLimits`]; overlay images are scaled with Lanczos3 when `size` is set.
+fn watermark_image_with_profile(
+    input: &Path,
+    output: &Path,
+    layer: &WatermarkLayer,
+    profile: Profile,
+) -> Result<(), String> {
+    let limits = DecodeLimits::for_profile(profile);
+    let format = image::ImageFormat::from_path(output).map_err(|e| e.to_string())?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return Err(format!(
+            "unsupported output format {format:?} (expected png or jpeg)"
+        ));
+    }
+    let mut base = decode_limited(input, limits)
+        .map_err(|e| e.to_string())?
+        .to_rgba8();
+    let overlay = match &layer.content {
+        WatermarkContent::Text { text, color, scale } => render_text_layer(text, *color, *scale),
+        WatermarkContent::Image { path, size } => {
+            let mut image = decode_limited(path, limits)
+                .map_err(|e| format!("cannot decode watermark overlay '{}': {e}", path.display()))?
+                .to_rgba8();
+            if let Some(size) = size {
+                let (w, h) = image.dimensions();
+                let longest = w.max(h).max(1);
+                let target_w = (w as u64 * *size as u64).div_ceil(longest as u64).max(1) as u32;
+                let target_h = (h as u64 * *size as u64).div_ceil(longest as u64).max(1) as u32;
+                image = image::imageops::resize(
+                    &image,
+                    target_w,
+                    target_h,
+                    image::imageops::FilterType::Lanczos3,
+                );
+            }
+            image
+        }
+    };
+    let (base_w, base_h) = base.dimensions();
+    let (overlay_w, overlay_h) = overlay.dimensions();
+    let (x, y) = watermark_origin(
+        base_w,
+        base_h,
+        overlay_w,
+        overlay_h,
+        layer.anchor,
+        layer.position,
+        layer.margin,
+    );
+    blend_overlay(&mut base, &overlay, x, y, layer.opacity);
+    match format {
+        image::ImageFormat::Png => base
+            .save_with_format(output, format)
+            .map_err(|e| e.to_string()),
+        image::ImageFormat::Jpeg => image::DynamicImage::ImageRgba8(base)
+            .to_rgb8()
+            .save_with_format(output, format)
+            .map_err(|e| e.to_string()),
+        _ => unreachable!("checked above"),
+    }
+}
+
+/// Top-left placement of an overlay on the base image. Explicit positions are used
+/// verbatim; anchored placements respect `margin` and may be negative when the overlay
+/// is larger than the base (the blend clips to the base bounds).
+fn watermark_origin(
+    base_w: u32,
+    base_h: u32,
+    overlay_w: u32,
+    overlay_h: u32,
+    anchor: WatermarkAnchor,
+    position: Option<(u32, u32)>,
+    margin: u32,
+) -> (i64, i64) {
+    if let Some((x, y)) = position {
+        return (x as i64, y as i64);
+    }
+    let m = margin as i64;
+    let w = base_w as i64;
+    let h = base_h as i64;
+    let lw = overlay_w as i64;
+    let lh = overlay_h as i64;
+    let x = match anchor {
+        WatermarkAnchor::TopLeft | WatermarkAnchor::MiddleLeft | WatermarkAnchor::BottomLeft => m,
+        WatermarkAnchor::TopCenter | WatermarkAnchor::Center | WatermarkAnchor::BottomCenter => {
+            (w - lw) / 2
+        }
+        WatermarkAnchor::TopRight | WatermarkAnchor::MiddleRight | WatermarkAnchor::BottomRight => {
+            w - lw - m
+        }
+    };
+    let y = match anchor {
+        WatermarkAnchor::TopLeft | WatermarkAnchor::TopCenter | WatermarkAnchor::TopRight => m,
+        WatermarkAnchor::MiddleLeft | WatermarkAnchor::Center | WatermarkAnchor::MiddleRight => {
+            (h - lh) / 2
+        }
+        WatermarkAnchor::BottomLeft
+        | WatermarkAnchor::BottomCenter
+        | WatermarkAnchor::BottomRight => h - lh - m,
+    };
+    (x, y)
+}
+
+/// Alpha-composites `overlay` onto `base` at `(x, y)` with a global `opacity` in
+/// `0.0..=1.0`, clipping anything outside the base bounds.
+fn blend_overlay(
+    base: &mut image::RgbaImage,
+    overlay: &image::RgbaImage,
+    x: i64,
+    y: i64,
+    opacity: f32,
+) {
+    let (base_w, base_h) = base.dimensions();
+    for (ox, oy, px) in overlay.enumerate_pixels() {
+        let tx = x + ox as i64;
+        let ty = y + oy as i64;
+        if tx < 0 || ty < 0 || tx >= base_w as i64 || ty >= base_h as i64 {
+            continue;
+        }
+        let alpha = ((px[3] as f32 * opacity).round() as u32).min(255);
+        if alpha == 0 {
+            continue;
+        }
+        let dst = base.get_pixel_mut(tx as u32, ty as u32);
+        let inv = 255 - alpha;
+        for channel in 0..3 {
+            dst[channel] =
+                ((px[channel] as u32 * alpha + dst[channel] as u32 * inv + 127) / 255) as u8;
+        }
+        dst[3] = (alpha + (dst[3] as u32 * inv + 127) / 255).min(255) as u8;
+    }
+}
+
+/// Renders ASCII text with the built-in 5×7 bitmap font scaled by `scale`. Lowercase is
+/// mapped to uppercase; unsupported characters render as `?`.
+fn render_text_layer(text: &str, color: [u8; 3], scale: u32) -> image::RgbaImage {
+    let chars: Vec<char> = text.chars().collect();
+    let scale = scale.max(1);
+    let glyph_w = 5 * scale;
+    let glyph_h = 7 * scale;
+    let gap = scale;
+    let width = (chars.len() as u32 * (glyph_w + gap))
+        .saturating_sub(gap)
+        .max(1);
+    let mut image = image::RgbaImage::new(width, glyph_h);
+    for (index, ch) in chars.iter().enumerate() {
+        let rows = glyph_rows(*ch);
+        let origin_x = index as u32 * (glyph_w + gap);
+        for (row_index, bits) in rows.iter().enumerate() {
+            for col in 0..5u32 {
+                if bits & (1 << (4 - col)) == 0 {
+                    continue;
+                }
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let px = origin_x + col * scale + dx;
+                        let py = row_index as u32 * scale + dy;
+                        if px < width && py < glyph_h {
+                            image.put_pixel(
+                                px,
+                                py,
+                                image::Rgba([color[0], color[1], color[2], 255]),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    image
+}
+
+/// Built-in 5×7 bitmap glyphs (5 low bits per row, bit 4 = leftmost column).
+fn glyph_rows(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        ' ' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '"' => [0x0A, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00],
+        '#' => [0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A],
+        '%' => [0x11, 0x12, 0x04, 0x04, 0x08, 0x09, 0x11],
+        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '*' => [0x00, 0x04, 0x15, 0x0E, 0x15, 0x04, 0x00],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x06, 0x04, 0x08],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
+        '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
+        '1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        '2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
+        '3' => [0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E],
+        '4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
+        '5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
+        '6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
+        '7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
+        '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
+        '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
+        ':' => [0x00, 0x06, 0x06, 0x00, 0x06, 0x06, 0x00],
+        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+        '=' => [0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00],
+        '>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
+        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        '@' => [0x0E, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0E],
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0E],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '[' => [0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E],
+        '\\' => [0x10, 0x08, 0x08, 0x04, 0x02, 0x02, 0x01],
+        ']' => [0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E],
+        '^' => [0x04, 0x0A, 0x11, 0x00, 0x00, 0x00, 0x00],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+        '`' => [0x08, 0x04, 0x02, 0x00, 0x00, 0x00, 0x00],
+        '{' => [0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02],
+        '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        '}' => [0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08],
+        '~' => [0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00],
+        _ => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
     }
 }
 
@@ -687,7 +1263,7 @@ fn staging_dirs(plan: &Plan) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for op in &plan.operations {
         let dest = match op.op.as_str() {
-            "convert" | "resize" | "copy" => op.out.as_deref(),
+            "convert" | "resize" | "copy" | "watermark" => op.out.as_deref(),
             "rename" => op.to.as_deref(),
             _ => None,
         };
@@ -1200,6 +1776,7 @@ mod tests {
                     from: None,
                     to: None,
                     size: None,
+                    watermark: None,
                 },
                 Operation {
                     op: "resize".into(),
@@ -1208,6 +1785,7 @@ mod tests {
                     from: None,
                     to: None,
                     size: Some(4),
+                    watermark: None,
                 },
                 Operation {
                     op: "resize".into(),
@@ -1216,6 +1794,7 @@ mod tests {
                     from: None,
                     to: None,
                     size: Some(4),
+                    watermark: None,
                 },
             ],
         };
@@ -1261,6 +1840,7 @@ mod tests {
             from: None,
             to: None,
             size: Some(4),
+            watermark: None,
         };
         let dup = dir.join("dup.jpg");
         let plan = Plan {
@@ -1331,6 +1911,7 @@ mod tests {
                     from: None,
                     to: None,
                     size: None,
+                    watermark: None,
                 },
                 Operation {
                     op: "resize".into(),
@@ -1339,6 +1920,7 @@ mod tests {
                     from: None,
                     to: None,
                     size: Some(4),
+                    watermark: None,
                 },
             ],
         };
@@ -1552,6 +2134,7 @@ mod tests {
                 from: Some(from.display().to_string()),
                 to: Some(to.display().to_string()),
                 size: None,
+                watermark: None,
             }],
         };
         let refused = run_batch_plan_with_options(
@@ -1592,6 +2175,7 @@ mod tests {
             from: None,
             to: None,
             size,
+            watermark: None,
         };
         let plan = Plan {
             operations: vec![
@@ -1710,6 +2294,7 @@ mod tests {
                 from: None,
                 to: None,
                 size: None,
+                watermark: None,
             }],
         };
 
@@ -1756,11 +2341,200 @@ mod tests {
                 from: None,
                 to: None,
                 size: None,
+                watermark: None,
             }],
         };
         let refused = run_batch_plan(&self_copy, true, Profile::Default);
         assert_eq!(refused.results[0].status, "error");
         assert_eq!(fs::read(&src).unwrap(), changed);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn watermark_text_and_image_dry_run_success_and_validation_failures() {
+        let dir = temp_dir("watermark");
+        let src = dir.join("in.png");
+        image::RgbImage::from_pixel(64, 48, image::Rgb([20, 40, 60]))
+            .save(&src)
+            .unwrap();
+        let overlay_path = dir.join("overlay.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255]))
+            .save(&overlay_path)
+            .unwrap();
+
+        // Text watermark: dry-run validates without writing, apply blends green text.
+        let text_out = dir.join("text.png");
+        let plan_text = serde_json::json!({ "operations": [{
+            "op": "watermark",
+            "path": src,
+            "out": text_out,
+            "watermark": {
+                "text": "Hi",
+                "anchor": "bottom-right",
+                "opacity": 1.0,
+                "color": "#00ff00",
+                "scale": 2
+            }
+        }] });
+        let plan = parse_plan(&plan_text.to_string()).unwrap();
+        let dry = run_batch_plan(&plan, false, Profile::Default);
+        assert!(dry.dry_run);
+        assert!(!dry.had_errors(), "{:?}", dry.results);
+        assert_eq!(dry.results[0].status, "planned");
+        let detail = dry.results[0].detail.as_deref().unwrap();
+        assert!(detail.contains("watermark text 'Hi'"), "{detail}");
+        assert!(!text_out.exists(), "dry run must not write files");
+
+        let applied = run_batch_plan(&plan, true, Profile::Default);
+        assert!(!applied.had_errors(), "{:?}", applied.results);
+        assert_eq!(applied.results[0].status, "ok");
+        let out_img = image::open(&text_out).unwrap().to_rgb8();
+        assert_eq!((out_img.width(), out_img.height()), (64, 48));
+        assert!(
+            out_img
+                .pixels()
+                .any(|p| p[0] < 120 && p[1] > 100 && p[2] < 120),
+            "green watermark text must be blended into the image"
+        );
+        assert_eq!(
+            out_img.get_pixel(0, 0),
+            &image::Rgb([20, 40, 60]),
+            "pixels outside the anchored watermark stay untouched"
+        );
+
+        // JPEG output also works through the same staging path.
+        let jpeg_out = dir.join("text.jpg");
+        let jpeg_plan = parse_plan(
+            &serde_json::json!({ "operations": [{
+                "op": "watermark",
+                "path": src,
+                "out": jpeg_out,
+                "watermark": { "text": "Hi", "opacity": 0.8 }
+            }] })
+            .to_string(),
+        )
+        .unwrap();
+        let jpeg_applied = run_batch_plan(&jpeg_plan, true, Profile::Default);
+        assert_eq!(
+            jpeg_applied.results[0].status, "ok",
+            "{:?}",
+            jpeg_applied.results
+        );
+        assert_eq!(image::open(&jpeg_out).unwrap().width(), 64);
+
+        // Overlay image with explicit position and resized longest edge.
+        let image_out = dir.join("overlay_out.png");
+        let plan_image = parse_plan(
+            &serde_json::json!({ "operations": [{
+                "op": "watermark",
+                "path": src,
+                "out": image_out,
+                "watermark": {
+                    "image": overlay_path,
+                    "position": { "x": 10, "y": 12 },
+                    "opacity": 1.0,
+                    "size": 16
+                }
+            }] })
+            .to_string(),
+        )
+        .unwrap();
+        let image_applied = run_batch_plan(&plan_image, true, Profile::Default);
+        assert_eq!(
+            image_applied.results[0].status, "ok",
+            "{:?}",
+            image_applied.results
+        );
+        let composed = image::open(&image_out).unwrap().to_rgb8();
+        assert_eq!(composed.get_pixel(10, 12), &image::Rgb([255, 0, 0]));
+        assert_eq!(composed.get_pixel(25, 27), &image::Rgb([255, 0, 0]));
+        assert_eq!(composed.get_pixel(9, 12), &image::Rgb([20, 40, 60]));
+        assert_eq!(composed.get_pixel(26, 12), &image::Rgb([20, 40, 60]));
+
+        // Validation failures are reported per operation without writing anything.
+        let bad_cases = [
+            (
+                serde_json::json!({
+                    "op": "watermark", "path": src, "out": dir.join("bad1.png"),
+                    "watermark": { "text": "x", "image": overlay_path }
+                }),
+                "not both",
+            ),
+            (
+                serde_json::json!({
+                    "op": "watermark", "path": src, "out": dir.join("bad2.png"),
+                    "watermark": {}
+                }),
+                "requires 'text' or 'image'",
+            ),
+            (
+                serde_json::json!({
+                    "op": "watermark", "path": src, "out": dir.join("bad3.png"),
+                    "watermark": { "text": "x", "opacity": 1.5 }
+                }),
+                "opacity",
+            ),
+            (
+                serde_json::json!({
+                    "op": "watermark", "path": src, "out": dir.join("bad4.png"),
+                    "watermark": { "text": "x", "anchor": "diagonal" }
+                }),
+                "anchor",
+            ),
+            (
+                serde_json::json!({
+                    "op": "watermark", "path": src, "out": dir.join("bad5.png"),
+                    "watermark": { "text": "x", "color": "red" }
+                }),
+                "colour",
+            ),
+            (
+                serde_json::json!({
+                    "op": "watermark", "path": src, "out": dir.join("bad6.gif"),
+                    "watermark": { "text": "x" }
+                }),
+                "unsupported output format",
+            ),
+            (
+                serde_json::json!({
+                    "op": "watermark", "path": src, "out": dir.join("bad7.png"),
+                    "watermark": { "image": dir.join("missing.png") }
+                }),
+                "overlay image not found",
+            ),
+        ];
+        for (op, needle) in bad_cases {
+            let plan = parse_plan(&serde_json::json!({ "operations": [op] }).to_string()).unwrap();
+            let report = run_batch_plan(&plan, false, Profile::Default);
+            assert_eq!(report.results[0].status, "error", "{needle}");
+            let detail = report.results[0].detail.as_deref().unwrap_or("");
+            assert!(detail.contains(needle), "{needle}: {detail}");
+        }
+
+        // Existing destinations follow the same no-overwrite policy as other ops.
+        let existing = dir.join("existing.png");
+        fs::write(&existing, b"keep").unwrap();
+        let overwrite_plan = parse_plan(
+            &serde_json::json!({ "operations": [{
+                "op": "watermark",
+                "path": src,
+                "out": existing,
+                "watermark": { "text": "x" }
+            }] })
+            .to_string(),
+        )
+        .unwrap();
+        let refused = run_batch_plan(&overwrite_plan, true, Profile::Default);
+        assert_eq!(refused.results[0].status, "error");
+        assert!(
+            refused.results[0]
+                .detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("destination already exists")
+        );
+        assert_eq!(fs::read(&existing).unwrap(), b"keep");
 
         fs::remove_dir_all(&dir).unwrap();
     }

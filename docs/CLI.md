@@ -320,7 +320,7 @@ missing input. Sequential chaining (op A writes X, op B later reads X) is allowe
 unless `--force` is passed (`--force` never permits overwriting an input file or a cross-op
 conflict).
 
-**Staging, retry and journal (M2-16).** `convert`, `resize` and `copy` write to a hidden sibling staging
+**Staging, retry and journal (M2-16).** `convert`, `resize`, `copy` and `watermark` write to a hidden sibling staging
 file named `.peekaboo-tmp-<uuid>.<original-extension>` in the destination directory, fsync it and
 rename it into place; a failed write removes its staging file. Batch staging files are ignored by
 `scan`, `index`, `list` and cache accounting. Replacing an existing destination is only allowed
@@ -337,8 +337,8 @@ otherwise it is kept so `peekaboo batch --resume <journal>` skips completed oper
 continues the rest (failed operations are retried). There is no automatic rollback.
 
 On write runs, `--profile` / `PEEKABOO_PROFILE` selects the `DecodeLimits` and `QuotaManager` for
-`convert` and `resize`, and any item error `detail` plus the stderr summary error include
-`(profile '<name>')`.
+`convert`, `resize` and `watermark`, and any item error `detail` plus the stderr summary error
+include `(profile '<name>')`.
 
 Plan format — `{"operations": [...]}`, where each item is one of:
 
@@ -348,11 +348,28 @@ Plan format — `{"operations": [...]}`, where each item is one of:
 | `rename` | `from`, `to` (must not exist unless `--force`) | rename with the same replace-with-retry policy |
 | `resize` | `path`, `out` (must not exist unless `--force`), `size` (longest edge) | downscale via `core::write_thumbnail_with_profile`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 | `copy` | `path`, `out` (must not exist unless `--force`) | byte-identical file copy (no decode/re-encode), used by `index collections export`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+| `watermark` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`), `watermark` object (below) | composites text or an overlay image onto a decoded copy via `decode_limited` under the selected profile; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+
+**Watermark schema (M3-08).** `watermark` requires exactly one of `text` (printable ASCII, 1–128
+characters, rendered with the built-in 5×7 bitmap font — lowercase is uppercased) or `image`
+(path to a PNG/JPEG overlay, optionally scaled to `size` on its longest edge). Placement is either
+`anchor` (default `bottom-right`) or an explicit top-left pixel `position: {"x": N, "y": N}` which
+overrides `anchor`; `margin` defaults to `16` px. `opacity` is a number in `0.0..=1.0` (default
+`0.6`); text also accepts `color` as `#RRGGBB` or `#RGB` (default `#FFFFFF`) and `scale` in
+`1..=16` (default `2`). Invalid combinations (both `text` and `image`, neither, `scale` on an
+image, `color` on an image, `size` on text, out-of-range opacity/anchor/colour, missing overlay,
+unsupported output format, existing destination without `--force`) are reported as per-item
+`"status": "error"` during dry-run and make the command exit 1 without writing any file.
+Overlay pixels outside the image are clipped; JPEG output flattens alpha.
 
 ```json
 {"operations": [
   {"op": "convert", "path": "a.png", "out": "a.jpg"},
-  {"op": "resize", "path": "a.png", "out": "small.png", "size": 128}
+  {"op": "resize", "path": "a.png", "out": "small.png", "size": 128},
+  {"op": "watermark", "path": "a.png", "out": "marked.png",
+   "watermark": {"text": "Peekaboo", "anchor": "bottom-right", "opacity": 0.75, "color": "#ffffff"}},
+  {"op": "watermark", "path": "a.png", "out": "logo.png",
+   "watermark": {"image": "logo.png", "position": {"x": 12, "y": 12}, "opacity": 0.9, "size": 64}}
 ]}
 ```
 
