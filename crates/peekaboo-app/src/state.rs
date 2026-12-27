@@ -110,6 +110,7 @@ pub enum Command {
     OpenSettings,
     WorkspaceSimple,
     WorkspaceBrowse,
+    WorkspaceWall,
     ToggleSourceTree,
     /// Esc: close transient overlays, cancel an active edit tool or leave immersive
     /// fullscreen. Never quits the application.
@@ -174,15 +175,18 @@ pub enum Workspace {
     Simple,
     /// 浏览: bottom thumbnail strip with folder headers and recursive scope.
     Browse,
+    /// 图墙: 2D virtualised thumbnail wall with index-backed search and views (BRW-01).
+    Wall,
 }
 
 impl Workspace {
-    pub const ALL: [Workspace; 2] = [Self::Simple, Self::Browse];
+    pub const ALL: [Workspace; 3] = [Self::Simple, Self::Browse, Self::Wall];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Simple => "简洁",
             Self::Browse => "浏览",
+            Self::Wall => "图墙",
         }
     }
 
@@ -190,6 +194,7 @@ impl Workspace {
         match self {
             Self::Simple => "simple",
             Self::Browse => "browse",
+            Self::Wall => "wall",
         }
     }
 
@@ -197,6 +202,7 @@ impl Workspace {
         match token {
             "simple" => Some(Self::Simple),
             "browse" => Some(Self::Browse),
+            "wall" => Some(Self::Wall),
             _ => None,
         }
     }
@@ -205,6 +211,7 @@ impl Workspace {
         match self {
             Self::Simple => WorkspaceLayout {
                 tree_visible: false,
+                wall_visible: false,
                 strip_visible: false,
                 strip_position: None,
                 grouping: Grouping::Flat,
@@ -213,8 +220,17 @@ impl Workspace {
             },
             Self::Browse => WorkspaceLayout {
                 tree_visible: true,
+                wall_visible: false,
                 strip_visible: true,
                 strip_position: Some(StripPosition::Bottom),
+                grouping: Grouping::ByFolder,
+                scan_scope: Some(ScanScope::Recursive),
+            },
+            Self::Wall => WorkspaceLayout {
+                tree_visible: true,
+                wall_visible: true,
+                strip_visible: false,
+                strip_position: None,
                 grouping: Grouping::ByFolder,
                 scan_scope: Some(ScanScope::Recursive),
             },
@@ -227,6 +243,8 @@ impl Workspace {
 pub struct WorkspaceLayout {
     /// Left source-navigation folder tree (BRW-02).
     pub tree_visible: bool,
+    /// 2D virtualised thumbnail wall replaces the single-image canvas (BRW-01).
+    pub wall_visible: bool,
     pub strip_visible: bool,
     /// `None` keeps the user's current strip dock position.
     pub strip_position: Option<StripPosition>,
@@ -293,6 +311,14 @@ impl OverlayInputs {
                 zoom_pill: self.has_image,
                 preview_badge: false,
                 error_strip: self.has_error,
+                shortcut_hint: false,
+            },
+            Some(Workspace::Wall) => OverlayPlan {
+                // 图墙: the virtualised wall owns the canvas; no floating image overlays.
+                chrome_visible,
+                zoom_pill: false,
+                preview_badge: false,
+                error_strip: false,
                 shortcut_hint: false,
             },
             None => OverlayPlan {
@@ -698,6 +724,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         key: "⌥2",
         label: "浏览工作区",
         command: Command::WorkspaceBrowse,
+    },
+    Shortcut {
+        key: "⌥3",
+        label: "图墙工作区",
+        command: Command::WorkspaceWall,
     },
     Shortcut {
         key: "⌥T",
@@ -1710,6 +1741,7 @@ impl ShellState {
             | Command::OpenSettings
             | Command::WorkspaceSimple
             | Command::WorkspaceBrowse
+            | Command::WorkspaceWall
             | Command::ToggleSourceTree => return false,
             Command::ToggleSidebar => {
                 self.toggle_sidebar();
@@ -1867,6 +1899,7 @@ impl ShellState {
             | Command::OpenSettings
             | Command::WorkspaceSimple
             | Command::WorkspaceBrowse
+            | Command::WorkspaceWall
             | Command::ToggleSourceTree
             | Command::Dismiss
             | Command::Quit => unreachable!("handled above"),
@@ -2621,6 +2654,7 @@ mod tests {
             Command::OpenSettings,
             Command::WorkspaceSimple,
             Command::WorkspaceBrowse,
+            Command::WorkspaceWall,
             Command::ToggleSourceTree,
             Command::Dismiss,
         ] {

@@ -15,14 +15,17 @@ upscaling/denoising and background removal remain future packs.
 
 | State | Trigger | Behaviour |
 | --- | --- | --- |
-| Declared | `packs.json` present | Read-only; `peekaboo pack list` parses the manifest and reports `installed: true/false` with no network |
+| Declared | `packs.json` present | Read-only; `peekaboo pack list` / `peekaboo pack status` parse the manifest and report `installed`, `available`, `quarantined` and `reason` with no network |
 | Downloaded | `peekaboo pack install <NAME> --allow-writes` or `peekaboo pack run <NAME> --allow-download` | Fetches a single HTTPS payload, verifies SHA-256, installs `<root>/<name>/<version>/<binary>` with mode `0755`; payload is discarded on any failure |
 | Installed locally | `peekaboo pack install <NAME> --allow-writes --from-local <PATH>` | For packs without a `url` (locally built binaries): verifies the source file against `sha256`, copies it into `<root>/<name>/<version>/<binary>` with mode `0755`; no network, source untouched |
 | Running | `pack run` or a host calling `PackSupervisor::call` | Spawned on demand from the digest-verified executable; line-delimited JSON over stdin/stdout; reused while busy; one reply is awaited up to `timeout_secs` (default 30, max 300) |
 | Idle exit | `idle_secs` (default 30, max 3600) without a request | In-process reaper kills the child and joins its reader thread; `Drop` of the supervisor kills all remaining children, so no sidecar outlives its host |
+| Quarantined | 3 crashes within 5 minutes (spawn failure, non-zero exit, broken pipe, timeout or disconnect) | Refuses to launch until an explicit `peekaboo pack reset <NAME>`; `pack status` reports `quarantined: true` with a `reason`, the GUI disables OCR extraction and shows the same reason |
 | Removed | `peekaboo pack remove <NAME> --allow-writes` | Deletes `<root>/<name>` |
 
-Nothing runs at startup; on-disk digest verification happens before every launch.
+Nothing runs at startup; on-disk digest verification happens before every launch. A digest
+mismatch refuses to launch the pack with the structured CLI error `pack_digest_mismatch`
+(never silently re-downloads or runs tampered bytes).
 
 ## Manifest
 
@@ -39,6 +42,7 @@ manifest means zero declared packs.
       "url": "https://example.invalid/peekaboo-ocr-0.1.0",
       "sha256": "<64 lowercase hex characters>",
       "binary": "peekaboo-ocr",
+      "platforms": ["macos", "windows"],
       "args": ["--line-json"],
       "idle_secs": 30,
       "timeout_secs": 120,
@@ -54,12 +58,74 @@ Validation rules enforced by `peekaboo_packs::PackManifest`:
 - `url`: optional; when present, HTTPS only, no whitespace/control characters, no userinfo
   (`@`) or `..`. Omit it for a local-only pack installed via `--from-local`.
 - `sha256`: 64 hex characters; verified against the downloaded or local bytes before installation.
-- `binary`: simple relative filename (no path separators); `args`: at most 16 control-free strings.
+- `binary`: a single relative filename inside the installed pack directory, 1–128 ASCII letters,
+  digits, `.`, `_` or `-`. Absolute paths, `/` or `\` separators, `:` drive prefixes, `..`
+  traversal, a trailing `.` and non-native executable extensions are rejected: on macOS/Linux
+  `.exe`, `.bat`, `.cmd`, `.ps1`, `.dll`, `.sh`, `.py`, `.js`, `.jar`, `.app` and similar script
+  or foreign binaries are refused; on Windows the name must end with `.exe` and may not hide a
+  script extension before it (e.g. `tool.sh.exe`). When omitted, it defaults to the pack name
+  (`<name>.exe` on Windows).
+- `platforms`: optional list of host tokens (`macos`, `windows`, `linux`); omitted or empty
+  means every platform. Unknown tokens and duplicates are rejected. A pack that does not list
+  the current host stays installed but reports `available: false` with a reason instead of
+  being launched (`pack_unsupported`).
+- `args`: at most 16 control-free strings.
 - `idle_secs`: `1..=3600` (default 30); `timeout_secs`: `1..=300` (default 30). No duplicate names.
 
 Storage root: `PEEKABOO_PACKS_DIR`, otherwise macOS
 `~/Library/Application Support/Peekaboo/packs`, Windows `%LOCALAPPDATA%\Peekaboo\packs`,
 Linux `$XDG_DATA_HOME/peekaboo/packs` (or `~/.local/share/peekaboo/packs`).
+
+## Capability status and crash quarantine (M4-06)
+
+`peekaboo pack status [NAME] [--manifest PATH]` reports one entry per declared pack without
+network access, downloads or process spawn:
+
+```json
+{
+  "schema_version": 1,
+  "root": "/Users/me/Library/Application Support/Peekaboo/packs",
+  "manifest": "/Users/me/Library/Application Support/Peekaboo/packs/packs.json",
+  "platform": "macos",
+  "packs": [
+    {
+      "name": "ocr",
+      "version": "0.1.0",
+      "platform": "macos",
+      "installed": true,
+      "available": true,
+      "quarantined": false,
+      "path": "…/ocr/0.1.0/peekaboo-ocr",
+      "sha256": "…",
+      "idle_secs": 15,
+      "timeout_secs": 120,
+      "downloadable": false,
+      "description": "Optional local OCR sidecar"
+    }
+  ]
+}
+```
+
+`available` is true only when the binary is installed with a matching digest, the pack supports
+the current host platform and it is not quarantined. `reason` is omitted when available and
+otherwise explains why (`not installed`, unsupported platform, or the quarantine reason).
+`peekaboo pack list` reports the same fields.
+
+Crash-loop quarantine:
+
+- A sidecar that fails **3 times within 5 minutes** (spawn failure, non-zero exit, broken pipe,
+  timeout or protocol disconnect) is marked `quarantined: true`. `PackStore::resolve`,
+  `PackSupervisor::call`, `peekaboo pack run` and the MCP/CLI/GUI OCR paths refuse to launch it
+  until the operator runs `peekaboo pack reset <NAME>`.
+- State lives in `<pack store root>/quarantine/<name>.json` (`schema_version: 1`, `name`,
+  `crashes` Unix timestamps inside the window, `quarantined`, optional `reason`, `updated_secs`)
+  and is written atomically. The CLI, `peekaboo-packs` and the GUI share the file directly; the
+  MCP server mirrors the same format without linking the packs crate, so all surfaces agree on
+  the state.
+- `peekaboo pack reset <NAME>` deletes only that quarantine record (returns `reset: true/false`)
+  and never touches installed pack files or the manifest.
+- Quarantine failures use the structured CLI code `pack_quarantined`; a pinned digest mismatch
+  uses `pack_digest_mismatch`; an unsupported platform uses `pack_unsupported`.
 
 ## Sidecar protocol
 
@@ -207,4 +273,6 @@ peekaboo pack run ocr --request '{"op":"ocr","path":"photo.jpg"}'
 runtime/GC/WebView/JS/model-weight crate, and that no Rust source contains telemetry
 or update-check markers. `cargo test -p peekaboo-packs` runs a real child-process
 lifecycle test covering on-demand download, digest check, request reuse, idle exit,
-respawn and shutdown.
+respawn and shutdown, plus crash-loop quarantine until reset; `peekaboo-packs` unit tests
+cover executable path traversal and non-native extension rejection, and the CLI tests cover
+`pack status`, `pack reset` and a digest mismatch refusal.

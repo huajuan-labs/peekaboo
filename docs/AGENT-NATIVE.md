@@ -35,11 +35,11 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache; optional `region` must contain the point, `profile` optional (`core::pick_color_region_with_profile`) |
 | `exif` | yes | EXIF entries from JPEG APP1 header without pixel decode; empty `entries` when absent/non-JPEG (`core::read_exif`) |
 | `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile` (`core::histogram_file_region_with_profile`) |
-| `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed |
+| `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed, and is omitted from `tools/list` and refused with `pack_quarantined` while crash-loop quarantine is active |
 | `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
 | `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
-| `batch` | **no** | runs a `convert`/`rename`/`resize`/`copy` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
+| `batch` | **no** | runs a `convert`/`rename`/`resize`/`copy`/`watermark` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
 | `browse_groups` | yes | group live index records (IDX-04) by `directory` (default) or `capture-date` / `format` / `resolution` / `camera` / `tags`, with per-group counts, bytes and overlay facets; `index` optional |
 | `collections` | yes | list virtual collections stored in the index, or show one collection's member paths (`name` optional); collections reference indexed paths only and never copy, move or rename files |
 | `collection_edit` | **no** | `action` = `create` / `add` / `remove` / `delete` on a virtual collection in the index (`name`, `paths` for create/add/remove, `index` optional); edits only the rebuildable index file, never user images; disabled unless `--allow-writes` |
@@ -93,6 +93,16 @@ uses the same discovery. When no sidecar is installed the call returns a structu
 `is_error` naming the sidecar and `PEEKABOO_OCR_BIN`. The pack lifecycle
 (`peekaboo pack`, explicit local `--from-local` install or `--allow-download` for `url`
 packs, SHA-256 verification, idle shutdown) is implemented in M4-04 — [PACKS.md](PACKS.md).
+
+**Crash-loop quarantine (M4-06).** The MCP server mirrors the shared quarantine record
+`<pack store root>/quarantine/ocr.json` written by `peekaboo-packs` and the CLI/GUI. Three
+OCR sidecar crashes (spawn failure or non-zero exit) within five minutes quarantine `ocr`:
+`tools/list` omits the `ocr` tool so agents cannot call into the crash loop, and a direct
+`ocr` call returns `is_error: true` with structured JSON `{"error":{"code":"pack_quarantined",
+"message":…},"schema_version":1}` naming `peekaboo pack reset ocr`. The state persists until
+that explicit reset. Manifest executable path validation and platform gating are enforced by
+`peekaboo-packs` and mirrored by the GUI pack list (`available` / `quarantined` / `reason`);
+the MCP server never links `peekaboo-packs`.
 
 ## Agent skill
 

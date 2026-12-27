@@ -56,6 +56,21 @@ pub enum PackCommand {
         #[arg(long)]
         allow_writes: bool,
     },
+    /// Report per-pack capability status: available, version, platform, quarantine and reason.
+    Status {
+        /// Only report this pack
+        name: Option<String>,
+        /// Override the pack manifest path
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+    },
+    /// Clear the crash history / quarantine flag of a pack (never touches pack files).
+    Reset {
+        name: String,
+        /// Override the pack manifest path
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+    },
 }
 
 fn open_store(manifest: Option<PathBuf>) -> Result<PackStore, Box<dyn Error>> {
@@ -169,18 +184,18 @@ pub fn run_pack(command: PackCommand, compact: bool) -> Result<(), Box<dyn Error
             } else {
                 false
             };
-            let resolved = store.resolve(&name).map_err(|err| {
-                let code = if err.contains("not installed") || err.contains("digest mismatch") {
-                    "pack_missing"
+            let resolved = store
+                .resolve(&name)
+                .map_err(|err| CliError::boxed(resolve_error_code(&err), err))?;
+            let supervisor = PackSupervisor::with_quarantine_root(store.root());
+            let response = supervisor.call(&resolved, &request).map_err(|err| {
+                let code = if err.contains("is quarantined") {
+                    "pack_quarantined"
                 } else {
-                    "pack_download_error"
+                    "pack_error"
                 };
                 CliError::boxed(code, err)
             })?;
-            let supervisor = PackSupervisor::new();
-            let response = supervisor
-                .call(&resolved, &request)
-                .map_err(|err| CliError::boxed("pack_error", err))?;
             emit(
                 &json!({
                     "pack": name,
@@ -210,6 +225,57 @@ pub fn run_pack(command: PackCommand, compact: bool) -> Result<(), Box<dyn Error
                 .map_err(|err| CliError::boxed("io_error", err))?;
             emit(&json!({ "name": name, "removed": removed }), !compact);
         }
+        PackCommand::Status { name, manifest } => {
+            let store = open_store(manifest)?;
+            let mut packs = store
+                .list()
+                .map_err(|err| CliError::boxed("invalid_argument", err))?;
+            if let Some(name) = name {
+                packs.retain(|pack| pack.name == name);
+                if packs.is_empty() {
+                    return Err(CliError::boxed(
+                        "pack_not_found",
+                        format!(
+                            "pack '{name}' is not declared in '{}'",
+                            store.manifest_path().display()
+                        ),
+                    ));
+                }
+            }
+            emit(
+                &json!({
+                    "root": store.root().display().to_string(),
+                    "manifest": store.manifest_path().display().to_string(),
+                    "platform": std::env::consts::OS,
+                    "packs": packs
+                }),
+                !compact,
+            );
+        }
+        PackCommand::Reset { name, manifest } => {
+            let store = open_store(manifest)?;
+            peekaboo_packs::validate_name(&name)
+                .map_err(|err| CliError::boxed("invalid_argument", err))?;
+            let reset = store
+                .reset_quarantine(&name)
+                .map_err(|err| CliError::boxed("io_error", err))?;
+            emit(&json!({ "name": name, "reset": reset }), !compact);
+        }
     }
     Ok(())
+}
+
+/// Maps a `PackStore::resolve` error to the structured CLI error code.
+fn resolve_error_code(err: &str) -> &'static str {
+    if err.contains("is quarantined") {
+        "pack_quarantined"
+    } else if err.contains("digest mismatch") {
+        "pack_digest_mismatch"
+    } else if err.contains("not supported on") {
+        "pack_unsupported"
+    } else if err.contains("not installed") {
+        "pack_missing"
+    } else {
+        "pack_download_error"
+    }
 }

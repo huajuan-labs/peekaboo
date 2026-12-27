@@ -10,7 +10,7 @@ Status: M0/M1/M2/M3/M4. Nineteen subcommands exist today, all emitting JSON on s
 - **Every JSON object carries `schema_version` (currently `1`).** Field names are stable; changes are additive within a minor version. The shared header metadata object is [Image Info Schema v1](#image-info-schema-v1) (`peekaboo-image-info-v1`), defined once in `peekaboo-core::info_schema` and emitted identically by `peekaboo info`, MCP `image_info` and index L1 records; the GUI info sidebar renders the same object. Adding fields bumps the minor version (`1.1`, `1.2`, …); removing or renaming fields bumps the major version (`2.0`) and is listed in [CHANGELOG.md](../CHANGELOG.md).
 - **Legacy `ImageInfo` objects** (flat `width`, `height`, `color_type`, `bytes`) remain in `compare`, `watch` and `prepare` payloads for compatibility; they are not part of Image Info Schema v1.
 - **stderr carries diagnostics as structured error JSON.** On a runtime failure the process prints `{"schema_version":1,"error":{"code":"<code>","message":"<text>"}}` to stderr and exits with code 1; stdout stays empty. Argument-parse errors from clap exit 2 with plain text.
-  - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_error`, `error` (fallback).
+  - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_quarantined`, `pack_digest_mismatch`, `pack_unsupported`, `pack_error`, `error` (fallback).
   - `unsupported_format` errors also carry `"format"` (e.g. `"HEIC"`).
 - **No pixel data is decoded unless the command says so.** `info`, `list`, `budget` and `scan` at L0/L1 are header-only; `compare` and `pick-color` stream non-interlaced PNG and baseline JPEG bands through `RowStream` under `DecodeLimits` and `QuotaManager` `decode_buffers` reservations. `scan` decodes pixels only when its opt-in L2 layer is requested (JPEG scaled IDCT; PNG full decode is the one documented exception to hard rule 1).
 - **Memory profile on pixel commands:** `compare`, `pick-color`, `histogram`, `thumb` and `batch` accept `--profile lean|default|roomy`, or `PEEKABOO_PROFILE` when the flag is omitted (`--profile` wins over the env var; default is `default`). An unknown name exits 1 with `invalid_argument` naming the offending value and source (`--profile` or `PEEKABOO_PROFILE`). Errors from profile-aware operations append `(profile '<name>')` to the message while keeping their normal machine code (`io_error`, `limit_error`, `decode_error`, or `error` for `pick-color` out-of-bounds); `batch --allow-writes` / `batch --apply` / `batch --resume` item error details and the summary error name the profile too.
@@ -348,7 +348,7 @@ missing input. Sequential chaining (op A writes X, op B later reads X) is allowe
 unless `--force` is passed (`--force` never permits overwriting an input file or a cross-op
 conflict).
 
-**Staging, retry and journal (M2-16).** `convert`, `resize` and `copy` write to a hidden sibling staging
+**Staging, retry and journal (M2-16).** `convert`, `resize`, `copy` and `watermark` write to a hidden sibling staging
 file named `.peekaboo-tmp-<uuid>.<original-extension>` in the destination directory, fsync it and
 rename it into place; a failed write removes its staging file. Batch staging files are ignored by
 `scan`, `index`, `list` and cache accounting. Replacing an existing destination is only allowed
@@ -365,8 +365,8 @@ otherwise it is kept so `peekaboo batch --resume <journal>` skips completed oper
 continues the rest (failed operations are retried). There is no automatic rollback.
 
 On write runs, `--profile` / `PEEKABOO_PROFILE` selects the `DecodeLimits` and `QuotaManager` for
-`convert` and `resize`, and any item error `detail` plus the stderr summary error include
-`(profile '<name>')`.
+`convert`, `resize` and `watermark`, and any item error `detail` plus the stderr summary error
+include `(profile '<name>')`.
 
 Plan format — `{"operations": [...]}`, where each item is one of:
 
@@ -376,11 +376,28 @@ Plan format — `{"operations": [...]}`, where each item is one of:
 | `rename` | `from`, `to` (must not exist unless `--force`) | rename with the same replace-with-retry policy |
 | `resize` | `path`, `out` (must not exist unless `--force`), `size` (longest edge) | downscale via `core::write_thumbnail_with_profile`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 | `copy` | `path`, `out` (must not exist unless `--force`) | byte-identical file copy (no decode/re-encode), used by `index collections export`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+| `watermark` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`), `watermark` object (below) | composites text or an overlay image onto a decoded copy via `decode_limited` under the selected profile; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+
+**Watermark schema (M3-08).** `watermark` requires exactly one of `text` (printable ASCII, 1–128
+characters, rendered with the built-in 5×7 bitmap font — lowercase is uppercased) or `image`
+(path to a PNG/JPEG overlay, optionally scaled to `size` on its longest edge). Placement is either
+`anchor` (default `bottom-right`) or an explicit top-left pixel `position: {"x": N, "y": N}` which
+overrides `anchor`; `margin` defaults to `16` px. `opacity` is a number in `0.0..=1.0` (default
+`0.6`); text also accepts `color` as `#RRGGBB` or `#RGB` (default `#FFFFFF`) and `scale` in
+`1..=16` (default `2`). Invalid combinations (both `text` and `image`, neither, `scale` on an
+image, `color` on an image, `size` on text, out-of-range opacity/anchor/colour, missing overlay,
+unsupported output format, existing destination without `--force`) are reported as per-item
+`"status": "error"` during dry-run and make the command exit 1 without writing any file.
+Overlay pixels outside the image are clipped; JPEG output flattens alpha.
 
 ```json
 {"operations": [
   {"op": "convert", "path": "a.png", "out": "a.jpg"},
-  {"op": "resize", "path": "a.png", "out": "small.png", "size": 128}
+  {"op": "resize", "path": "a.png", "out": "small.png", "size": 128},
+  {"op": "watermark", "path": "a.png", "out": "marked.png",
+   "watermark": {"text": "Peekaboo", "anchor": "bottom-right", "opacity": 0.75, "color": "#ffffff"}},
+  {"op": "watermark", "path": "a.png", "out": "logo.png",
+   "watermark": {"image": "logo.png", "position": {"x": 12, "y": 12}, "opacity": 0.9, "size": 64}}
 ]}
 ```
 
@@ -433,7 +450,7 @@ byte length on the streaming path or peak tile-cache bytes on the fallback path.
 Exit codes: `0` success, `1` `invalid_argument` for out-of-range options or `io_error` /
 `limit_error` / `decode_error` for the input, `2` usage error.
 
-### `peekaboo pack <list|install|run|remove>` (M4-04)
+### `peekaboo pack <list|install|run|remove|status|reset>` (M4-04 / M4-06)
 
 Opt-in lifecycle for optional AI sidecar packs; see [PACKS.md](PACKS.md). The core
 viewer works fully offline with no packs installed, and no pack is downloaded or
@@ -442,18 +459,25 @@ platform data dir) and the manifest is `PEEKABOO_PACKS_MANIFEST` (or `<root>/pac
 A downloadable pack is an HTTPS single-file payload verified by SHA-256 before
 installation and fetched only with explicit `--allow-download`; a locally built pack
 may omit `url` and be installed with `--from-local PATH`. Bundled packs are local builds
-with no `url`, so the core viewer works fully offline.
+with no `url`, so the core viewer works fully offline. Manifest `binary` values are
+restricted to a single native executable filename inside the pack directory (no absolute
+paths, separators, `..` traversal or script/foreign extensions), and optional `platforms`
+entries gate the pack to `macos` / `windows` / `linux`.
 
 | Subcommand | Result | Opt-in / errors |
 | --- | --- | --- |
-| `pack list [--manifest PATH]` | `{"root":…,"manifest":…,"packs":[{"name","version","installed","path","sha256","idle_secs","timeout_secs","downloadable","description"}],"schema_version":1}` | Read-only and offline; never creates the store or downloads |
-| `pack install <NAME> [--manifest PATH] --allow-writes [--from-local PATH]` | `{"name","version","path","sha256","downloaded","schema_version":1}` (`source` when `--from-local`) | `write_denied` without `--allow-writes`; `pack_not_found` if undeclared; `pack_download_error` on fetch/digest failure; `invalid_argument` for a bad local binary or digest mismatch |
-| `pack run <NAME> --request <JSON> [--manifest PATH] [--allow-download]` | `{"pack","version","downloaded","response":<sidecar JSON>,"schema_version":1}` | `invalid_argument` if `--request` is not a JSON object; `pack_missing` if declared but absent/tampered; `--allow-download` downloads on demand first; `pack_error` on sidecar/protocol failure |
+| `pack list [--manifest PATH]` | `{"root":…,"manifest":…,"packs":[{"name","version","platform","installed","available","quarantined","reason"?,"path","sha256","idle_secs","timeout_secs","downloadable","description"}],"schema_version":1}` | Read-only and offline; never creates the store or downloads |
+| `pack status [NAME] [--manifest PATH]` | `{"root":…,"manifest":…,"platform":<host>,"packs":[<PackStatus>…],"schema_version":1}` | Read-only and offline; reports `available`, `version`, `platform`, `quarantined` and `reason`; `pack_not_found` when `NAME` is undeclared |
+| `pack install <NAME> [--manifest PATH] --allow-writes [--from-local PATH]` | `{"name","version","path","sha256","downloaded","schema_version":1}` (`source` when `--from-local`) | `write_denied` without `--allow-writes`; `pack_not_found` if undeclared; `pack_download_error` on fetch failure; `invalid_argument` for a bad local binary or digest mismatch |
+| `pack run <NAME> --request <JSON> [--manifest PATH] [--allow-download]` | `{"pack","version","downloaded","response":<sidecar JSON>,"schema_version":1}` | `invalid_argument` if `--request` is not a JSON object; `pack_missing` if declared but absent; `pack_digest_mismatch` if installed bytes do not match the pinned SHA-256; `pack_unsupported` on an unsupported host platform; `pack_quarantined` while the crash-loop quarantine is active; `--allow-download` downloads on demand first; `pack_error` on sidecar/protocol failure |
 | `pack remove <NAME> [--manifest PATH] --allow-writes` | `{"name","removed":bool,"schema_version":1}` | `write_denied` without `--allow-writes`; `invalid_argument` for a bad name |
+| `pack reset <NAME> [--manifest PATH]` | `{"name","reset":bool,"schema_version":1}` | Clears only the crash history/quarantine record in `<root>/quarantine/<name>.json`; never touches installed files or the manifest; `invalid_argument` for a bad name |
 
 A sidecar speaks one JSON object per line over stdin/stdout and is killed after
 `idle_secs` (default 30) without requests. A single request waits up to
-`timeout_secs` (default 30, max 300) for a reply. The bundled macOS OCR pack
+`timeout_secs` (default 30, max 300) for a reply. Three crashes within five minutes
+quarantine the pack (spawn failure, non-zero exit, broken pipe, timeout or disconnect)
+until `peekaboo pack reset <NAME>`; the GUI shows the same state and reason. The bundled macOS OCR pack
 uses `timeout_secs: 120` because Vision's first language-model load can take
 longer than 30 s; see [PACKS.md](PACKS.md) and `packs/ocr/build.sh`. The CLI is one-shot, so its sidecar exits
 immediately after the response; long-lived hosts use `peekaboo_packs::PackSupervisor`
@@ -466,7 +490,8 @@ Thin offline alias over an installed OCR sidecar: emits
 `PEEKABOO_OCR_BIN`, `PATH`, then the newest installed `ocr/<version>/peekaboo-ocr`
 (`peekaboo-ocr.exe` on Windows) in the pack store. It never downloads a model,
 spawns a daemon or writes to the image file. When no sidecar is installed it
-returns a structured `pack_missing` error; invalid sidecar output returns
+returns a structured `pack_missing` error; a quarantined sidecar returns
+`pack_quarantined` until `peekaboo pack reset ocr`; invalid sidecar output returns
 `pack_error`. See [PACKS.md](PACKS.md) for per-platform OCR availability.
 
 ### `peekaboo assoc <status|install|remove>` (ASSOC-01)

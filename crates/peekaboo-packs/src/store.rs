@@ -3,13 +3,14 @@
 //! The store is a plain directory of `<name>/<version>/<binary>` files. Nothing is
 //! downloaded, unpacked or executed unless a caller explicitly asks for a pack.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
 use crate::fetch::{Fetcher, install_file, sha256_file};
 use crate::manifest::{PackManifest, PackSpec, validate_name, validate_version};
+use crate::quarantine::QuarantineStore;
 
 pub const PACKS_DIR_ENV: &str = "PEEKABOO_PACKS_DIR";
 pub const PACKS_MANIFEST_ENV: &str = "PEEKABOO_PACKS_MANIFEST";
@@ -19,7 +20,15 @@ pub const PACKS_MANIFEST_ENV: &str = "PEEKABOO_PACKS_MANIFEST";
 pub struct PackStatus {
     pub name: String,
     pub version: String,
+    /// Current host platform token (`macos` / `windows` / `linux`).
+    pub platform: String,
     pub installed: bool,
+    /// True when the pack can be launched right now: installed with a matching digest,
+    /// supported on this platform and not quarantined after a crash loop.
+    pub available: bool,
+    pub quarantined: bool,
+    /// Why the pack is unavailable (`None` when `available` is true).
+    pub reason: Option<String>,
     pub path: Option<String>,
     pub sha256: String,
     pub idle_secs: u64,
@@ -127,34 +136,97 @@ impl PackStore {
         self.root.join(name).join(version)
     }
 
-    /// Lists declared packs and whether each is installed. No network, no process spawn.
-    pub fn list(&self) -> Result<Vec<PackStatus>, String> {
-        Ok(self
-            .manifest()?
-            .packs
-            .iter()
-            .map(|spec| {
-                let binary = self
-                    .installed_path(&spec.name, &spec.version)
-                    .join(spec.binary_name());
-                let installed = binary.is_file()
-                    && sha256_file(&binary).ok().as_deref() == Some(spec.sha256.as_str());
-                PackStatus {
-                    name: spec.name.clone(),
-                    version: spec.version.clone(),
-                    installed,
-                    path: installed.then(|| binary.display().to_string()),
-                    sha256: spec.sha256.clone(),
-                    idle_secs: spec.idle_secs(),
-                    timeout_secs: spec.timeout_secs(),
-                    downloadable: spec.url.is_some(),
-                    description: spec.description.clone(),
-                }
-            })
-            .collect())
+    /// Quarantine state handle rooted at this store.
+    pub fn quarantine(&self) -> QuarantineStore {
+        QuarantineStore::new(&self.root)
     }
 
-    /// Resolves an installed pack for the supervisor, verifying its digest first.
+    /// Clears the crash history / quarantine flag for `name`. Returns whether a record
+    /// existed. Never touches installed pack files or the manifest.
+    pub fn reset_quarantine(&self, name: &str) -> Result<bool, String> {
+        self.quarantine().reset(name)
+    }
+
+    /// Installed binary path for `spec`, validated to stay inside the pack directory
+    /// (single relative filename, no traversal, native executable extension; M4-06).
+    pub fn binary_path(&self, spec: &PackSpec) -> Result<PathBuf, String> {
+        spec.validate()?;
+        let dir = self.installed_path(&spec.name, &spec.version);
+        let name = spec.binary_name();
+        let path = dir.join(&name);
+        let escapes = Path::new(&name)
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)));
+        if escapes || !path.starts_with(&dir) {
+            return Err(format!(
+                "pack '{}' binary '{}' escapes its pack directory",
+                spec.name, name
+            ));
+        }
+        Ok(path)
+    }
+
+    /// Lists declared packs and whether each is installed, available or quarantined.
+    /// No network, no process spawn.
+    pub fn list(&self) -> Result<Vec<PackStatus>, String> {
+        let platform = std::env::consts::OS;
+        let quarantine = self.quarantine();
+        let mut statuses = Vec::new();
+        for spec in &self.manifest()?.packs {
+            let binary = self.binary_path(spec)?;
+            let exists = binary.is_file();
+            let actual = if exists {
+                sha256_file(&binary).ok()
+            } else {
+                None
+            };
+            let digest_ok = actual.as_deref() == Some(spec.sha256.as_str());
+            let installed = digest_ok;
+            let quarantine_reason = quarantine.quarantine_reason(&spec.name)?;
+            let quarantined = quarantine_reason.is_some();
+            let supported = spec.supports_platform(platform);
+            let available = installed && supported && !quarantined;
+            let reason = if !supported {
+                Some(format!(
+                    "not supported on {platform} (declared for {})",
+                    spec.platforms.join(", ")
+                ))
+            } else if let Some(reason) = &quarantine_reason {
+                Some(reason.clone())
+            } else if !exists {
+                Some("not installed".to_string())
+            } else if !digest_ok {
+                Some(format!(
+                    "digest mismatch: expected {}, found {}",
+                    spec.sha256,
+                    actual.as_deref().unwrap_or("unreadable")
+                ))
+            } else {
+                None
+            };
+            statuses.push(PackStatus {
+                name: spec.name.clone(),
+                version: spec.version.clone(),
+                platform: platform.to_string(),
+                installed,
+                available,
+                quarantined,
+                reason,
+                path: installed.then(|| binary.display().to_string()),
+                sha256: spec.sha256.clone(),
+                idle_secs: spec.idle_secs(),
+                timeout_secs: spec.timeout_secs(),
+                downloadable: spec.url.is_some(),
+                description: spec.description.clone(),
+            });
+        }
+        Ok(statuses)
+    }
+
+    /// Resolves an installed pack for the supervisor, verifying its digest and that it is
+    /// not quarantined first. Errors use distinct prefixes the CLI maps to structured
+    /// codes: `not installed` → `pack_missing`, `digest mismatch` → `pack_digest_mismatch`,
+    /// `quarantined` → `pack_quarantined`, `not supported on` → `pack_unsupported`.
     pub fn resolve(&self, name: &str) -> Result<ResolvedPack, String> {
         let manifest = self.manifest()?;
         let spec = manifest.find(name).ok_or_else(|| {
@@ -163,9 +235,14 @@ impl PackStore {
                 self.manifest_path.display()
             )
         })?;
-        let path = self
-            .installed_path(name, &spec.version)
-            .join(spec.binary_name());
+        let platform = std::env::consts::OS;
+        if !spec.supports_platform(platform) {
+            return Err(format!(
+                "pack '{name}' is not supported on {platform} (declared for {})",
+                spec.platforms.join(", ")
+            ));
+        }
+        let path = self.binary_path(spec)?;
         if !path.is_file() {
             return Err(format!(
                 "pack '{name}' is not installed; run 'peekaboo pack install --allow-writes {name}'"
@@ -177,6 +254,9 @@ impl PackStore {
                 "pack '{name}' digest mismatch (expected {}, found {actual}); reinstall it",
                 spec.sha256
             ));
+        }
+        if let Some(reason) = self.quarantine().quarantine_reason(name)? {
+            return Err(format!("pack '{name}' is quarantined: {reason}"));
         }
         Ok(ResolvedPack {
             name: spec.name.clone(),
@@ -197,9 +277,7 @@ impl PackStore {
                 self.manifest_path.display()
             )
         })?;
-        let binary = self
-            .installed_path(name, &spec.version)
-            .join(spec.binary_name());
+        let binary = self.binary_path(spec)?;
         if binary.is_file() && sha256_file(&binary).ok().as_deref() == Some(spec.sha256.as_str()) {
             return Ok(InstallResult {
                 name: spec.name.clone(),
@@ -252,7 +330,10 @@ impl PackStore {
             std::fs::create_dir_all(&dir).map_err(|err| {
                 format!("cannot create pack directory '{}': {err}", dir.display())
             })?;
-            let dest = dir.join(spec.binary_name());
+            let dest = self.binary_path(spec)?;
+            std::fs::create_dir_all(&dir).map_err(|err| {
+                format!("cannot create pack directory '{}': {err}", dir.display())
+            })?;
             install_file(&tmp, &dest)?;
             Ok(dest)
         })();
@@ -297,7 +378,7 @@ impl PackStore {
             std::fs::create_dir_all(&dir).map_err(|err| {
                 format!("cannot create pack directory '{}': {err}", dir.display())
             })?;
-            let dest = dir.join(spec.binary_name());
+            let dest = self.binary_path(spec)?;
             install_file(&tmp, &dest)?;
             Ok(dest)
         })();
@@ -336,6 +417,14 @@ mod tests {
         }
     }
 
+    fn binary_file_name() -> &'static str {
+        if cfg!(target_os = "windows") {
+            "peekaboo-ocr.exe"
+        } else {
+            "peekaboo-ocr"
+        }
+    }
+
     fn spec(payload: &[u8]) -> PackSpec {
         let mut state = crate::fetch::Sha256::new();
         state.update(payload);
@@ -345,7 +434,8 @@ mod tests {
             version: "0.1.0".into(),
             url: Some("https://example.invalid/peekaboo-ocr".into()),
             sha256: digest,
-            binary: Some("peekaboo-ocr".into()),
+            binary: Some(binary_file_name().into()),
+            platforms: vec![],
             args: vec![],
             idle_secs: Some(2),
             timeout_secs: None,
@@ -400,7 +490,7 @@ mod tests {
         assert!(!store.list().unwrap()[0].installed);
         let first = store.ensure("ocr", &fetcher).unwrap();
         assert!(first.downloaded);
-        assert!(first.path.ends_with("peekaboo-ocr"));
+        assert!(first.path.ends_with(binary_file_name()));
         assert!(store.list().unwrap()[0].installed);
         assert!(!store.ensure("ocr", &OfflineFetcher).unwrap().downloaded);
         assert_eq!(
@@ -479,6 +569,121 @@ mod tests {
                 .unwrap_err()
                 .contains("SHA-256 mismatch")
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn status_reports_availability_platform_quarantine_and_reason() {
+        let (root, store) = temp_store("status");
+        let payload = b"#!/bin/sh\necho '{}'\n";
+        let mut s = spec(payload);
+        s.url = None;
+        s.platforms = vec!["windows".into()];
+        let manifest = PackManifest {
+            schema_version: 1,
+            packs: vec![s.clone()],
+        };
+        std::fs::write(
+            store.manifest_path(),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        // Declared only for Windows: unavailable on macOS/Linux with a clear reason.
+        let status = &store.list().unwrap()[0];
+        assert_eq!(status.platform, std::env::consts::OS);
+        assert!(!status.installed);
+        assert!(!status.available);
+        assert!(!status.quarantined);
+        let reason = status.reason.as_deref().unwrap();
+        if std::env::consts::OS == "windows" {
+            assert!(reason.contains("not installed"), "{reason}");
+        } else {
+            assert!(reason.contains("not supported on"), "{reason}");
+            assert!(
+                store
+                    .resolve("ocr")
+                    .unwrap_err()
+                    .contains("not supported on")
+            );
+        }
+
+        // Supported on this host: install and check available flips to true.
+        s.platforms = vec![std::env::consts::OS.to_string()];
+        let manifest = PackManifest {
+            schema_version: 1,
+            packs: vec![s.clone()],
+        };
+        std::fs::write(
+            store.manifest_path(),
+            serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let src = root.join("built-ocr");
+        std::fs::write(&src, payload).unwrap();
+        store.install_local(&s, &src).unwrap();
+        let status = &store.list().unwrap()[0];
+        assert!(status.installed);
+        assert!(status.available);
+        assert!(status.reason.is_none());
+        assert!(!status.quarantined);
+
+        // A pinned digest mismatch refuses to launch with a distinct message.
+        std::fs::write(store.binary_path(&s).unwrap(), b"tampered").unwrap();
+        let err = store.resolve("ocr").unwrap_err();
+        assert!(err.contains("digest mismatch"), "{err}");
+        let status = &store.list().unwrap()[0];
+        assert!(!status.available);
+        assert!(
+            status
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("digest mismatch")
+        );
+
+        // Restore the binary, then simulate a crash loop: resolve refuses to launch.
+        std::fs::write(store.binary_path(&s).unwrap(), payload).unwrap();
+        let quarantine = store.quarantine();
+        quarantine.record_crash("ocr", 1_000).unwrap();
+        quarantine.record_crash("ocr", 1_010).unwrap();
+        quarantine.record_crash("ocr", 1_020).unwrap();
+        let err = store.resolve("ocr").unwrap_err();
+        assert!(err.contains("quarantined"), "{err}");
+        assert!(err.contains("peekaboo pack reset ocr"), "{err}");
+        let status = &store.list().unwrap()[0];
+        assert!(status.installed);
+        assert!(!status.available);
+        assert!(status.quarantined);
+        assert!(
+            status
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("peekaboo pack reset ocr")
+        );
+
+        // Explicit reset clears the quarantine and allows launching again.
+        assert!(store.reset_quarantine("ocr").unwrap());
+        assert!(store.resolve("ocr").is_ok());
+        let status = &store.list().unwrap()[0];
+        assert!(status.available);
+        assert!(!status.quarantined);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn binary_path_rejects_traversal_and_absolute_names() {
+        let (root, store) = temp_store("traversal");
+        let mut s = spec(b"x");
+        for bad in ["../escape", "/etc/passwd", "sub/tool", "C:\\tool.exe", ".."] {
+            s.binary = Some(bad.into());
+            assert!(store.binary_path(&s).is_err(), "binary {bad:?}");
+        }
+        s.binary = Some(binary_file_name().into());
+        let path = store.binary_path(&s).unwrap();
+        assert!(path.starts_with(store.root().join("ocr").join("0.1.0")));
+        assert_eq!(path.file_name().unwrap(), binary_file_name());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

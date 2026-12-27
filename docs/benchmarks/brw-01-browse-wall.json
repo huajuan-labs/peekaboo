@@ -1,0 +1,41 @@
+{
+  "columns": 9,
+  "filter_composite_ms_median": 39.198208,
+  "filter_query_ms_median": 66.699834,
+  "fixture_images": 100000,
+  "gate": {
+    "filter_under_100ms": true,
+    "scroll_p95_under_16ms": true
+  },
+  "max_visible_cells": 81,
+  "overscan_rows": 2,
+  "requirement": "BRW-01",
+  "schema_version": 1,
+  "view_group_ms": {
+    "camera": 1351.238458,
+    "folder": 1324.124959,
+    "format": 1360.292875,
+    "resolution": 1296.303375,
+    "tags": 1285.161042,
+    "timeline": 1314.591458
+  },
+  "view_only_ms": {
+    "camera": 4.5253749999999995,
+    "folder": 7.814791999999999,
+    "format": 7.7631250000000005,
+    "resolution": 4.8999999999999995,
+    "tags": 4.487083999999999,
+    "timeline": 19.616542
+  },
+  "viewport_px": [
+    1440.0,
+    900.0
+  ],
+  "wall_scroll_ms_max": 4.2e-05,
+  "wall_scroll_ms_p50": 4.1e-05,
+  "wall_scroll_ms_p95": 4.2e-05,
+  "measured_at": "2026-12-26T10:45:11+00:00",
+  "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+  "commit": "4d10c37",
+  "scope": "Core browsing model only (index metadata, filtering, 6-way grouping and 2D visible-range geometry); no thumbnail decode, no GPU compositing."
+}

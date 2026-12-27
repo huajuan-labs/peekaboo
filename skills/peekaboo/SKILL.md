@@ -29,9 +29,12 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
 - **Budget** — enforced memory caps: `peekaboo budget [--profile lean|default|roomy]` / MCP `budget`.
 - **Opt-in writes** — convert to PNG/JPEG or rename: MCP `convert` / `rename` with
   `--allow-writes`. Never call these unless the user or host explicitly authorised a write.
-- **Optional AI packs (M4-04)** — `peekaboo pack list` is offline and read-only; `install` requires
-  `--allow-writes`, `run` requires an installed pack (or `--allow-download` for on-demand HTTPS
-  download with SHA-256 verification). Never install or download a pack without explicit authorisation.
+- **Optional AI packs (M4-04)** — `peekaboo pack list` / `peekaboo pack status` are offline and
+  read-only; `install` requires `--allow-writes`, `run` requires an installed pack (or
+  `--allow-download` for on-demand HTTPS download with SHA-256 verification). A sidecar that
+  crashes three times in five minutes is quarantined (`pack_quarantined`, omitted from MCP
+  `tools/list` for `ocr`) until `peekaboo pack reset <NAME>`. Never install or download a pack
+  without explicit authorisation.
 
 ## Core rules (read these before calling anything)
 
@@ -46,7 +49,8 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
 4. **stdout is JSON, stderr is structured error JSON.** On failure stdout stays empty and stderr
    is `{"schema_version":1,"error":{"code":…,"message":…}}` with exit code 1 (codes:
    `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `decode_error`, `pack_not_found`,
-   `pack_missing`, `pack_download_error`, `pack_error`, `error`). Every
+   `pack_missing`, `pack_download_error`, `pack_quarantined`, `pack_digest_mismatch`,
+   `pack_unsupported`, `pack_error`, `error`). Every
    subcommand accepts `--json` (before or after the name) for compact output.
 5. **Stable field names + `schema_version: 1`.** Every JSON object carries `schema_version`; changes
    are additive within a minor version.
@@ -62,6 +66,7 @@ peekaboo histogram a.jpg --buckets 32     # 32-bucket RGB + luma counts
 peekaboo budget --profile lean            # enforced caps: lean 96 / default 140 / roomy 256 MB
 peekaboo thumb photo.jpg --size 128 --allow-writes   # -> {"path": "photo_thumb.png"}
 peekaboo pack list                                   # offline, read-only
+peekaboo pack status                                 # available / platform / quarantined / reason
 peekaboo ocr photo.jpg                               # installed OCR sidecar alias
 peekaboo pack run ocr --request '{"op":"ocr","path":"photo.jpg"}'  # installed pack only
 ```

@@ -35,7 +35,7 @@ pub const SORT_MODE_TOKENS: &[&str] = &[
     "pixels",
 ];
 /// Stable on-disk tokens for [`Workspace`].
-pub const WORKSPACE_TOKENS: &[&str] = &["simple", "browse"];
+pub const WORKSPACE_TOKENS: &[&str] = &["simple", "browse", "wall"];
 /// Maximum number of recent files/folders kept in preferences (OPEN-03).
 pub const MAX_RECENT: usize = 12;
 /// Default exponential zoom step in percent (125 = 1.25×, ZOOM-01).
