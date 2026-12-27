@@ -35,9 +35,10 @@ use std::time::{Instant, UNIX_EPOCH};
 use image::{ImageDecoder, ImageReader};
 use serde::{Deserialize, Serialize};
 
-use crate::decode::{DecodeLimits, inspect_limited};
+use crate::decode::{DecodeError, DecodeLimits, inspect_limited};
 use crate::exif::{self, ExifData, Orientation, display_dimensions};
 use crate::formats;
+use crate::info_schema::{ImageInfoV1, image_info_v1_from_parts, image_info_v1_limited};
 use crate::quota::{Category, QuotaManager};
 use crate::strip::is_supported_image_name;
 use crate::thumb::{ThumbnailImage, thumbnail_rgba};
@@ -294,6 +295,10 @@ pub struct L1Entry {
     /// Header read error; the scan continues with the next file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Canonical Image Info Schema v1 record, identical to CLI `info` / MCP `image_info`.
+    /// Boxed to keep `ScanEvent::L1` small on the bounded scan channels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info_v1: Option<Box<ImageInfoV1>>,
 }
 
 impl L1Entry {
@@ -306,6 +311,7 @@ impl L1Entry {
             exif: None,
             optional: false,
             error: Some(message),
+            info_v1: None,
         }
     }
 }
@@ -1138,7 +1144,7 @@ fn l1_worker(
     let mut stats = LayerWorkerStats::default();
     let mut header = Vec::with_capacity(L1_HEADER_BYTES);
     while let Some(task) = recv_task(rx) {
-        match read_l1(&task.path, &mut header, limits) {
+        match read_l1(&task.path, &mut header, limits, task.size, task.mtime_ns) {
             Ok(entry) => {
                 if tx
                     .send(ScanEvent::L1 {
@@ -1325,7 +1331,13 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 }
 
 /// Reads one bounded header buffer and extracts L1 metadata. No pixel data is decoded.
-fn read_l1(path: &Path, header: &mut Vec<u8>, limits: DecodeLimits) -> Result<L1Entry, String> {
+fn read_l1(
+    path: &Path,
+    header: &mut Vec<u8>,
+    limits: DecodeLimits,
+    size: u64,
+    mtime_ns: u64,
+) -> Result<L1Entry, String> {
     let mut file = File::open(path).map_err(|err| format!("open failed: {err}"))?;
     header.clear();
     {
@@ -1349,6 +1361,7 @@ fn read_l1(path: &Path, header: &mut Vec<u8>, limits: DecodeLimits) -> Result<L1
             exif: None,
             optional: true,
             error: None,
+            info_v1: None,
         });
     }
     let exif_data = match exif::read_exif_from_header(header) {
@@ -1362,9 +1375,21 @@ fn read_l1(path: &Path, header: &mut Vec<u8>, limits: DecodeLimits) -> Result<L1
         .as_ref()
         .map(ExifData::orientation)
         .unwrap_or(Orientation::NoTransforms);
+    let raw_orientation = exif_data.as_ref().and_then(ExifData::orientation_value);
     match parse_header(header, limits) {
-        Ok((format, width, height, color_type)) => {
-            let (width, height) = display_dimensions(width, height, orientation);
+        Ok((format, raw_width, raw_height, color_type)) => {
+            let info_v1 = image_info_v1_from_parts(
+                path,
+                format.clone(),
+                raw_width,
+                raw_height,
+                &color_type,
+                raw_orientation,
+                exif_data.as_ref(),
+                size,
+                mtime_ns,
+            );
+            let (width, height) = display_dimensions(raw_width, raw_height, orientation);
             Ok(L1Entry {
                 format,
                 width: Some(width),
@@ -1373,12 +1398,14 @@ fn read_l1(path: &Path, header: &mut Vec<u8>, limits: DecodeLimits) -> Result<L1
                 exif: summary,
                 optional: false,
                 error: None,
+                info_v1: Some(Box::new(info_v1)),
             })
         }
         // Header needed more than L1_HEADER_BYTES (e.g. very large APP segments): fall
         // back to the header-only path (still no pixel data).
         Err(_) if truncated => {
             let info = inspect_limited(path, limits).map_err(|err| err.to_string())?;
+            let info_v1 = image_info_v1_limited(path, limits).ok().map(Box::new);
             Ok(L1Entry {
                 format: info.format,
                 width: Some(info.width),
@@ -1387,9 +1414,10 @@ fn read_l1(path: &Path, header: &mut Vec<u8>, limits: DecodeLimits) -> Result<L1
                 exif: summary,
                 optional: false,
                 error: None,
+                info_v1,
             })
         }
-        Err(message) => Err(message),
+        Err(err) => Err(err.to_string()),
     }
 }
 
@@ -1416,20 +1444,19 @@ fn exif_summary(data: &ExifData) -> Option<ExifSummary> {
 }
 
 /// Parses a header from the in-memory buffer with `image`'s header-only decoder API.
-fn parse_header(bytes: &[u8], limits: DecodeLimits) -> Result<(String, u32, u32, String), String> {
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|err| err.to_string())?;
+pub(crate) fn parse_header(
+    bytes: &[u8],
+    limits: DecodeLimits,
+) -> Result<(String, u32, u32, String), DecodeError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     reader.limits(limits.image_limits());
     let format = reader
         .format()
         .map(|format| format!("{format:?}"))
         .unwrap_or_else(|| "Unknown".to_string());
-    let decoder = reader.into_decoder().map_err(|err| err.to_string())?;
+    let decoder = reader.into_decoder()?;
     let (width, height) = decoder.dimensions();
-    limits
-        .check_dimensions(width, height)
-        .map_err(|err| err.to_string())?;
+    limits.check_dimensions(width, height)?;
     Ok((
         format,
         width,

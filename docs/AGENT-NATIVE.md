@@ -27,7 +27,7 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 
 | Tool | Read-only | Notes |
 | --- | --- | --- |
-| `image_info` | yes | header only (`core::inspect`) |
+| `image_info` | yes | header only, [Image Info Schema v1](#image-info-schema-v1) (`core::image_info_v1`) |
 | `list_images` | yes | directory enumeration with header metadata, unreadable entries skipped |
 | `formats` | yes | built-in and optional format capability report for the host platform (`core::format_capabilities`) |
 | `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
@@ -47,6 +47,23 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 
 All write tools are off by default; a denied write returns a structured `is_error: true` tool
 result, never a silent no-op.
+
+### Image Info Schema v1
+
+`peekaboo info`, MCP `image_info`, index L1 `info_v1` records and the GUI info sidebar all use
+one canonical header-only object defined in `peekaboo-core::info_schema`
+(`peekaboo-image-info-v1`, version `1`): `schema_version`, `path`, `format`,
+`dimensions {raw, display}`, `orientation`, `color {space, icc_present, icc_name, wide_gamut,
+hdr, transfer, bits_per_channel}`, `alpha`, `frames {count, loop}`, `dpi`, `exif` subset and
+`fingerprint {size, mtime_ns}`. The `color` block is part of v1 even while ICC/HDR fields
+report `null` until M3-04 populates them. The full field table and JSON example are in
+[CLI.md](CLI.md#image-info-schema-v1); `crates/peekaboo-cli/tests/info_schema_parity.rs` fails
+on any key or value drift between CLI, MCP and index L1.
+
+**Versioning rule:** adding fields bumps the minor version (`1.1`, `1.2`, …); removing or
+renaming fields bumps the major version (`2.0`) and is listed in [CHANGELOG.md](../CHANGELOG.md).
+Field names are stable within a major version. Legacy flat `ImageInfo` payloads in `compare`,
+`watch` and `prepare` are unchanged.
 
 **Region (ROI) parameter (VIEW-04).** `compare_images`, `pick_color`, `histogram` and `thumbnail`
 accept the same optional `region` argument: an object `{"x": int, "y": int, "w": int, "h": int}`
@@ -107,7 +124,7 @@ Because image/EXIF/histogram work starts asynchronously after the window exists 
 
 - MCP is a thin adapter over `core`. Protocol code must not leak into `core`.
 - Write tools stay disabled unless the host explicitly grants them.
-- Every tool returns JSON with stable field names; changes are additive within a minor version.
+- Every tool returns JSON with stable field names; changes are additive within a minor version, and removals or renames bump the major version with a [CHANGELOG.md](../CHANGELOG.md) entry.
 - Long operations either report progress or fail fast. No hidden background processes.
 
 ## Contract guarantees

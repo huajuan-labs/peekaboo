@@ -72,10 +72,11 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     assert!(info.status.success());
     let info_json: Value = serde_json::from_slice(&info.stdout).unwrap();
     assert_eq!(info_json["schema_version"], 1);
-    assert_eq!(info_json["width"], 64);
-    assert_eq!(info_json["height"], 48);
+    assert_eq!(info_json["dimensions"]["display"]["width"], 64);
+    assert_eq!(info_json["dimensions"]["display"]["height"], 48);
     assert_eq!(info_json["format"], "Png");
-    assert_eq!(info_json["color_type"], "Rgb8");
+    assert_eq!(info_json["color"]["bits_per_channel"], 8);
+    assert_eq!(info_json["alpha"], false);
 
     let budget = Command::new(bin).arg("budget").output().unwrap();
     assert!(budget.status.success());
@@ -586,7 +587,10 @@ fn cli_batch_normalises_exif_orientation_for_convert_and_resize() {
     assert!(info.status.success(), "{:?}", info.stderr);
     let info_json: Value = serde_json::from_slice(&info.stdout).unwrap();
     assert_eq!(
-        (info_json["width"].as_u64(), info_json["height"].as_u64()),
+        (
+            info_json["dimensions"]["display"]["width"].as_u64(),
+            info_json["dimensions"]["display"]["height"].as_u64()
+        ),
         (Some(48), Some(64))
     );
 
@@ -954,7 +958,7 @@ fn pack_commands_are_offline_opt_in_and_structured() {
         .unwrap();
     assert!(info.status.success(), "stderr: {:?}", info.stderr);
     let info_json: Value = serde_json::from_slice(&info.stdout).unwrap();
-    assert_eq!(info_json["width"], 4);
+    assert_eq!(info_json["dimensions"]["display"]["width"], 4);
     assert!(!offline_dir.exists());
 
     #[cfg(unix)]

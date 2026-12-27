@@ -618,7 +618,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     let compact = cli.json;
     match cli.command {
         Command::Info { path, pretty } => {
-            let info = peekaboo_core::inspect(&path)?;
+            let info = peekaboo_core::image_info_v1(&path)?;
             emit(&info, pretty && !compact);
         }
         Command::Formats { pretty } => {

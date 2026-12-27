@@ -21,8 +21,8 @@ use gpui::{
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
     BrowseContext, BrowseFilter, BrowseView, DEFAULT_INDEX_FILE, DecodeLimits, EditRect,
-    GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, Index, IngestCache, IngestFirstFrame,
-    PixelRect, RedactColor, SortMode, StripScan, StripScanStats, ThumbnailStrip,
+    GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, ImageInfoV1, Index, IngestCache,
+    IngestFirstFrame, PixelRect, RedactColor, SortMode, StripScan, StripScanStats, ThumbnailStrip,
     default_cache_root, histogram_tiles_sampled, ingest_first_frame, read_exif,
 };
 
@@ -6428,17 +6428,42 @@ impl ShellView {
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let info_body: AnyElement = match &self.state.info {
             Some(info) => {
+                // Render from the canonical Image Info Schema v1 object shared with CLI,
+                // MCP and index L1 (INF-09); fall back to the in-memory header summary for
+                // synthetic or proxy paths that cannot be re-inspected.
+                let v1 = sidebar_info_v1(info);
+                let (width, height) = v1
+                    .as_ref()
+                    .map(|v| (v.width(), v.height()))
+                    .unwrap_or((info.width, info.height));
+                let format = v1
+                    .as_ref()
+                    .map(|v| v.format.clone())
+                    .unwrap_or_else(|| info.format.clone());
+                let bytes = v1
+                    .as_ref()
+                    .map(|v| v.fingerprint.size)
+                    .unwrap_or(info.bytes);
+                let color = v1
+                    .as_ref()
+                    .map(ImageInfoV1::color_type)
+                    .unwrap_or_else(|| info.color_type.clone());
                 let mut body = div()
                     .flex()
                     .flex_col()
                     .gap(px(theme::SPACE_2))
-                    .child(info_row(
-                        "尺寸",
-                        format!("{} × {}", info.width, info.height),
-                    ))
-                    .child(info_row("格式", info.format.clone()))
-                    .child(info_row("大小", format_bytes(info.bytes)))
-                    .child(info_row("色彩", info.color_type.clone()));
+                    .child(info_row("尺寸", format!("{width} × {height}")))
+                    .child(info_row("格式", format))
+                    .child(info_row("大小", format_bytes(bytes)))
+                    .child(info_row("色彩", color));
+                if let Some(v1) = &v1 {
+                    if let Some(bits) = v1.color.bits_per_channel {
+                        body = body.child(info_row("位深", format!("{bits} bit/ch")));
+                    }
+                    if let Some(orientation) = v1.orientation {
+                        body = body.child(info_row("方向", format!("EXIF {orientation}")));
+                    }
+                }
                 if let Some(frames) = self.frame_count {
                     body = body.child(info_row("动画", format!("{frames} 帧（显示首帧）")));
                 }
@@ -7454,6 +7479,12 @@ fn histogram_body(hist: &Histogram) -> impl IntoElement {
                     )
                 }),
         )
+}
+
+/// Reads the canonical Image Info Schema v1 object for the GUI info sidebar (INF-09).
+/// Returns `None` for synthetic or proxy paths that cannot be re-inspected from disk.
+fn sidebar_info_v1(info: &peekaboo_core::ImageInfo) -> Option<ImageInfoV1> {
+    peekaboo_core::image_info_v1(Path::new(&info.path)).ok()
 }
 
 fn info_row(label: impl Into<String>, value: String) -> impl IntoElement {
