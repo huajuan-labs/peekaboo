@@ -482,6 +482,30 @@ byte length on the streaming path or peak tile-cache bytes on the fallback path.
 Exit codes: `0` success, `1` `invalid_argument` for out-of-range options or `io_error` /
 `limit_error` / `decode_error` for the input, `2` usage error.
 
+### `peekaboo measure <ruler|palette|stats|diff>` (VIEW-06)
+
+Measurement and sampling tools shared with `peekaboo-core::measure` and MCP (`measure_ruler`,
+`measure_palette`, `measure_stats`, `measure_diff`). All coordinates are display-oriented source
+pixels after EXIF orientation normalisation, validated against `inspect_limited` before decoding;
+out-of-bounds or non-positive points/regions return `invalid_argument` and are never clamped.
+Non-interlaced PNG and baseline JPEG stream in bounded `RowStream` bands; other formats fall back
+to `decode_limited` under the selected `--profile` (`lean`, `default`, `roomy`).
+
+| Subcommand | Result | Notes |
+| --- | --- | --- |
+| `measure ruler <PATH> --from X,Y --to X,Y [--profile …]` | `{"result": {"from","to","dx","dy","distance","angle_deg"}, "schema_version": 1}` | Euclidean pixel distance and angle from the positive x-axis in `(-180, 180]`, rounded to 3 decimals |
+| `measure palette <PATH> [--region X,Y,W,H] [--top N] [--profile …] [--pretty]` | `{"result": {"region","total_pixels","bucket_bits":5,"top_n","colors":[{"r","g","b","a","hex","count","ratio"}],"peak_bytes"}, "schema_version": 1}` | Top-N colours (`1..=64`, default 8) from a fixed 32,768-bucket 5-bit/channel table reserved in `Category::Misc`; ties broken by hex |
+| `measure stats <PATH> [--region X,Y,W,H] [--profile …] [--pretty]` | `{"result": {"region","total_pixels","luma_mean","luma_median","luma_min","luma_max","clipped_black_pixels","clipped_white_pixels","clipped_pixels","clipping_percent","peak_bytes"}, "schema_version": 1}` | BT.709 luma stats from a 256-bin histogram; clipping counts pixels with any RGB channel at 0 (black) or 255 (white), `clipped_pixels` is their union |
+| `measure diff <A> <B> [--region X,Y,W,H] [--profile …] [--pretty]` | `{"highlight": {"region","total_pixels","changed_pixels","changed_ratio","max_channel_delta","mean_abs_delta","bounding_box","peak_bytes"}, "schema_version": 1}` | Read-only diff highlight report; requires identical dimensions; `bounding_box` is `null` when identical |
+
+`measure diff` can also export a PNG highlight with
+`--out PATH --allow-writes [--force]`, returning
+`{"path","region","highlight","schema_version": 1}`. Changed pixels are drawn opaque red
+(`#ff3030`), unchanged pixels dimmed to one quarter brightness. The write path uses the batch
+staging file + fsync + rename, never opens either input for writing, refuses to use an input as
+`--out`, and refuses to replace an existing `--out` unless `--force` is given. Without
+`--allow-writes` it returns `write_denied`.
+
 ### `peekaboo pack <list|install|run|remove|status|reset>` (M4-04 / M4-06)
 
 Opt-in lifecycle for optional AI sidecar packs; see [PACKS.md](PACKS.md). The core

@@ -110,6 +110,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [ ] Trim `peekaboo-gui` dependency bloat and gate GUI binary size (M1-33, P2)
 - [ ] Batch plans: typed validated ops, preflight, consistent overwrite policy, atomic writes (M2-15, P2)
 - [x] Implement the watermark batch operation promised by M3-01 (M3-08, P2)
+- [x] Measurement and sampling tools: ruler, palette, region statistics, diff export (VIEW-06, P2)
 - [ ] CI gate for the GUI: build, smoke open, footprint and binary size on macOS/Windows (INF-07, P2)
 - [ ] Windows CLI ceilings and cross-platform pan frame-time benchmark (`benches/frame.rs`) (INF-08, P2)
 

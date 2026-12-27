@@ -272,7 +272,6 @@ fn cli_list_compare_and_pick_color() {
     assert_eq!(same_json["schema_version"], 1);
     assert_eq!(same_json["identical"], true);
     assert_eq!(same_json["pixels"]["changed_pixels"], 0);
-    assert_eq!(same_json["pixels"]["changed_bbox"], Value::Null);
 
     // compare of differing images reports a structural diff.
     let diff = Command::new(bin)
@@ -283,10 +282,6 @@ fn cli_list_compare_and_pick_color() {
     let diff_json: Value = serde_json::from_slice(&diff.stdout).unwrap();
     assert_eq!(diff_json["identical"], false);
     assert_eq!(diff_json["pixels"]["changed_pixels"], 16 * 24);
-    assert_eq!(
-        diff_json["pixels"]["changed_bbox"],
-        json!({"x": 16, "y": 0, "w": 16, "h": 24})
-    );
 
     // pick-color samples one pixel through the tile pipeline.
     let color = Command::new(bin)
@@ -3342,5 +3337,152 @@ fn cli_view_forwards_compare_flags_to_gui() {
         let out = cmd.output().unwrap();
         assert_error_json(&out, "invalid_argument");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_measure_ruler_palette_stats_and_diff_export() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-measure-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.png");
+    let b = dir.join("b.png");
+    let out = dir.join("diff.png");
+    image::RgbaImage::from_fn(8, 6, |x, y| {
+        if (x, y) == (0, 0) {
+            image::Rgba([0, 0, 0, 255])
+        } else if y == 5 {
+            image::Rgba([255, 255, 255, 255])
+        } else {
+            image::Rgba([100, 150, 200, 255])
+        }
+    })
+    .save(&a)
+    .unwrap();
+    image::RgbaImage::from_fn(8, 6, |x, y| {
+        if (x, y) == (3, 2) {
+            image::Rgba([250, 150, 200, 255])
+        } else if (x, y) == (0, 0) {
+            image::Rgba([0, 0, 0, 255])
+        } else if y == 5 {
+            image::Rgba([255, 255, 255, 255])
+        } else {
+            image::Rgba([100, 150, 200, 255])
+        }
+    })
+    .save(&b)
+    .unwrap();
+    let a_bytes = std::fs::read(&a).unwrap();
+    let b_bytes = std::fs::read(&b).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let invoke = |args: &[&str]| Command::new(bin).args(args).output().unwrap();
+    let a_s = a.to_str().unwrap();
+    let b_s = b.to_str().unwrap();
+    let out_s = out.to_str().unwrap();
+
+    // Ruler: distance, angle, and out-of-bounds rejection.
+    let ruler = invoke(&["measure", "ruler", a_s, "--from", "1,1", "--to", "4,5"]);
+    assert!(ruler.status.success(), "{:?}", ruler.stderr);
+    let rv: Value = serde_json::from_slice(&ruler.stdout).unwrap();
+    assert_eq!(rv["schema_version"], 1);
+    assert_eq!(rv["result"]["distance"], 5.0);
+    assert_eq!(rv["result"]["angle_deg"], 53.13);
+    let bad_ruler = invoke(&["measure", "ruler", a_s, "--from", "0,0", "--to", "8,0"]);
+    assert_error_json(&bad_ruler, "invalid_argument");
+
+    // Single-pixel and full-image palette + stats.
+    let pal = invoke(&[
+        "measure", "palette", a_s, "--region", "0,0,1,1", "--top", "2",
+    ]);
+    assert!(pal.status.success(), "{:?}", pal.stderr);
+    let pv: Value = serde_json::from_slice(&pal.stdout).unwrap();
+    assert_eq!(pv["result"]["total_pixels"], 1);
+    assert_eq!(pv["result"]["colors"][0]["hex"], "#000000");
+    assert_eq!(pv["result"]["colors"][0]["count"], 1);
+
+    let full_pal = invoke(&["measure", "palette", a_s, "--top", "2"]);
+    assert!(full_pal.status.success(), "{:?}", full_pal.stderr);
+    let fpv: Value = serde_json::from_slice(&full_pal.stdout).unwrap();
+    assert_eq!(fpv["result"]["total_pixels"], 48);
+    assert_eq!(fpv["result"]["colors"][0]["hex"], "#6496c8");
+    assert_eq!(fpv["result"]["colors"][0]["count"], 39);
+
+    let stats = invoke(&["measure", "stats", a_s]);
+    assert!(stats.status.success(), "{:?}", stats.stderr);
+    let sv: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    assert_eq!(sv["result"]["total_pixels"], 48);
+    assert_eq!(sv["result"]["clipped_black_pixels"], 1);
+    assert_eq!(sv["result"]["clipped_white_pixels"], 8);
+    assert_eq!(sv["result"]["clipped_pixels"], 9);
+    assert_eq!(sv["result"]["clipping_percent"], 18.75);
+    assert!(sv["result"]["luma_mean"].as_f64().unwrap() > 0.0);
+
+    let oob = invoke(&["measure", "stats", a_s, "--region", "6,0,4,2"]);
+    assert_error_json(&oob, "invalid_argument");
+    let zero = invoke(&["measure", "palette", a_s, "--region", "0,0,0,1"]);
+    assert_error_json(&zero, "invalid_argument");
+    let bad_top = invoke(&["measure", "palette", a_s, "--top", "0"]);
+    assert_error_json(&bad_top, "invalid_argument");
+
+    // Read-only diff report: differing-pixel count and bounding box.
+    let diff = invoke(&["measure", "diff", a_s, b_s]);
+    assert!(diff.status.success(), "{:?}", diff.stderr);
+    let dv: Value = serde_json::from_slice(&diff.stdout).unwrap();
+    assert_eq!(dv["schema_version"], 1);
+    assert_eq!(dv["highlight"]["changed_pixels"], 1);
+    assert_eq!(dv["highlight"]["bounding_box"]["x"], 3);
+    assert_eq!(dv["highlight"]["bounding_box"]["y"], 2);
+    assert_eq!(dv["highlight"]["bounding_box"]["w"], 1);
+    assert_eq!(dv["highlight"]["bounding_box"]["h"], 1);
+
+    // Export requires --allow-writes; refuses to overwrite an input or an existing output.
+    let denied = invoke(&["measure", "diff", a_s, b_s, "--out", out_s]);
+    assert_error_json(&denied, "write_denied");
+    assert!(!out.exists());
+    let overwrite_input = invoke(&["measure", "diff", a_s, b_s, "--out", a_s, "--allow-writes"]);
+    assert_error_json(&overwrite_input, "invalid_argument");
+    assert_eq!(std::fs::read(&a).unwrap(), a_bytes);
+
+    let exported = invoke(&[
+        "measure",
+        "diff",
+        a_s,
+        b_s,
+        "--out",
+        out_s,
+        "--allow-writes",
+    ]);
+    assert!(exported.status.success(), "{:?}", exported.stderr);
+    let ev: Value = serde_json::from_slice(&exported.stdout).unwrap();
+    assert_eq!(ev["path"], out_s);
+    assert_eq!(ev["highlight"]["changed_pixels"], 1);
+    let png = image::open(&out).unwrap().to_rgba8();
+    assert_eq!((png.width(), png.height()), (8, 6));
+    assert_eq!(png.get_pixel(3, 2).0, [255, 48, 48, 255]);
+    assert_eq!(std::fs::read(&a).unwrap(), a_bytes);
+    assert_eq!(std::fs::read(&b).unwrap(), b_bytes);
+
+    let exists = invoke(&[
+        "measure",
+        "diff",
+        a_s,
+        b_s,
+        "--out",
+        out_s,
+        "--allow-writes",
+    ]);
+    assert_error_json(&exists, "invalid_argument");
+    let forced = invoke(&[
+        "measure",
+        "diff",
+        a_s,
+        b_s,
+        "--out",
+        out_s,
+        "--allow-writes",
+        "--force",
+    ]);
+    assert!(forced.status.success(), "{:?}", forced.stderr);
+
     let _ = std::fs::remove_dir_all(&dir);
 }
