@@ -7,6 +7,9 @@ use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+use peekaboo_core::compare_view::{
+    CompareConfig, CompareMode, SPLIT_KEY_STEP, compare_panes, pane_viewport, side_by_side_gap,
+};
 use peekaboo_core::viewport::{ImageRect, MAX_ZOOM, MIN_ZOOM, PixelRect, ZOOM_STEP};
 
 /// Logical-pixel step for one arrow-key pan.
@@ -37,6 +40,7 @@ struct SavedEdits {
     redo: Vec<(Adjust, Vec<EditOp>)>,
 }
 
+use crate::compare::{CompareImage, DIFF_HIGHLIGHT_ACCENT};
 use crate::theme;
 
 /// Background-safe half of opening a prepared directory (M1-23): parses the
@@ -118,6 +122,18 @@ pub enum Command {
     ToggleMinimap,
     /// Cycle the inspection channel RGB → R → G → B → alpha → luma (VIEW-02).
     CycleChannel,
+    /// Toggle the A/B comparison view on or off (VIEW-03).
+    ToggleCompare,
+    /// Cycle the comparison's B image to the next sibling in the strip (VIEW-03).
+    CycleCompareB,
+    /// Toggle the difference highlight in the comparison view (VIEW-03).
+    ToggleCompareDiff,
+    /// Switch the comparison layout between split slider and side-by-side (VIEW-03).
+    CycleCompareMode,
+    /// Move the split slider left by one keyboard step (VIEW-03).
+    CompareSplitLeft,
+    /// Move the split slider right by one keyboard step (VIEW-03).
+    CompareSplitRight,
     /// Esc: close transient overlays, cancel an active edit tool or leave immersive
     /// fullscreen. Never quits the application.
     Dismiss,
@@ -504,6 +520,10 @@ impl Command {
             "l" => Some(Command::ToggleMagnifier),
             "o" => Some(Command::ToggleMinimap),
             "v" => Some(Command::CycleChannel),
+            "a" => Some(Command::ToggleCompare),
+            "A" => Some(Command::CycleCompareB),
+            "d" => Some(Command::ToggleCompareDiff),
+            "D" => Some(Command::CycleCompareMode),
             "," => Some(Command::OpenSettings),
             "escape" => Some(Command::Dismiss),
             _ => None,
@@ -760,6 +780,36 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::CycleChannel,
     },
     Shortcut {
+        key: "A",
+        label: "A/B 对比（分割滑块 / 并排）",
+        command: Command::ToggleCompare,
+    },
+    Shortcut {
+        key: "⇧A",
+        label: "对比图 B 换下一张",
+        command: Command::CycleCompareB,
+    },
+    Shortcut {
+        key: "D",
+        label: "对比差异高亮",
+        command: Command::ToggleCompareDiff,
+    },
+    Shortcut {
+        key: "⇧D",
+        label: "对比布局（分割 / 并排）",
+        command: Command::CycleCompareMode,
+    },
+    Shortcut {
+        key: "⇧←",
+        label: "对比分割线左移",
+        command: Command::CompareSplitLeft,
+    },
+    Shortcut {
+        key: "⇧→",
+        label: "对比分割线右移",
+        command: Command::CompareSplitRight,
+    },
+    Shortcut {
         key: "S",
         label: "收起/展开缩略图栏",
         command: Command::ToggleStrip,
@@ -929,6 +979,10 @@ pub struct ShellState {
     grouping: Grouping,
     /// Active inspection channel (VIEW-02); RGB shows the unmodified image.
     channel: Channel,
+    /// A/B comparison switches (VIEW-03): layout, split slider, diff highlight.
+    compare_config: CompareConfig,
+    /// The comparison's B image; `None` when compare mode is off.
+    compare: Option<CompareImage>,
     /// Configurable zoom range as factors (default `MIN_ZOOM` .. `MAX_ZOOM`).
     zoom_min: f32,
     zoom_max: f32,
@@ -963,6 +1017,8 @@ pub struct ShellState {
     pub display_generation: u64,
     /// Apply the display colour pass even to untagged sRGB sources.
     pub always_apply_color: bool,
+    /// Opt-in PQ/HLG → SDR tone map (M3-10), default `false`.
+    pub hdr_tone_map: bool,
 }
 
 /// Mosaic block-size preset (EDIT-04): coarser presets destroy more residual structure.
@@ -1036,6 +1092,8 @@ impl ShellState {
             scan_scope: ScanScope::Folder,
             grouping: Grouping::ByFolder,
             channel: Channel::Rgb,
+            compare_config: CompareConfig::default(),
+            compare: None,
             zoom_min: MIN_ZOOM,
             zoom_max: MAX_ZOOM,
             zoom_step: DEFAULT_ZOOM_STEP,
@@ -1053,14 +1111,22 @@ impl ShellState {
             display_profile: crate::display_color::probe_display_profile(),
             display_generation: 0,
             always_apply_color: false,
+            hdr_tone_map: false,
         }
     }
 
     /// Re-probes the destination display profile and rebuilds the display colour pass.
     /// A changed profile bumps `display_generation`, which drops only derived tiles.
-    pub fn refresh_display_color(&mut self, always_apply: Option<bool>) {
+    pub fn refresh_display_color(
+        &mut self,
+        always_apply: Option<bool>,
+        hdr_tone_map: Option<bool>,
+    ) {
         if let Some(enabled) = always_apply {
             self.always_apply_color = enabled;
+        }
+        if let Some(enabled) = hdr_tone_map {
+            self.hdr_tone_map = enabled;
         }
         let profile = crate::display_color::probe_display_profile();
         if profile != self.display_profile {
@@ -1082,11 +1148,12 @@ impl ShellState {
             .or_else(|| image.source_file())
             .map(peekaboo_core::ColorTag::from_file)
             .unwrap_or_default();
-        let pass = peekaboo_core::DisplayColorPass::build(
+        let pass = peekaboo_core::DisplayColorPass::build_with_options(
             &tag,
             self.display_profile,
             self.display_generation,
             self.always_apply_color,
+            self.hdr_tone_map,
         );
         if image.display_color_pass() != &pass {
             image.set_display_color_pass(pass);
@@ -1150,6 +1217,181 @@ impl ShellState {
         self.framebuffer.mark_all_dirty();
         self.dirty = true;
         true
+    }
+
+    // ---- A/B comparison view (VIEW-03) ----
+
+    /// Current comparison switches (layout, split slider, diff highlight).
+    pub fn compare_config(&self) -> CompareConfig {
+        self.compare_config
+    }
+
+    pub fn compare_mode(&self) -> CompareMode {
+        self.compare_config.mode
+    }
+
+    pub fn compare_split(&self) -> f32 {
+        self.compare_config.split
+    }
+
+    pub fn compare_diff(&self) -> bool {
+        self.compare_config.diff
+    }
+
+    /// True while a B image is installed (compare mode on).
+    pub fn compare_active(&self) -> bool {
+        self.compare.is_some()
+    }
+
+    /// Metadata of the comparison's B image, if any.
+    pub fn compare_info(&self) -> Option<&ImageInfo> {
+        self.compare.as_ref().map(CompareImage::info)
+    }
+
+    /// Source path of the comparison's B image, if any.
+    pub fn compare_path(&self) -> Option<&Path> {
+        self.compare.as_ref().map(CompareImage::path)
+    }
+
+    /// True once B's tiles (or preview) are installed and it can be rendered.
+    pub fn compare_ready(&self) -> bool {
+        self.compare
+            .as_ref()
+            .is_some_and(CompareImage::has_prepared)
+    }
+
+    /// Synchronized viewport of the B image (tests / diagnostics).
+    #[cfg(test)]
+    pub fn compare_viewport(&self) -> Option<Viewport> {
+        self.compare.as_ref().map(CompareImage::viewport)
+    }
+
+    /// Sets the launch-time comparison switches without starting a comparison.
+    pub fn set_compare_config(&mut self, config: CompareConfig) {
+        self.compare_config = config;
+        self.mark_compare_dirty();
+    }
+
+    /// Installs or upgrades the B image of the comparison. Starting a comparison
+    /// repaints both sides from scratch; a same-path preview → tiles upgrade keeps
+    /// the existing framebuffer and viewport.
+    pub fn install_compare(&mut self, path: PathBuf, info: ImageInfo, prepared: PreparedImage) {
+        let same = self
+            .compare
+            .as_ref()
+            .is_some_and(|current| current.path() == path);
+        if same {
+            if let Some(current) = self.compare.as_mut() {
+                current.install_prepared(prepared, info);
+            }
+        } else {
+            let mut image = CompareImage::new(path, info.clone());
+            image.install_prepared(prepared, info);
+            self.compare = Some(image);
+        }
+        self.mark_compare_dirty();
+    }
+
+    /// Leaves comparison mode: drops B, its framebuffer and returns to A only.
+    pub fn clear_compare(&mut self) {
+        if self.compare.take().is_some() {
+            self.mark_compare_dirty();
+        }
+    }
+
+    pub fn cycle_compare_mode(&mut self) -> CompareMode {
+        if self.compare.is_some() {
+            self.compare_config.cycle_mode();
+            self.mark_compare_dirty();
+        }
+        self.compare_config.mode
+    }
+
+    pub fn set_compare_split(&mut self, split: f32) {
+        let next = peekaboo_core::compare_view::clamp_split(split);
+        if (next - self.compare_config.split).abs() > 1e-6 {
+            self.compare_config.set_split(next);
+            self.mark_compare_dirty();
+        }
+    }
+
+    pub fn nudge_compare_split(&mut self, delta: f32) -> f32 {
+        let before = self.compare_config.split;
+        let next = self.compare_config.nudge_split(delta);
+        if (next - before).abs() > 1e-6 {
+            self.mark_compare_dirty();
+        }
+        next
+    }
+
+    pub fn toggle_compare_diff(&mut self) -> bool {
+        if self.compare.is_none() {
+            return false;
+        }
+        self.compare_config.toggle_diff();
+        self.mark_compare_dirty();
+        self.compare_config.diff
+    }
+
+    /// Marks the primary and B framebuffers fully dirty so the next frame
+    /// recomposes the whole comparison.
+    pub fn mark_compare_dirty(&mut self) {
+        self.dirty = true;
+        self.framebuffer.mark_all_dirty();
+        if let Some(compare) = self.compare.as_mut() {
+            compare.mark_all_dirty();
+        }
+    }
+
+    /// Framebuffer size the primary viewport fits and clamps against: the pane A
+    /// size in side-by-side compare mode, the full framebuffer otherwise.
+    fn view_dims(&self) -> (u32, u32) {
+        let (fb_w, fb_h) = (
+            self.framebuffer.width().max(1),
+            self.framebuffer.height().max(1),
+        );
+        if self.compare.is_some() && self.compare_config.mode == CompareMode::SideBySide {
+            let gap = side_by_side_gap(self.scale_factor);
+            let panes = compare_panes(
+                self.compare_config.mode,
+                fb_w,
+                fb_h,
+                self.compare_config.split,
+                gap,
+            );
+            (panes.a.width().max(1), panes.a.height().max(1))
+        } else {
+            (fb_w, fb_h)
+        }
+    }
+
+    /// Viewport the primary image is rendered with: the canonical viewport, or
+    /// the pane-shifted viewport for A in side-by-side compare mode.
+    fn primary_render_viewport(&self) -> Viewport {
+        if self.compare.is_some()
+            && self.compare_config.mode == CompareMode::SideBySide
+            && let Some(info) = &self.info
+        {
+            let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+            let gap = side_by_side_gap(self.scale_factor);
+            let panes = compare_panes(
+                self.compare_config.mode,
+                fb_w,
+                fb_h,
+                self.compare_config.split,
+                gap,
+            );
+            return pane_viewport(
+                &self.viewport,
+                info.width,
+                info.height,
+                fb_w,
+                fb_h,
+                self.scale_factor,
+                panes.a,
+            );
+        }
+        self.viewport
     }
 
     /// Samples the magnifier grid around source pixel `(cx, cy)` through the tile cache
@@ -1542,7 +1784,7 @@ impl ShellState {
     fn reset_viewport(&mut self, width: u32, height: u32) {
         self.previous_viewport = None;
         self.viewport = Viewport::new(width, height);
-        let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+        let (fb_w, fb_h) = self.view_dims();
         if fb_w >= 64 && fb_h >= 64 {
             self.viewport
                 .fit(width, height, fb_w, fb_h, self.scale_factor);
@@ -1713,8 +1955,9 @@ impl ShellState {
             && fb_h >= 64
             && let Some(info) = &self.info
         {
+            let (fit_w, fit_h) = self.view_dims();
             self.viewport
-                .fit(info.width, info.height, fb_w, fb_h, scale_factor);
+                .fit(info.width, info.height, fit_w, fit_h, scale_factor);
             self.zoom_initialized = true;
             self.dirty = true;
         }
@@ -1728,13 +1971,9 @@ impl ShellState {
         let (image_w, image_h) = (info.width, info.height);
         let before = self.viewport;
         self.viewport.pan_by(dx_logical, dy_logical);
-        self.viewport.clamp_center(
-            image_w,
-            image_h,
-            self.framebuffer.width(),
-            self.framebuffer.height(),
-            self.scale_factor,
-        );
+        let (clamp_w, clamp_h) = self.view_dims();
+        self.viewport
+            .clamp_center(image_w, image_h, clamp_w, clamp_h, self.scale_factor);
         let changed = self.viewport != before;
         if changed {
             self.dirty = true;
@@ -1748,9 +1987,10 @@ impl ShellState {
             return false;
         };
         let (image_w, image_h) = (info.width, info.height);
+        let (view_w, view_h) = self.view_dims();
         let canvas_logical = (
-            self.framebuffer.width().max(1) as f32 / self.scale_factor.max(0.01),
-            self.framebuffer.height().max(1) as f32 / self.scale_factor.max(0.01),
+            view_w as f32 / self.scale_factor.max(0.01),
+            view_h as f32 / self.scale_factor.max(0.01),
         );
         let before = self.viewport;
         self.viewport.zoom_at(
@@ -1760,13 +2000,8 @@ impl ShellState {
             self.zoom_min,
             self.zoom_max,
         );
-        self.viewport.clamp_center(
-            image_w,
-            image_h,
-            self.framebuffer.width(),
-            self.framebuffer.height(),
-            self.scale_factor,
-        );
+        self.viewport
+            .clamp_center(image_w, image_h, view_w, view_h, self.scale_factor);
         let changed = self.viewport != before;
         if changed {
             self.dirty = true;
@@ -1792,9 +2027,10 @@ impl ShellState {
     }
 
     fn canvas_logical(&self) -> (f32, f32) {
+        let (view_w, view_h) = self.view_dims();
         (
-            self.framebuffer.width().max(1) as f32 / self.scale_factor.max(0.01),
-            self.framebuffer.height().max(1) as f32 / self.scale_factor.max(0.01),
+            view_w as f32 / self.scale_factor.max(0.01),
+            view_h as f32 / self.scale_factor.max(0.01),
         )
     }
 
@@ -1803,7 +2039,7 @@ impl ShellState {
         let Some(info) = &self.info else {
             return false;
         };
-        let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+        let (fb_w, fb_h) = self.view_dims();
         if fb_w == 0 || fb_h == 0 {
             return false;
         }
@@ -1840,22 +2076,19 @@ impl ShellState {
             );
             self.viewport.actual_size_snapped();
         } else {
+            let (view_w, view_h) = self.view_dims();
             self.viewport.fit_bounded(
                 image_w,
                 image_h,
-                self.framebuffer.width(),
-                self.framebuffer.height(),
+                view_w,
+                view_h,
                 self.scale_factor,
                 (self.zoom_min, self.zoom_max),
             );
         }
-        self.viewport.clamp_center(
-            image_w,
-            image_h,
-            self.framebuffer.width(),
-            self.framebuffer.height(),
-            self.scale_factor,
-        );
+        let (view_w, view_h) = self.view_dims();
+        self.viewport
+            .clamp_center(image_w, image_h, view_w, view_h, self.scale_factor);
         let changed = self.viewport != before;
         if changed {
             self.previous_viewport = Some(before);
@@ -1920,7 +2153,33 @@ impl ShellState {
             | Command::WorkspaceWall
             | Command::ToggleSourceTree
             | Command::ToggleMagnifier
-            | Command::ToggleMinimap => return false,
+            | Command::ToggleMinimap
+            | Command::ToggleCompare
+            | Command::CycleCompareB => return false,
+            Command::ToggleCompareDiff => {
+                return self.toggle_compare_diff();
+            }
+            Command::CycleCompareMode => {
+                if self.compare.is_none() {
+                    return false;
+                }
+                self.cycle_compare_mode();
+                return true;
+            }
+            Command::CompareSplitLeft => {
+                if self.compare.is_none() || self.compare_config.mode != CompareMode::Split {
+                    return false;
+                }
+                self.nudge_compare_split(-SPLIT_KEY_STEP);
+                return true;
+            }
+            Command::CompareSplitRight => {
+                if self.compare.is_none() || self.compare_config.mode != CompareMode::Split {
+                    return false;
+                }
+                self.nudge_compare_split(SPLIT_KEY_STEP);
+                return true;
+            }
             Command::ToggleSidebar => {
                 self.toggle_sidebar();
                 return true;
@@ -2004,10 +2263,7 @@ impl ShellState {
             return false;
         };
         let (image_w, image_h) = (info.width, info.height);
-        let (fb_w, fb_h) = (
-            self.framebuffer.width().max(1),
-            self.framebuffer.height().max(1),
-        );
+        let (fb_w, fb_h) = self.view_dims();
         let before = self.viewport;
         match command {
             Command::Fit => {
@@ -2083,16 +2339,18 @@ impl ShellState {
             | Command::ToggleMagnifier
             | Command::ToggleMinimap
             | Command::CycleChannel
+            | Command::ToggleCompare
+            | Command::CycleCompareB
+            | Command::ToggleCompareDiff
+            | Command::CycleCompareMode
+            | Command::CompareSplitLeft
+            | Command::CompareSplitRight
             | Command::Dismiss
             | Command::Quit => unreachable!("handled above"),
         }
-        self.viewport.clamp_center(
-            image_w,
-            image_h,
-            self.framebuffer.width(),
-            self.framebuffer.height(),
-            self.scale_factor,
-        );
+        let (clamp_w, clamp_h) = self.view_dims();
+        self.viewport
+            .clamp_center(image_w, image_h, clamp_w, clamp_h, self.scale_factor);
         let changed = self.viewport != before;
         if changed {
             self.dirty = true;
@@ -2110,18 +2368,70 @@ impl ShellState {
     /// blocks, crop dim overlay), so the preview never compounds edits frame after frame.
     pub fn render_frame(&mut self) -> Option<PixelRect> {
         let repaint_all = self.edits_active() || self.pending_crop_overlay.is_some();
+        let primary_viewport = self.primary_render_viewport();
         if let Some(image) = &mut self.image {
             if repaint_all {
                 self.framebuffer.mark_all_dirty();
             }
             let report =
-                image.render_dirty(&mut self.framebuffer, &self.viewport, self.scale_factor);
+                image.render_dirty(&mut self.framebuffer, &primary_viewport, self.scale_factor);
             self.render_errors = report.tile_errors;
         } else {
             self.render_errors.clear();
             self.framebuffer.clear(peekaboo_core::BACKGROUND_RGB);
         }
         self.apply_preview_edits();
+
+        // VIEW-03: render B into its own canvas-sized framebuffer with a synchronized
+        // viewport, then compose the visible comparison (split slider or side-by-side)
+        // in place over A's framebuffer. Only the union of both dirty rectangles is
+        // recomposed; no full source frame is ever allocated.
+        if let Some(compare) = self.compare.as_mut() {
+            let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+            let a_dirty = self.framebuffer.dirty_rect();
+            let config = self.compare_config;
+            let canonical = self.viewport;
+            let scale = self.scale_factor;
+            let b_ready = compare.has_prepared();
+            let b_dirty = if b_ready {
+                compare.render(&canonical, &config, fb_w, fb_h, scale)
+            } else {
+                compare.clear_dirty();
+                None
+            };
+            if b_ready {
+                let dirty = match (a_dirty, b_dirty) {
+                    (Some(a), Some(b)) => Some(a.union(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                if let Some(dirty) = dirty {
+                    let gap = side_by_side_gap(scale);
+                    let highlight = config.diff.then_some((
+                        DIFF_HIGHLIGHT_ACCENT,
+                        peekaboo_core::compare_view::DIFF_HIGHLIGHT_STRENGTH,
+                    ));
+                    let stats = peekaboo_core::compare_view::compose_in_place(
+                        self.framebuffer.rgba_mut(),
+                        compare.framebuffer().rgba(),
+                        fb_w,
+                        fb_h,
+                        config.mode,
+                        config.split,
+                        gap,
+                        peekaboo_core::BACKGROUND_RGB,
+                        highlight,
+                        dirty,
+                    );
+                    if let Some(rect) = stats.recomposed {
+                        self.framebuffer.mark_dirty(rect);
+                    }
+                    compare.clear_dirty();
+                }
+            }
+        }
+
         // VIEW-02: isolate the active channel in place over the freshly rendered pixels.
         // Only the dirty rectangle is touched; switching channels marks the whole
         // framebuffer dirty first, so every pixel is re-isolated from tile output.
@@ -2501,7 +2811,7 @@ impl ShellState {
         let (image_w, image_h) = (info.width, info.height);
         let adjust = self.edit_adjust;
         let ops = self.edit_ops.clone();
-        let viewport = self.viewport;
+        let viewport = self.primary_render_viewport();
         let scale_factor = self.scale_factor;
         let crop = self.pending_crop_overlay;
         let rgba = self.framebuffer.rgba_mut();
@@ -2876,6 +3186,12 @@ mod tests {
             Command::ToggleMagnifier,
             Command::ToggleMinimap,
             Command::CycleChannel,
+            Command::ToggleCompare,
+            Command::CycleCompareB,
+            Command::ToggleCompareDiff,
+            Command::CycleCompareMode,
+            Command::CompareSplitLeft,
+            Command::CompareSplitRight,
             Command::Dismiss,
         ] {
             assert!(
@@ -2901,6 +3217,10 @@ mod tests {
         assert_eq!(Command::from_key("l"), Some(Command::ToggleMagnifier));
         assert_eq!(Command::from_key("o"), Some(Command::ToggleMinimap));
         assert_eq!(Command::from_key("v"), Some(Command::CycleChannel));
+        assert_eq!(Command::from_key("a"), Some(Command::ToggleCompare));
+        assert_eq!(Command::from_key("A"), Some(Command::CycleCompareB));
+        assert_eq!(Command::from_key("d"), Some(Command::ToggleCompareDiff));
+        assert_eq!(Command::from_key("D"), Some(Command::CycleCompareMode));
         assert_eq!(Command::from_key(","), Some(Command::OpenSettings));
         assert_eq!(Command::from_key("escape"), Some(Command::Dismiss));
         assert_eq!(Command::from_key("q"), None);
@@ -4573,5 +4893,147 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&cache_root).unwrap();
+    }
+
+    /// Solid prepared fixture with arbitrary dimensions and colour (VIEW-03).
+    fn prepared_solid(tag: &str, width: u32, height: u32, color: [u8; 4]) -> PathBuf {
+        let dir = temp_dir(tag);
+        let tile_size = 512_u32;
+        let manifest = serde_json::json!({
+            "image_w": width,
+            "image_h": height,
+            "tile_size": tile_size,
+            "overview_w": 8,
+            "overview_h": 8,
+            "overview_file": "overview.png",
+            "source_file": ""
+        });
+        std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        let mut overview = Vec::with_capacity(8 * 8 * 4);
+        for _ in 0..(8 * 8) {
+            overview.extend_from_slice(&color);
+        }
+        image::RgbaImage::from_raw(8, 8, overview)
+            .unwrap()
+            .save(dir.join("overview.png"))
+            .unwrap();
+        for ty in 0..height.div_ceil(tile_size) {
+            for tx in 0..width.div_ceil(tile_size) {
+                let tw = (width - tx * tile_size).min(tile_size);
+                let th = (height - ty * tile_size).min(tile_size);
+                let mut pixels = Vec::with_capacity(tw as usize * th as usize * 4);
+                for _ in 0..(tw * th) {
+                    pixels.extend_from_slice(&color);
+                }
+                std::fs::write(dir.join(format!("tile_{tx}_{ty}.rgba")), pixels).unwrap();
+            }
+        }
+        dir
+    }
+
+    fn install_compare_from_dir(state: &mut ShellState, dir: &Path, path: PathBuf) {
+        let quota_bytes = state.budget.tile_cache_mb as usize * 1024 * 1024;
+        let (prepared, info, _) = load_prepared(dir, quota_bytes).unwrap();
+        state.install_compare(path, info, prepared);
+    }
+
+    #[test]
+    fn compare_view_composes_different_sizes_and_synchronizes_viewport() {
+        let a_dir = prepared_solid("cmp-a", 1024, 1024, [10, 20, 30, 255]);
+        let b_dir = prepared_solid("cmp-b", 512, 1024, [200, 100, 50, 255]);
+        let mut state = ShellState::new(Profile::Default);
+        state.set_canvas(400, 200, 1.0);
+        state.open_prepared(&a_dir).unwrap();
+        install_compare_from_dir(&mut state, &b_dir, b_dir.join("b.png"));
+
+        // Shared zoom/rotation/centre clamped for B's narrower bounds.
+        state.viewport.zoom = 0.4;
+        state.viewport.center_x = 256.0;
+        state.viewport.center_y = 512.0;
+        state.viewport.rotation = peekaboo_core::Rotation::Cw90;
+        state.mark_compare_dirty();
+        assert!(state.render_frame().is_some());
+        let b_vp = state.compare_viewport().unwrap();
+        assert_eq!(b_vp.zoom, state.viewport.zoom);
+        assert_eq!(b_vp.rotation, state.viewport.rotation);
+        assert_eq!((b_vp.center_x, b_vp.center_y), (256.0, 512.0));
+
+        // Split 50 %: left half shows A, right half shows B at the same zoom.
+        assert_eq!(state.framebuffer.pixel(180, 100), Some([10, 20, 30, 255]));
+        assert_eq!(state.framebuffer.pixel(250, 100), Some([200, 100, 50, 255]));
+
+        // Keyboard slider shortcuts move the split by 5 % and clamp at both ends.
+        assert!(state.apply(Command::CompareSplitRight));
+        assert!((state.compare_split() - 0.55).abs() < 1e-6);
+        assert!(state.apply(Command::CompareSplitLeft));
+        assert!((state.compare_split() - 0.5).abs() < 1e-6);
+
+        // Side-by-side: each pane shows its own image centred; the 2 px gap is background.
+        assert_eq!(state.cycle_compare_mode(), CompareMode::SideBySide);
+        state.mark_compare_dirty();
+        assert!(state.render_frame().is_some());
+        assert_eq!(state.framebuffer.pixel(99, 100), Some([10, 20, 30, 255]));
+        assert_eq!(state.framebuffer.pixel(300, 100), Some([200, 100, 50, 255]));
+        assert_eq!(state.framebuffer.pixel(199, 100), Some([5, 5, 6, 255]));
+        assert_eq!(state.framebuffer.pixel(200, 100), Some([5, 5, 6, 255]));
+        // Both sides share zoom and rotation even when their sizes differ.
+        assert_eq!(state.compare_viewport().unwrap().zoom, state.viewport.zoom);
+        assert_eq!(
+            state.compare_viewport().unwrap().rotation,
+            state.viewport.rotation
+        );
+
+        std::fs::remove_dir_all(&a_dir).unwrap();
+        std::fs::remove_dir_all(&b_dir).unwrap();
+    }
+
+    #[test]
+    fn compare_identical_images_zero_size_split_and_diff_highlight() {
+        let a_dir = prepared_solid("cmp-same-a", 64, 64, [10, 20, 30, 255]);
+        let same_dir = prepared_solid("cmp-same-b", 64, 64, [10, 20, 30, 255]);
+        let diff_dir = prepared_solid("cmp-diff-b", 64, 64, [200, 100, 50, 255]);
+        let mut state = ShellState::new(Profile::Default);
+        state.set_canvas(200, 100, 1.0);
+        state.open_prepared(&a_dir).unwrap();
+        install_compare_from_dir(&mut state, &same_dir, same_dir.join("same.png"));
+
+        // Diff highlight on identical images never changes a pixel.
+        assert!(state.toggle_compare_diff());
+        assert!(state.render_frame().is_some());
+        assert_eq!(state.framebuffer.pixel(100, 50), Some([10, 20, 30, 255]));
+
+        // Swap in a different B: only the differing visible pixels are tinted.
+        install_compare_from_dir(&mut state, &diff_dir, diff_dir.join("diff.png"));
+        state.set_compare_split(0.5);
+        assert!(state.render_frame().is_some());
+        let a_side = state.framebuffer.pixel(75, 50).unwrap();
+        let b_side = state.framebuffer.pixel(125, 50).unwrap();
+        let accent = crate::compare::DIFF_HIGHLIGHT_ACCENT;
+        assert_ne!(&a_side[..3], &[10, 20, 30]);
+        assert_ne!(&b_side[..3], &[200, 100, 50]);
+        assert!(
+            a_side[0] > 10 && a_side[0] <= accent[0],
+            "a_side={a_side:?}"
+        );
+        assert!(
+            b_side[2] > 50 && b_side[2] <= accent[2],
+            "b_side={b_side:?}"
+        );
+
+        // Zero-size A or B side from split = 0.0 / 1.0 (no panic, no partial tint).
+        assert!(!state.toggle_compare_diff());
+        state.set_compare_split(0.0);
+        assert!(state.render_frame().is_some());
+        assert_eq!(state.framebuffer.pixel(100, 50), Some([200, 100, 50, 255]));
+        state.set_compare_split(1.0);
+        assert!(state.render_frame().is_some());
+        assert_eq!(state.framebuffer.pixel(100, 50), Some([10, 20, 30, 255]));
+        state.clear_compare();
+        assert!(!state.compare_active());
+        assert!(state.render_frame().is_some());
+
+        std::fs::remove_dir_all(&a_dir).unwrap();
+        std::fs::remove_dir_all(&same_dir).unwrap();
+        std::fs::remove_dir_all(&diff_dir).unwrap();
     }
 }

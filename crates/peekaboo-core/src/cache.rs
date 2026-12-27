@@ -438,6 +438,27 @@ impl<D: TileDecoder> TileCache<D> {
         self.quota_bytes
     }
 
+    /// Changes the effective byte quota, evicting least-recently-used tiles until the
+    /// cache fits again (without counting them as quota evictions). Used by the M3-09
+    /// display colour pass to reserve a derived share of the existing tile-cache cap.
+    pub fn set_quota(&mut self, quota_bytes: usize) {
+        self.quota_bytes = quota_bytes;
+        while self.used_bytes > self.quota_bytes {
+            let oldest = self
+                .map
+                .iter()
+                .min_by_key(|(_, cached)| cached.last_used)
+                .map(|(key, _)| *key);
+            let Some(key) = oldest else {
+                break;
+            };
+            if let Some(evicted) = self.map.remove(&key) {
+                self.used_bytes = self.used_bytes.saturating_sub(evicted.data.byte_len());
+            }
+        }
+        debug_assert!(self.used_bytes <= self.quota_bytes);
+    }
+
     pub fn used_bytes(&self) -> usize {
         self.used_bytes
     }

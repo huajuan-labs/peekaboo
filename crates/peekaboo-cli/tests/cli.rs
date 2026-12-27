@@ -3176,6 +3176,171 @@ fn cli_batch_apply_journal_resume_receipt_and_staging_ignored() {
 }
 
 #[test]
+fn cli_compare_bbox_different_sizes_and_zero_size_selection() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-view03-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.png");
+    let b = dir.join("b.png");
+    let small = dir.join("small.png");
+    image::RgbaImage::from_pixel(20, 12, image::Rgba([10, 20, 30, 255]))
+        .save(&a)
+        .unwrap();
+    let mut diff = image::RgbaImage::from_pixel(20, 12, image::Rgba([10, 20, 30, 255]));
+    diff.put_pixel(2, 3, image::Rgba([200, 10, 10, 255]));
+    diff.put_pixel(15, 9, image::Rgba([10, 200, 10, 255]));
+    diff.save(&b).unwrap();
+    image::RgbaImage::from_pixel(10, 8, image::Rgba([10, 20, 30, 255]))
+        .save(&small)
+        .unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    // Full-image differing-pixel bounding box.
+    let out = Command::new(bin)
+        .args(["compare", a.to_str().unwrap(), b.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["pixels"]["changed_pixels"], 2);
+    assert_eq!(
+        v["pixels"]["changed_bbox"],
+        json!({"x": 2, "y": 3, "w": 14, "h": 7})
+    );
+
+    // Region-scoped bounding box is absolute in source pixels.
+    let out = Command::new(bin)
+        .args([
+            "compare",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "--region",
+            "10,0,10,12",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["pixels"]["changed_pixels"], 1);
+    assert_eq!(
+        v["pixels"]["changed_bbox"],
+        json!({"x": 15, "y": 9, "w": 1, "h": 1})
+    );
+
+    // Different sizes: no pixel diff or bbox; identical: count 0 and null bbox.
+    let out = Command::new(bin)
+        .args(["compare", a.to_str().unwrap(), small.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["same_dimensions"], false);
+    assert_eq!(v["pixels"], Value::Null);
+    assert_eq!(v["region"], Value::Null);
+
+    let out = Command::new(bin)
+        .args(["compare", a.to_str().unwrap(), a.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["identical"], true);
+    assert_eq!(v["pixels"]["changed_bbox"], Value::Null);
+
+    // Zero-size selection is a structured invalid_argument error (never clamped).
+    let out = Command::new(bin)
+        .args([
+            "compare",
+            a.to_str().unwrap(),
+            b.to_str().unwrap(),
+            "--region",
+            "0,0,0,0",
+        ])
+        .output()
+        .unwrap();
+    assert_error_json(&out, "invalid_argument");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_view_forwards_compare_flags_to_gui() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = ENV_LOCK.lock().unwrap();
+
+    let dir = std::env::temp_dir().join(format!("peekaboo-view-compare-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.png");
+    let b = dir.join("b.png");
+    std::fs::write(&a, b"fake").unwrap();
+    std::fs::write(&b, b"fake").unwrap();
+    let args_file = dir.join("args.txt");
+    let stub = dir.join("fake-gui");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n",
+            args_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let previous = std::env::var_os("PEEKABOO_GUI");
+    // SAFETY: serialized by ENV_LOCK and restored before returning.
+    unsafe { std::env::set_var("PEEKABOO_GUI", &stub) };
+    let result = Command::new(env!("CARGO_BIN_EXE_peekaboo"))
+        .args([
+            "view",
+            a.to_str().unwrap(),
+            "--compare",
+            b.to_str().unwrap(),
+            "--compare-mode",
+            "side-by-side",
+            "--split",
+            "0.35",
+            "--diff",
+        ])
+        .output();
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var("PEEKABOO_GUI", value),
+            None => std::env::remove_var("PEEKABOO_GUI"),
+        }
+    }
+    let out = result.unwrap();
+    assert!(out.status.success(), "{:?}", out.stderr);
+    let forwarded = std::fs::read_to_string(&args_file).unwrap();
+    let lines: Vec<&str> = forwarded.lines().collect();
+    assert_eq!(lines[0], a.to_str().unwrap());
+    assert_eq!(lines[1], "--compare");
+    assert_eq!(lines[2], b.to_str().unwrap());
+    assert_eq!(lines[3], "--compare-mode");
+    assert_eq!(lines[4], "side-by-side");
+    assert_eq!(lines[5], "--split");
+    assert_eq!(lines[6], "0.35");
+    assert_eq!(lines[7], "--diff");
+
+    // Invalid mode / split fail with structured invalid_argument before launching.
+    for extra in [
+        vec!["--compare-mode", "diagonal"],
+        vec!["--split", "1.5"],
+        vec!["--split", "nan"],
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_peekaboo"));
+        cmd.arg("view").arg(a.to_str().unwrap()).args(extra);
+        let out = cmd.output().unwrap();
+        assert_error_json(&out, "invalid_argument");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_measure_ruler_palette_stats_and_diff_export() {
     let dir = std::env::temp_dir().join(format!("peekaboo-cli-measure-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

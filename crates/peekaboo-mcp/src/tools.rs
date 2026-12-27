@@ -1684,6 +1684,11 @@ mod tests {
         assert_eq!(v["identical"], false);
         assert_eq!(v["pixels"]["changed_pixels"], 1);
         assert_eq!(v["pixels"]["max_channel_delta"], 190);
+        // VIEW-03: bounding box of the differing source pixels.
+        assert_eq!(
+            v["pixels"]["changed_bbox"],
+            json!({"x": 4, "y": 5, "w": 1, "h": 1})
+        );
         assert_eq!(v["a"]["width"], 20);
         assert_eq!(v["b"]["height"], 10);
 
