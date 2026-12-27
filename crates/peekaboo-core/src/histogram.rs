@@ -98,12 +98,20 @@ impl Histogram {
                 continue;
             }
             let row_slice = &rgba[row * width * 4..(row + 1) * width * 4];
-            for local_col in (0..region.w as usize).step_by(stride) {
-                let gx = region.x as usize + local_col;
-                let i = gx * 4;
-                if let Some(pixel) = row_slice.get(i..i + 4) {
-                    self.push_pixel(pixel, transform);
-                }
+            let start = (region.x as usize).min(width);
+            let end = (u64::from(region.x) + u64::from(region.w)).min(width as u64) as usize;
+            if start >= end {
+                continue;
+            }
+            // M1-32: accumulate one contiguous row slice with fixed-size RGBA chunks;
+            // no per-pixel bounds-checked `get(i..i + 4)` in the inner loop.
+            for px in row_slice[start * 4..end * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .step_by(stride)
+            {
+                self.push_rgba(px, transform);
             }
         }
         rows_in_region
@@ -133,26 +141,33 @@ impl Histogram {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        // Region-local sampling starts at the first column >= x0 with
+        // `(gx - region.x) % stride == 0`; from there the sampled columns form a
+        // uniform stride over one contiguous slice of each tile row.
+        let first_local_col =
+            (u64::from(x0) - u64::from(region.x)).div_ceil(stride as u64) as usize * stride;
+        let first_gx = u64::from(region.x) + first_local_col as u64;
+        if first_gx >= u64::from(x1) {
+            return;
+        }
+        let first_col_in_tile = (first_gx - u64::from(tile.x)) as usize;
+        let end_col_in_tile = (u64::from(x1) - u64::from(tile.x)) as usize;
         let tile_w = tile.width as usize;
+        let tile_row_bytes = tile_w * 4;
         for gy in y0..y1 {
             let local_row = (gy - region.y) as usize;
             if !local_row.is_multiple_of(stride) {
                 continue;
             }
-            for gx in x0..x1 {
-                let local_col = (gx - region.x) as usize;
-                if !local_col.is_multiple_of(stride) {
-                    continue;
-                }
-                let i = ((gy - tile.y) as usize * tile_w + (gx - tile.x) as usize) * 4;
-                if let Some(pixel) = rgba.get(i..i + 4) {
-                    self.push_pixel(pixel, transform);
-                }
+            let row_base = (gy - tile.y) as usize * tile_row_bytes;
+            let row_slice = &rgba[row_base + first_col_in_tile * 4..row_base + end_col_in_tile * 4];
+            for px in row_slice.as_chunks::<4>().0.iter().step_by(stride) {
+                self.push_rgba(px, transform);
             }
         }
     }
 
-    fn push_pixel(&mut self, pixel: &[u8], transform: Option<&SrgbTransform>) {
+    fn push_rgba(&mut self, pixel: &[u8; 4], transform: Option<&SrgbTransform>) {
         let (r, g, b) = match transform {
             Some(t) => t.convert_rgba8(pixel[0], pixel[1], pixel[2]),
             None => (pixel[0], pixel[1], pixel[2]),
@@ -164,15 +179,20 @@ impl Histogram {
         self.luma[usize::from(y)] += 1;
         self.sampled_pixels += 1;
     }
+
     /// Accumulates every `stride`-th pixel in both axes of a `width x height` RGBA tile.
     fn accumulate(&mut self, rgba: &[u8], width: usize, height: usize, stride: usize) {
         let stride = stride.max(1);
-        for row in (0..height).step_by(stride) {
-            for col in (0..width).step_by(stride) {
-                let i = (row * width + col) * 4;
-                if let Some(pixel) = rgba.get(i..i + 4) {
-                    self.push_pixel(pixel, None);
-                }
+        let row_bytes = width.saturating_mul(4);
+        if row_bytes == 0 {
+            return;
+        }
+        let max_row = (rgba.len() / row_bytes).min(height);
+        for row in (0..max_row).step_by(stride) {
+            let start = row * row_bytes;
+            let end = (start + row_bytes).min(rgba.len());
+            for px in rgba[start..end].as_chunks::<4>().0.iter().step_by(stride) {
+                self.push_rgba(px, None);
             }
         }
     }

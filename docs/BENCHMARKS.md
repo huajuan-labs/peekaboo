@@ -385,6 +385,7 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 
 | Date | Commit | Platform | What | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | `wb/m1-32` | macOS 27.0.1, Apple M4, release build (`cargo run --release -p peekaboo-core --example histogram_bench --locked`, 3 runs) | M1-32 contiguous row-slice histogram accumulation over 204 synthetic 512×512 RGBA tiles (50,320,896 px), stride 1 / stride 4 | stride 1 **278.4 → 253.5 ms** (−9.0 %), stride 4 **24.0 → 19.1 ms** (−20.4 %); byte-identical channel checksums; GUI pan 300 % frame p95 **5.09 ms** (`--gate` PASS) |
 | 2026-12-24 | 4fa5c42 | macOS 27, Apple M4, release build (`cargo build --release --example bench_decode`) | M2-12 full decode of 50 MP JPEG (8688×5792, 22.57 MB): `image` path, single decode peak RSS via `mem.sh` (5 runs) / warm in-process decode ms (7-run median) | **168.69 MB** median RSS (min 168.66); **514.7–520.9 ms** decode (mem.sh wall median 541.0 ms) |
 | 2026-12-24 | 4fa5c42 | macOS 27, Apple M4, release build (`cargo build --release --example bench_decode`) | M2-12 same decode via streaming `zune-jpeg` (1 MiB `StreamReader`), peak RSS / warm decode ms | **148.03 MB** median RSS (min 148.02) → after M2-12 `decode_limited` JPEG swap measured **148.09 MB**; **514.4–516.2 ms** (production `decode_limited` 517.7 ms) |
 | 2026-12-23 (UTC) | 4253d38 | Ubuntu 26.04.1 LTS (kernel 7.0.0-1021-aws, x86_64), Intel Xeon 6975P-C, GitHub-hosted `ubuntu-latest` runner, release build | `peekaboo` binary size | **1553.4 KiB** (1,590,672 bytes) |
@@ -513,6 +514,17 @@ Command (`cargo run --release -p peekaboo-core --example tone_map_bench --locked
 Both stay inside the 50,331,648 B (48 MiB) tile-cache cap and the 16 ms per-tile frame gate; the 256-entry EOTF and 4096-entry ACES+sRGB LUTs are built once per pass (an earlier per-pixel `powf` version measured 3350.9 ms / 16.4 ms per tile and was replaced). The GUI 50 MP `phys_footprint` baseline above is unchanged by this feature: no full-frame allocation is added, and a display profile or tone-map change only drops derived entries. Unsupported HDR transfer functions stay untransformed with `color_unmanaged: true`.
 
 For the tool commands that produce these numbers (Instruments, samply, WPS/ETW, PIX/RenderDoc, perf) and the CPU/GPU compute boundary, see [PROFILING.md](PROFILING.md) and [ADR 0002](adr/0002-gpu-compute-boundary.md).
+
+### M1-32 contiguous histogram row slices and row-planned tile blit (2026-12-28, macOS 27.0.1 Apple M4)
+
+`Histogram::accumulate_region_band`, `accumulate_tile_region` and `accumulate` now slice one contiguous row at a time and iterate `as_chunks::<4>().0` with `step_by(stride)` instead of calling bounds-checked `get(i..i + 4)` per pixel. Deterministic micro-benchmark: `cargo run --release -p peekaboo-core --example histogram_bench --locked` (204 synthetic 512×512 RGBA tiles = 50,320,896 px, 1 MiB tile quota, median of 3 runs on a shared host). Raw data: [benchmarks/m1-32-histogram.json](benchmarks/m1-32-histogram.json).
+
+| Scenario | Before | After | Delta | Channel checksum |
+| --- | --- | --- | --- | --- |
+| Full census, stride 1 | **278.4 ms** (281.9 / 272.9 / 278.4) | **253.5 ms** (253.5 / 260.7 / 236.6) | **−9.0 %** | `108489377437930042` (identical) |
+| Strided census, stride 4 | **24.0 ms** (24.7 / 23.7 / 24.0) | **19.1 ms** (19.3 / 19.1 / 19.0) | **−20.4 %** | `6764902508033264` (identical) |
+
+`blit_tile_clipped` now uses one separable row plan for all four quarter-turn rotations (M1-22 covered `Rotation::None`; M1-32 extends the same hoisted per-column/per-row transform to `Cw90`/`Cw180`/`Cw270`), verified byte-identical to the generic `fb_to_image` + `put` reference by `rotated_row_plan_matches_the_per_pixel_reference`. GUI pan 300 % gate (`python3 benches/frame.py --binary target/release/peekaboo-gui --cache-dir target/fixtures/prepared-pan --runs 3 --secs 3 --gate`): frame p95 **5.09 ms** ≤ 16 ms PASS, render p95 **2.02 ms** ≤ 3 ms, upload p95 **3.10 ms**, 490.2 MB/s, 72.11 % coalesced; this is a gate check on a shared host, not a controlled isolated-host A/B against earlier pan numbers.
 
 ## Publishing numbers
 
