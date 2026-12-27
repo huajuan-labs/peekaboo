@@ -39,7 +39,7 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
 | `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
-| `batch` | **no** | runs a `convert`/`rename`/`resize`/`copy` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
+| `batch` | **no** | runs a `convert`/`rename`/`resize`/`copy`/`watermark` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
 | `browse_groups` | yes | group live index records (IDX-04) by `directory` (default) or `capture-date` / `format` / `resolution` / `camera` / `tags`, with per-group counts, bytes and overlay facets; `index` optional |
 | `collections` | yes | list virtual collections stored in the index, or show one collection's member paths (`name` optional); collections reference indexed paths only and never copy, move or rename files |
 | `collection_edit` | **no** | `action` = `create` / `add` / `remove` / `delete` on a virtual collection in the index (`name`, `paths` for create/add/remove, `index` optional); edits only the rebuildable index file, never user images; disabled unless `--allow-writes` |

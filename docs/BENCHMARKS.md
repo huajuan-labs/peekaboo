@@ -362,6 +362,23 @@ bash benches/mem.sh --runs 5 target/release/examples/bench_decode zune target/fi
 
 **Decision: swap JPEG full decode to direct streaming `zune-jpeg` (`decode_jpeg_streaming` in `decode.rs`); keep `image` for PNG and general `DynamicImage` handling.** The −20.6 MB (−12.2 %) peak-RSS win comes from not materialising the 22.5 MB JPEG in RAM, costs zero new dependencies, preserves pre-allocation dimension/byte checks (checked before allocating the pixel buffer) and produces identical pixels. `zune-png` was **not** swapped in: `image`'s PNG decode is already within ceiling budgets (`info` ≤ 4 MB, `thumb` RSS gate) and no benchmark justified another dependency.
 
+### BRW-01 global browsing (100k fixture)
+
+- Command: `python3 benches/browse_wall.py --check` (runs `cargo run -p peekaboo-core --locked --release --example bench_browse` on a 100,000-synthetic-image fixture, 1440×900 viewport, 9 columns, 2 overscan rows).
+- Platform: `macOS-27.0.1-arm64-arm-64bit-Mach-O`, commit `4d10c37`, frozen result in [`docs/benchmarks/brw-01-browse-wall.json`](benchmarks/brw-01-browse-wall.json).
+- Scope: core browsing model only (L0/L1 metadata, filter, 6-way grouping, 2D visible-range geometry); **no** thumbnail decode or GPU compositing. GUI memory is bounded separately by the wall's 12 MiB LRU and 81-cell visible window.
+
+| Metric | Median / p95 | Target | Gate |
+| --- | --- | --- | --- |
+| Query filter (name / folder / format / camera / tags, 100k) | **66.70 ms** median | < 100 ms | pass |
+| Composite filter (format + size + date, 100k) | **39.20 ms** median | < 100 ms | pass |
+| Wall scroll geometry (`visible_range` + `cell_position` + `group_at`) | **0.000042 ms** p95 | display refresh (< 16 ms) | pass |
+| Max visible cells (viewport + overscan) | **81** | bounded | pass |
+| GUI view switch (`set_view_only`, O(n) regroup, 100k) | **4.49–19.62 ms** (folder 7.81, timeline 19.62) | < 100 ms | pass |
+| Cold full-model rebuild (`BrowseModel::from_items`, includes sort) | **1285–1360 ms** | reported miss for cold switch | **recorded miss** (GUI uses `set_view_only` on source unchanged) |
+
+The cold `from_items` rebuild miss is recorded rather than hidden: source changes (new folder / index enrichment) pay ~1.3 s at 100k, whereas switching views within the same source takes 4.5–19.6 ms.
+
 ## Targets (and recorded misses)
 
 Per-platform targets are stated as an **absolute ceiling** plus a **framework-baseline floor** and an **allowed app delta over that floor** ([ADR 0001](adr/0001-ui-stack-and-architecture.md) Amendment 2026-12-26, M1-23). The framework floor `F` is the same binary, commit and release profile run with `--bench-bare-window` (an empty GPUI window with no shell state), measured in the same interleaved round set (`benches/startup.py`, or `benches/gui.ps1 -BareWindow` on Windows). Baseline-relative deltas separate app cost from OS window-server load, which on a shared interactive host can swing external window-visible measurements by ±200 ms.

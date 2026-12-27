@@ -237,12 +237,12 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "batch",
-            description: "Run a batch plan of convert/rename/resize/copy operations with the same validation as CLI `peekaboo batch`. Requires --allow-writes; executes immediately when enabled (no dry-run without --allow-writes).",
+            description: "Run a batch plan of convert/rename/resize/copy/watermark operations with the same validation as CLI `peekaboo batch`. Requires --allow-writes; executes immediately when enabled (no dry-run without --allow-writes).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "plan": {
-                        "description": "Either a path string to a JSON batch plan file, or an inline object {\"operations\": [...]} with op in convert/rename/resize/copy"
+                        "description": "Either a path string to a JSON batch plan file, or an inline object {\"operations\": [...]} with op in convert/rename/resize/copy/watermark"
                     },
                     "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
                 },
