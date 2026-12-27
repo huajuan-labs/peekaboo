@@ -7,6 +7,7 @@ pub mod cache;
 pub mod cache_policy;
 pub mod color;
 pub mod decode;
+pub mod display_color;
 pub mod edit;
 pub mod exif;
 pub mod formats;
@@ -57,6 +58,9 @@ pub use color::{
     color_info_from_header, extract_icc_from_header, parse_icc,
 };
 pub use decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
+pub use display_color::{
+    ColorTag, DerivedTileCache, DisplayColorPass, DisplayProfile, HdrMode, fnv1a64,
+};
 pub use edit::{
     ADJUST_MAX, ADJUST_MIN, Adjust, AdjustLut, EditError, EditOp, EditRect, EditStack, EditedImage,
     MIN_MOSAIC_BLOCK, RedactColor, adjust_lut, apply_adjust_rgba, apply_mosaic_rgba,

@@ -275,6 +275,7 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
     state.set_zoom_step(resolved.zoom_step_pct as f32 / 100.0);
     state.set_sidebar_visible(resolved.sidebar_visible);
     let initial_prefs = loaded_prefs.prefs;
+    state.always_apply_color = initial_prefs.always_apply_color.unwrap_or(false);
     let saved_bounds = resolved.window_bounds;
     let open_settings = view.open_settings;
     // M1-23: no prepared/EXIF/histogram work before the window exists. `--cache-dir`
@@ -718,6 +719,20 @@ impl ShellView {
             focus_handle: cx.focus_handle(),
         };
         view.arm_shortcuts_hint_timer(cx);
+        // M3-09: poll the window's display profile so moving the window to another
+        // monitor bumps the generation and drops only derived tiles.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                if this
+                    .update(cx, |view, _cx| view.state.refresh_display_color(None))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         // M1-23: never let external benchmark scripts wait forever on a failed open.
         cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -4612,6 +4627,26 @@ impl ShellView {
                     self.state.sidebar_visible(),
                     cx,
                     |this, window, cx| this.dispatch(Command::ToggleSidebar, window, cx),
+                )],
+            ),
+            self.settings_card(
+                "色彩显示",
+                Some("显示器色彩配置变化时只重建派生图块，原始图块与磁盘缓存保持不变。"),
+                vec![self.settings_toggle_row(
+                    "settings-always-apply-color",
+                    "始终应用显示器色彩转换",
+                    "默认仅对嵌入 ICC 的广色域图片转换；开启后未标记图片也按显示器配置转换",
+                    self.prefs.always_apply_color.unwrap_or(false),
+                    cx,
+                    |this, _window, cx| {
+                        let next = !this.prefs.always_apply_color.unwrap_or(false);
+                        this.prefs.always_apply_color = Some(next);
+                        this.state.refresh_display_color(Some(next));
+                        if let Err(err) = this.prefs.save() {
+                            eprintln!("peekaboo-gui: could not save color preference: {err}");
+                        }
+                        cx.notify();
+                    },
                 )],
             ),
             self.settings_card(

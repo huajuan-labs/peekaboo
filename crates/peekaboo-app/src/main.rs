@@ -12,6 +12,7 @@ mod assoc_handoff;
 mod browse_wall;
 mod codec_bridge;
 mod control;
+mod display_color;
 mod edit_export;
 mod frame_coalesce;
 mod macos_imageio;

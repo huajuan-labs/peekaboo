@@ -92,8 +92,8 @@ pub struct SrgbTransform {
     pub color_space: String,
     /// True when normalisation is unsupported and the raw values must not be converted.
     pub color_unmanaged: bool,
-    matrix: Option<[[f32; 3]; 3]>,
-    trc: Option<ToneCurve>,
+    pub(crate) matrix: Option<[[f32; 3]; 3]>,
+    pub(crate) trc: Option<ToneCurve>,
 }
 
 impl SrgbTransform {
@@ -157,6 +157,16 @@ impl SrgbTransform {
     }
 }
 
+/// Builds the sRGB-normalisation transform for a known profile name, when recognised.
+pub(crate) fn known_profile_transform(name: &str) -> Option<SrgbTransform> {
+    known_profile(name).map(|(space, matrix, trc)| SrgbTransform {
+        color_space: space.to_string(),
+        color_unmanaged: false,
+        matrix: Some(matrix),
+        trc: Some(trc),
+    })
+}
+
 const IDENTITY: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// sRGB / Display P3 / Adobe RGB reference transforms (8-bit and 16-bit sources share the
@@ -209,7 +219,7 @@ fn srgb_oetf(v: f32) -> f32 {
     }
 }
 
-fn linearize(value: u8, trc: &ToneCurve) -> f32 {
+pub(crate) fn linearize(value: u8, trc: &ToneCurve) -> f32 {
     let v = f32::from(value) / 255.0;
     match trc {
         ToneCurve::Gamma(1.0) => srgb_eotf(v), // sRGB / Display P3 piecewise TRC
@@ -240,6 +250,38 @@ fn sample_inverse(v: f32, points: &[u16]) -> f32 {
 
 fn encode_srgb(linear: f32) -> u8 {
     (srgb_oetf(linear) * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+}
+
+/// Inverse of [`linearize`]: encodes a linear light value with the target tone curve.
+pub(crate) fn encode_with_trc(linear: f32, trc: &ToneCurve) -> u8 {
+    let linear = linear.clamp(0.0, 1.0);
+    match trc {
+        ToneCurve::Gamma(1.0) => encode_srgb(linear),
+        ToneCurve::Gamma(gamma) if *gamma > 0.0 => {
+            (linear.powf(1.0 / gamma) * 255.0 + 0.5).clamp(0.0, 255.0) as u8
+        }
+        ToneCurve::Gamma(_) => encode_srgb(linear),
+        ToneCurve::Sampled(points) => {
+            if points.len() < 2 {
+                return encode_srgb(linear);
+            }
+            let max = f32::from(points[points.len() - 1]);
+            if max <= 0.0 {
+                return encode_srgb(linear);
+            }
+            let target = linear * max;
+            for (i, pair) in points.windows(2).enumerate() {
+                let a = f32::from(pair[0]);
+                let b = f32::from(pair[1]);
+                if target <= b {
+                    let frac = (target - a) / (b - a).max(f32::EPSILON);
+                    let encoded = (i as f32 + frac.clamp(0.0, 1.0)) / (points.len() - 1) as f32;
+                    return (encoded * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                }
+            }
+            255
+        }
+    }
 }
 
 /// Extracts an embedded ICC profile from the PNG `iCCP` or JPEG `APP2` ICC_PROFILE

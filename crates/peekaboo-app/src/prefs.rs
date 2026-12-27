@@ -131,6 +131,8 @@ pub struct Preferences {
     pub window_bounds: Option<WindowBounds>,
     /// Clear prepared tile entries on exit (IDX-03).
     pub clear_tiles_on_exit: Option<bool>,
+    /// Apply the display colour pass even to untagged sRGB sources (M3-09).
+    pub always_apply_color: Option<bool>,
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
     /// Stored locally only; never uploaded or shared.
     pub recent: Vec<PathBuf>,
@@ -405,6 +407,9 @@ impl Preferences {
         }
         if let Some(value) = self.clear_tiles_on_exit {
             fields.push(format!("\"clear_tiles_on_exit\": {value}"));
+        }
+        if let Some(value) = self.always_apply_color {
+            fields.push(format!("\"always_apply_color\": {value}"));
         }
         if let Some(bounds) = self.window_bounds.filter(WindowBounds::is_valid) {
             fields.push(format!(
@@ -690,6 +695,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "clear_tiles_on_exit" => reader
                     .parse_bool()
                     .map(|value| prefs.clear_tiles_on_exit = Some(value)),
+                "always_apply_color" => reader
+                    .parse_bool()
+                    .map(|value| prefs.always_apply_color = Some(value)),
                 "recent" => reader
                     .parse_string_array()
                     .map(|values| prefs.recent = normalise_recent(values)),
@@ -760,6 +768,7 @@ fn is_known_key(key: &str) -> bool {
             | "workspace"
             | "window_bounds"
             | "clear_tiles_on_exit"
+            | "always_apply_color"
             | "recent"
             | "recent_opened"
     )
@@ -1200,6 +1209,7 @@ mod tests {
             tree_visible: Some(true),
             workspace: Some("browse".to_string()),
             clear_tiles_on_exit: Some(true),
+            always_apply_color: Some(true),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
                 y: 48.0,
