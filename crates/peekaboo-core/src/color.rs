@@ -248,7 +248,7 @@ fn sample_inverse(v: f32, points: &[u16]) -> f32 {
     v
 }
 
-fn encode_srgb(linear: f32) -> u8 {
+pub(crate) fn encode_srgb(linear: f32) -> u8 {
     (srgb_oetf(linear) * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 

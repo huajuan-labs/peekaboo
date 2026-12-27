@@ -1017,6 +1017,8 @@ pub struct ShellState {
     pub display_generation: u64,
     /// Apply the display colour pass even to untagged sRGB sources.
     pub always_apply_color: bool,
+    /// Opt-in PQ/HLG → SDR tone map (M3-10), default `false`.
+    pub hdr_tone_map: bool,
 }
 
 /// Mosaic block-size preset (EDIT-04): coarser presets destroy more residual structure.
@@ -1109,14 +1111,22 @@ impl ShellState {
             display_profile: crate::display_color::probe_display_profile(),
             display_generation: 0,
             always_apply_color: false,
+            hdr_tone_map: false,
         }
     }
 
     /// Re-probes the destination display profile and rebuilds the display colour pass.
     /// A changed profile bumps `display_generation`, which drops only derived tiles.
-    pub fn refresh_display_color(&mut self, always_apply: Option<bool>) {
+    pub fn refresh_display_color(
+        &mut self,
+        always_apply: Option<bool>,
+        hdr_tone_map: Option<bool>,
+    ) {
         if let Some(enabled) = always_apply {
             self.always_apply_color = enabled;
+        }
+        if let Some(enabled) = hdr_tone_map {
+            self.hdr_tone_map = enabled;
         }
         let profile = crate::display_color::probe_display_profile();
         if profile != self.display_profile {
@@ -1138,11 +1148,12 @@ impl ShellState {
             .or_else(|| image.source_file())
             .map(peekaboo_core::ColorTag::from_file)
             .unwrap_or_default();
-        let pass = peekaboo_core::DisplayColorPass::build(
+        let pass = peekaboo_core::DisplayColorPass::build_with_options(
             &tag,
             self.display_profile,
             self.display_generation,
             self.always_apply_color,
+            self.hdr_tone_map,
         );
         if image.display_color_pass() != &pass {
             image.set_display_color_pass(pass);

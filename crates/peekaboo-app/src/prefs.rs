@@ -133,6 +133,8 @@ pub struct Preferences {
     pub clear_tiles_on_exit: Option<bool>,
     /// Apply the display colour pass even to untagged sRGB sources (M3-09).
     pub always_apply_color: Option<bool>,
+    /// Opt-in PQ/HLG → SDR tone map in the derived tile pass (M3-10).
+    pub hdr_tone_map: Option<bool>,
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
     /// Stored locally only; never uploaded or shared.
     pub recent: Vec<PathBuf>,
@@ -410,6 +412,9 @@ impl Preferences {
         }
         if let Some(value) = self.always_apply_color {
             fields.push(format!("\"always_apply_color\": {value}"));
+        }
+        if let Some(value) = self.hdr_tone_map {
+            fields.push(format!("\"hdr_tone_map\": {value}"));
         }
         if let Some(bounds) = self.window_bounds.filter(WindowBounds::is_valid) {
             fields.push(format!(
@@ -698,6 +703,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "always_apply_color" => reader
                     .parse_bool()
                     .map(|value| prefs.always_apply_color = Some(value)),
+                "hdr_tone_map" => reader
+                    .parse_bool()
+                    .map(|value| prefs.hdr_tone_map = Some(value)),
                 "recent" => reader
                     .parse_string_array()
                     .map(|values| prefs.recent = normalise_recent(values)),
@@ -769,6 +777,7 @@ fn is_known_key(key: &str) -> bool {
             | "window_bounds"
             | "clear_tiles_on_exit"
             | "always_apply_color"
+            | "hdr_tone_map"
             | "recent"
             | "recent_opened"
     )
@@ -1210,6 +1219,7 @@ mod tests {
             workspace: Some("browse".to_string()),
             clear_tiles_on_exit: Some(true),
             always_apply_color: Some(true),
+            hdr_tone_map: Some(true),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
                 y: 48.0,
