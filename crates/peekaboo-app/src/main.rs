@@ -11,6 +11,7 @@
 mod assoc_handoff;
 mod browse_wall;
 mod codec_bridge;
+mod control;
 mod edit_export;
 mod frame_coalesce;
 mod macos_imageio;
@@ -50,7 +51,8 @@ peekaboo-gui — 秒看 viewer shell
 Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy]
        [--strip bottom|left|right|none] [--wheel smart|zoom|navigate]
        [--scope folder|recursive|library] [--grouping flat|folder] [--immersive] [--debug]
-       [--settings] [--bench-pan SECS] [--bench-zoom SECS] [--bench-out FILE] [--bench-bare-window]
+       [--settings] [--control stdio] [--allow-ui-control]
+       [--bench-pan SECS] [--bench-zoom SECS] [--bench-out FILE] [--bench-bare-window]
        peekaboo-gui --version
 
 Options:
@@ -66,6 +68,11 @@ Options:
   --profile NAME    memory budget profile: lean, default (default), roomy
   --debug           show developer diagnostics (memory budget) in the info sidebar
   --settings        open the settings dialog on launch
+  --control stdio   human–agent co-viewing channel (VIEW-05): read newline-delimited JSON
+                    requests from stdin and answer on stdout while the window runs in the
+                    foreground; no daemon, no network listener, one agent per window
+  --allow-ui-control opt-in for set_view_state / set_selection on the control channel
+                    (reads are always free; this never grants any file write)
   --bench-pan SECS  run a synthetic 300% pan benchmark for SECS seconds, print JSON and quit
   --bench-zoom SECS run a synthetic anchored zoom benchmark for SECS seconds, print JSON and quit
   --bench-out FILE  write the --bench-pan/--bench-zoom JSON report to FILE as well as stdout
@@ -94,6 +101,10 @@ pub(crate) struct Args {
     debug: bool,
     view: ViewConfig,
     bench: BenchOptions,
+    /// stdio control channel on (VIEW-05).
+    control_stdio: bool,
+    /// Opt-in for `set_view_state` / `set_selection` on the control channel.
+    allow_ui_control: bool,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
@@ -108,6 +119,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
     let mut scope = None;
     let mut grouping = None;
     let mut bench = BenchOptions::default();
+    let mut control_stdio = false;
+    let mut allow_ui_control = false;
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut profile = Profile::Default;
     while let Some(arg) = args.next() {
@@ -180,6 +193,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                     }
                 });
             }
+            "--control" => {
+                let mode = args.next().ok_or("--control requires a mode (stdio)")?;
+                match mode.as_str() {
+                    "stdio" => control_stdio = true,
+                    other => {
+                        return Err(format!("unknown control channel: {other} (expected stdio)"));
+                    }
+                }
+            }
+            "--allow-ui-control" => allow_ui_control = true,
             "--bench-pan" => {
                 let secs = args
                     .next()
@@ -262,6 +285,8 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         debug,
         view,
         bench,
+        control_stdio,
+        allow_ui_control,
     }))
 }
 

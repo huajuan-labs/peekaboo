@@ -757,6 +757,7 @@ mod tests {
                 }),
                 optional: false,
                 error: None,
+                info_v1: None,
             }),
             tombstone: false,
         }

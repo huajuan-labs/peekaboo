@@ -690,6 +690,7 @@ impl Index {
                 from: None,
                 to: None,
                 size: None,
+                watermark: None,
             });
         }
         Ok(Plan { operations })
@@ -1338,6 +1339,7 @@ mod tests {
             exif,
             optional: false,
             error: None,
+            info_v1: None,
         }
     }
 

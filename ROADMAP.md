@@ -62,7 +62,7 @@
 
 ## M3 — Prosumer workflow
 
-- [x] Batch convert / rename / resize (`peekaboo batch`, JSON plan + dry-run); watermark not implemented
+- [x] Batch convert / rename / resize / watermark (`peekaboo batch`, JSON plan + dry-run)
 - [x] Logical archiving and virtual collections (IDX-04): `index groups` by original directory with capture-date / format / resolution / camera / tag overlays, index-stored virtual collections, and batch `copy` export (dry-run unless `--allow-writes`, no overwrite without `--force`)
 - [x] EXIF viewer (M3-02): bounded pure-stdlib JPEG EXIF reader in `core`, `peekaboo exif` JSON and GUI sidebar rows
 - [x] Histogram (M3-03): tile-bounded RGB + luma histogram in `core`, `peekaboo histogram` JSON and GUI sidebar chart computed from prepared tiles
@@ -109,7 +109,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [ ] Vectorised histogram accumulation and row-wise blit fast path (M1-32, P2)
 - [ ] Trim `peekaboo-gui` dependency bloat and gate GUI binary size (M1-33, P2)
 - [ ] Batch plans: typed validated ops, preflight, consistent overwrite policy, atomic writes (M2-15, P2)
-- [ ] Implement the watermark batch operation promised by M3-01 (M3-08, P2)
+- [x] Implement the watermark batch operation promised by M3-01 (M3-08, P2)
 - [ ] CI gate for the GUI: build, smoke open, footprint and binary size on macOS/Windows (INF-07, P2)
 - [ ] Windows CLI ceilings and cross-platform pan frame-time benchmark (`benches/frame.rs`) (INF-08, P2)
 

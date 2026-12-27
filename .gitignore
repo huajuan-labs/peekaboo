@@ -7,3 +7,5 @@ dist
 .workbuddy-ai/
 .workbuddy/
 .worktrees/
+.arts/
+.security/

@@ -1781,7 +1781,12 @@ title = "Implement the watermark batch operation promised by M3-01"
 milestone = "M3"
 area = "cli"
 priority = "P2"
-status = "open"
+status = "done"
+session = "workbuddy-main"
+claimed_at = "2026-12-27"
+verified_at = "2026-12-27"
+verified_head = "38b0d0e"
+done_at = "2026-12-27"
 source = "docs/CODE-REVIEW-2026-12-24.md §3.2; dev-loop/backlog.toml M3-01 title; crates/peekaboo-cli/src/batch.rs"
 acceptance = [
   "A batch plan accepts a watermark operation with explicit parameters (text or overlay image, anchor/position, opacity) and validates it in dry-run",
@@ -1921,7 +1926,13 @@ title = "Shared view state between human and agent: transport decision plus get/
 milestone = "M2"
 area = "mcp"
 priority = "P1"
-status = "open"
+status = "done"
+session = "mac-view05"
+claimed_at = "2026-12-26"
+verified_at = "2026-12-26"
+verified_head = "9c2a16f"
+done_at = "2026-12-26"
+notes = "Co-viewing stdio control channel (option A, VIEWING.md §4.3): peekaboo view --control stdio [--allow-ui-control] / peekaboo-gui --control stdio serves newline-JSON ping/get_view_state/set_view_state/set_selection/shutdown in the foreground window (no daemon, no listener, one agent per window). core::view_state owns the shared ViewState object + viewport conversion with structured invalid_argument for bad rotation/scale/selection (never clamped, zoom-range violation rejected so get→set→get round-trips stable); set_* gated behind --allow-ui-control and never write files; human crop drag becomes the shared selection, agent selection outlined on canvas (Esc dismisses), cleared on image switch. smol channel bridges the stdin reader thread to the GPUI UI thread. E2E verified against the debug GUI: poll-until-image, set_selection echo, set_view_state scale 4.0/rot 90 round-trip identical, clean shutdown exit 0. app 137 + cli 12 + core tests, clippy -D warnings (macOS + Linux target), fmt, audit, lint green; verify python→python3 fix follows M1-18."
 depends_on = ["M1-18", "VIEW-01"]
 source = "docs/VIEWING.md §4"
 acceptance = [
@@ -1931,7 +1942,7 @@ acceptance = [
   "A selection made by the human is readable by the agent and a selection set by the agent is visible in the window",
   "The same view-state object renders the same frame, and a test asserts round-trip get/set stability",
 ]
-verify = ["cargo test -p peekaboo-app -p peekaboo-cli", "python dev-loop/audit.py"]
+verify = ["cargo test -p peekaboo-app -p peekaboo-cli", "python3 dev-loop/audit.py"]
 
 [[requirement]]
 id = "VIEW-06"
@@ -2817,7 +2828,12 @@ title = "Stable Image Info Schema v1 shared by CLI, MCP, index L1 and GUI"
 milestone = "INF"
 area = "core"
 priority = "P1"
-status = "open"
+status = "done"
+session = "workbuddy-inf09"
+claimed_at = "2026-12-26"
+verified_at = "2026-12-27"
+verified_head = "42f0c54"
+done_at = "2026-12-27"
 depends_on = ["IDX-02"]
 source = "docs/AGENT-NATIVE.md; docs/CLI.md; docs/VIEWING.md §9.2"
 acceptance = [

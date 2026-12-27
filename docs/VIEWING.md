@@ -94,10 +94,10 @@ Recommendation: **A**, with B as a later convenience. It keeps "no daemon, no ne
 
 ### 4.4 What this buys
 
-- The human drags a selection; the agent reads exact source-pixel coordinates instead of guessing from a screenshot.
-- The agent says "look here"; the window actually scrolls there and highlights it.
+- The human drags a selection; the agent reads exact source-pixel coordinates instead of guessing from a screenshot. (Landed with VIEW-05: a committed crop drag becomes the shared selection.)
+- The agent says "look here"; the window actually scrolls there and highlights it. (Landed with VIEW-05: `set_view_state` under `--allow-ui-control`.)
 - The same `pick-color`, `histogram`, `compare` and ROI reads work on the selection, whether a person or an agent made it.
-- **VIEW-04 status:** the CLI commands `pick-color`, `histogram`, `compare`, `thumb` and the MCP tools `pick_color`, `histogram`, `compare_images`, `thumbnail` already accept this `region` shape in source pixels (after EXIF orientation normalisation), validate it against display dimensions with a structured `invalid_argument` error (never clamped), report the region actually used, and read only covering tiles / streaming bands within the active memory profile. Wiring the GUI selection into these reads is `VIEW-05`.
+- **VIEW-05 status:** the CLI commands `pick-color`, `histogram`, `compare`, `thumb` and the MCP tools `pick_color`, `histogram`, `compare_images`, `thumbnail` accept this `region` shape in source pixels (after EXIF orientation normalisation), validate it against display dimensions with a structured `invalid_argument` error (never clamped), report the region actually used, and read only covering tiles / streaming bands within the active memory profile. The shared view state itself is live on the stdio control channel (§4.3): `get_view_state`, `set_view_state` and `set_selection` exchange exactly this object, and get → set → get round-trips are stable by test.
 - Screenshot-driven test pipelines (for example mobile UI automation) can assert on pixels and coordinates instead of asking a model to eyeball a full-screen capture.
 
 ## 5. Requirements registered from this document

@@ -59,7 +59,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "image_info",
-            description: "Read only the image header (dimensions, format, color type, file size) without decoding pixels.",
+            description: "Read only the image header as Image Info Schema v1 (dimensions, orientation, color, EXIF subset, fingerprint) without decoding pixels.",
             input_schema: json!({
                 "type": "object",
                 "properties": { "path": { "type": "string", "description": "Image file path" } },
@@ -257,12 +257,12 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "batch",
-            description: "Run a batch plan of convert/rename/resize/copy operations with the same validation as CLI `peekaboo batch`. Requires --allow-writes; executes immediately when enabled (no dry-run without --allow-writes).",
+            description: "Run a batch plan of convert/rename/resize/copy/watermark operations with the same validation as CLI `peekaboo batch`. Requires --allow-writes; executes immediately when enabled (no dry-run without --allow-writes).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "plan": {
-                        "description": "Either a path string to a JSON batch plan file, or an inline object {\"operations\": [...]} with op in convert/rename/resize/copy"
+                        "description": "Either a path string to a JSON batch plan file, or an inline object {\"operations\": [...]} with op in convert/rename/resize/copy/watermark"
                     },
                     "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
                 },
@@ -538,8 +538,11 @@ pub fn call(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
-            match peekaboo_core::inspect(Path::new(path)) {
-                Ok(info) => ToolResult::json(json!(info)),
+            match peekaboo_core::image_info_v1(Path::new(path)) {
+                Ok(info) => match serde_json::to_value(&info) {
+                    Ok(value) => ToolResult::json(value),
+                    Err(e) => ToolResult::error(e.to_string()),
+                },
                 Err(e) => ToolResult::error(e.to_string()),
             }
         }
@@ -1287,8 +1290,9 @@ mod tests {
         let info = read_only_call("image_info", Some(&json!({"path": png})));
         assert!(!info.is_error);
         let v: Value = serde_json::from_str(&info.content[0].text).unwrap();
-        assert_eq!(v["width"], 24);
-        assert_eq!(v["height"], 16);
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["dimensions"]["display"]["width"], 24);
+        assert_eq!(v["dimensions"]["display"]["height"], 16);
 
         let listed = read_only_call("list_images", Some(&json!({"dir": dir})));
         assert!(!listed.is_error);

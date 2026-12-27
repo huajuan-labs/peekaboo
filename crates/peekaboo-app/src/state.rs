@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-use peekaboo_core::viewport::{MAX_ZOOM, MIN_ZOOM, PixelRect, ZOOM_STEP};
+use peekaboo_core::viewport::{ImageRect, MAX_ZOOM, MIN_ZOOM, PixelRect, ZOOM_STEP};
 
 /// Logical-pixel step for one arrow-key pan.
 pub const ARROW_PAN_STEP: f32 = 40.0;
@@ -951,6 +951,10 @@ pub struct ShellState {
     edit_redo: Vec<(Adjust, Vec<EditOp>)>,
     /// Interactive crop selection currently outlined on the canvas (not yet committed).
     pub pending_crop_overlay: Option<EditRect>,
+    /// Shared view selection in source-image pixels (VIEW-05): set by a human
+    /// crop/mosaic drag or by an agent `set_selection` on the control channel;
+    /// readable by agents via `get_view_state` and outlined on the canvas.
+    view_selection: Option<ImageRect>,
     mosaic_level: MosaicLevel,
 }
 
@@ -1037,6 +1041,7 @@ impl ShellState {
             edit_undo: Vec::new(),
             edit_redo: Vec::new(),
             pending_crop_overlay: None,
+            view_selection: None,
             mosaic_level: MosaicLevel::default(),
         }
     }
@@ -1412,6 +1417,15 @@ impl ShellState {
             .is_none_or(|current| (current.width, current.height) != (info.width, info.height));
         let (width, height) = (info.width, info.height);
         let source_path = PathBuf::from(&info.path);
+        // A different image invalidates the shared view selection (VIEW-05); a
+        // same-image preview→tiles upgrade keeps it.
+        let path_changed = self
+            .info
+            .as_ref()
+            .is_none_or(|current| current.path != info.path);
+        if path_changed {
+            self.view_selection = None;
+        }
         // Edit state is owned by `begin_edit_session` (keyed by the requested source path,
         // not `info.path`, which may point at an ingest cache proxy). Never reset edits here:
         // the user may already have edited this image while tiles were still preparing.
@@ -2235,6 +2249,31 @@ impl ShellState {
         self.pending_crop_overlay = rect;
         self.dirty = true;
         self.framebuffer.mark_all_dirty();
+    }
+
+    /// Shared view selection (VIEW-05): readable by agents over the control
+    /// channel and outlined on the canvas whenever set (by a human drag or an
+    /// agent `set_selection`). Returns `true` when the selection changed.
+    pub fn view_selection(&self) -> Option<ImageRect> {
+        self.view_selection
+    }
+
+    /// Display path of the currently selected source file, used as the `path`
+    /// field of the shared view state (VIEW-05).
+    pub fn selected_path_display(&self) -> Option<String> {
+        self.selected_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+    }
+
+    pub fn set_view_selection(&mut self, rect: Option<ImageRect>) -> bool {
+        if self.view_selection == rect {
+            return false;
+        }
+        self.view_selection = rect;
+        self.dirty = true;
+        self.framebuffer.mark_all_dirty();
+        true
     }
 
     /// After committing a crop, centres and fits the view on the cropped area so the

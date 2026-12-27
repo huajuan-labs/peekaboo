@@ -11,6 +11,7 @@ pub mod exif;
 pub mod formats;
 pub mod histogram;
 pub mod index;
+pub mod info_schema;
 pub mod ingest;
 pub mod inspect;
 pub mod ops;
@@ -24,6 +25,7 @@ pub mod stream;
 pub mod streaming;
 pub mod strip;
 pub mod thumb;
+pub mod view_state;
 pub mod viewport;
 
 #[cfg(test)]
@@ -67,6 +69,11 @@ pub use histogram::{
 pub use index::{
     Collection, DEFAULT_INDEX_FILE, GROUP_UNKNOWN, GROUP_UNTAGGED, Group, GroupAxis, GroupOverlays,
     GroupReport, INDEX_FORMAT, INDEX_SCHEMA_VERSION, Index, IndexError, IndexRecord, IndexRefresh,
+};
+pub use info_schema::{
+    ColorInfoV1, DimensionsV1, DpiV1, ExifSubsetV1, FingerprintV1, FramesV1,
+    IMAGE_INFO_SCHEMA_NAME, IMAGE_INFO_SCHEMA_VERSION, ImageInfoV1, SizeV1, image_info_v1,
+    image_info_v1_from_parts, image_info_v1_limited,
 };
 pub use ingest::{
     CacheEviction, DEFAULT_CACHE_MAX_BYTES, INGEST_TILE_SIZE, IngestCache, IngestFirstFrame,

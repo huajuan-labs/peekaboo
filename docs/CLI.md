@@ -7,7 +7,8 @@ Status: M0/M1/M2/M3/M4. Nineteen subcommands exist today, all emitting JSON on s
 ## Conventions
 
 - **stdout carries data only.** Every subcommand emits JSON by default; `--json` is accepted on any subcommand (before or after the name) and forces single-line compact JSON.
-- **Every JSON object carries `schema_version` (currently `1`).** Field names are stable; changes are additive within a minor version.
+- **Every JSON object carries `schema_version` (currently `1`).** Field names are stable; changes are additive within a minor version. The shared header metadata object is [Image Info Schema v1](#image-info-schema-v1) (`peekaboo-image-info-v1`), defined once in `peekaboo-core::info_schema` and emitted identically by `peekaboo info`, MCP `image_info` and index L1 records; the GUI info sidebar renders the same object. Adding fields bumps the minor version (`1.1`, `1.2`, …); removing or renaming fields bumps the major version (`2.0`) and is listed in [CHANGELOG.md](../CHANGELOG.md).
+- **Legacy `ImageInfo` objects** (flat `width`, `height`, `color_type`, `bytes`) remain in `compare`, `watch` and `prepare` payloads for compatibility; they are not part of Image Info Schema v1.
 - **stderr carries diagnostics as structured error JSON.** On a runtime failure the process prints `{"schema_version":1,"error":{"code":"<code>","message":"<text>"}}` to stderr and exits with code 1; stdout stays empty. Argument-parse errors from clap exit 2 with plain text.
   - Error codes: `invalid_argument`, `write_denied`, `io_error`, `limit_error`, `unsupported_format`, `decode_error`, `pack_not_found`, `pack_missing`, `pack_download_error`, `pack_quarantined`, `pack_digest_mismatch`, `pack_unsupported`, `pack_error`, `error` (fallback).
   - `unsupported_format` errors also carry `"format"` (e.g. `"HEIC"`).
@@ -19,30 +20,57 @@ Status: M0/M1/M2/M3/M4. Nineteen subcommands exist today, all emitting JSON on s
 
 ### `peekaboo info <PATH> [--pretty]`
 
-Reads only the image header — width, height, colour type, format, file size — and prints JSON. No pixel data is decoded.
+Reads only the image header (bounded by `L1_HEADER_BYTES`) and prints an [Image Info Schema v1](#image-info-schema-v1) JSON object. No pixel data is decoded.
 
 ```json
 {
+  "schema_version": 1,
   "path": "photo.jpg",
   "format": "Jpeg",
-  "width": 4032,
-  "height": 3024,
-  "color_type": "Rgb8",
-  "bytes": 2841932,
-  "schema_version": 1
+  "dimensions": {
+    "raw": {"width": 4032, "height": 3024},
+    "display": {"width": 3024, "height": 4032}
+  },
+  "orientation": 6,
+  "color": {
+    "space": null,
+    "icc_present": null,
+    "icc_name": null,
+    "wide_gamut": null,
+    "hdr": null,
+    "transfer": null,
+    "bits_per_channel": 8
+  },
+  "alpha": false,
+  "frames": {"count": 1, "loop": null},
+  "dpi": null,
+  "exif": {"make": "Acme", "orientation": 6},
+  "fingerprint": {"size": 2841932, "mtime_ns": 1760000000000000000}
 }
 ```
 
+`--pretty` pretty-prints the JSON.
+
+### Image Info Schema v1
+
+Defined once in `peekaboo-core::info_schema` (`IMAGE_INFO_SCHEMA_NAME = "peekaboo-image-info-v1"`, `IMAGE_INFO_SCHEMA_VERSION = 1`). CLI `peekaboo info`, MCP `image_info`, index L1 `info_v1` records and the GUI info sidebar all read this object, so they cannot drift on key names or values; `crates/peekaboo-cli/tests/info_schema_parity.rs` asserts byte-for-byte JSON equality across those surfaces for a fixture set (RGB PNG, RGBA PNG, oriented JPEG and plain JPEG).
+
 | Field | Type | Meaning |
 | --- | --- | --- |
+| `schema_version` | number | schema major version (`1`) |
 | `path` | string | path as given on the command line |
-| `format` | string | `Png`, `Jpeg`, … as reported by the decoder |
-| `width`, `height` | number | pixels |
-| `color_type` | string | `L8`, `La8`, `Rgb8`, `Rgba8`, `L16`, `La16`, `Rgb16`, `Rgba16`, `Rgb32F`, `Rgba32F` |
-| `bytes` | number | file size on disk |
-| `schema_version` | number | JSON schema version (`1`) |
+| `format` | string | `Png`, `Jpeg`, … as reported by the header decoder |
+| `dimensions.raw` | object | `{width, height}` encoded in the file before EXIF orientation |
+| `dimensions.display` | object | `{width, height}` after EXIF orientation (5–8 swap axes) |
+| `orientation` | number \| null | raw EXIF Orientation tag (1–8), `null` when absent |
+| `color` | object | `space`, `icc_present`, `icc_name`, `wide_gamut`, `hdr`, `transfer` (all `null` until M3-04 populates them) plus `bits_per_channel` derived from the header's colour type |
+| `alpha` | boolean | whether the decoded colour type carries an alpha channel |
+| `frames` | object | `{count, loop}`; `count` is `1` for still JPEG/PNG, `loop` is `null` for still images |
+| `dpi` | object \| null | `{x, y}` from EXIF resolution tags when present, otherwise `null` |
+| `exif` | object \| null | subset with `capture_time`, `make`, `model`, `orientation`; `null` when none are present (full EXIF is available via `peekaboo exif` / MCP `exif`) |
+| `fingerprint` | object | `{size, mtime_ns}` file size and modification time in nanoseconds since the UNIX epoch |
 
-`--pretty` pretty-prints the JSON.
+**Versioning rule:** adding fields bumps the minor version (`1.1`, `1.2`, …); removing or renaming fields bumps the major version (`2.0`) and is recorded in [CHANGELOG.md](../CHANGELOG.md). Field names are stable within a major version. The `color` block is part of v1 even while its ICC/HDR fields report `null`.
 
 Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Other formats fail with `decode_error`; files recognised as an optional format family fail with `unsupported_format` (see [`peekaboo formats`](#peekaboo-formats---pretty)).
 
@@ -348,7 +376,7 @@ missing input. Sequential chaining (op A writes X, op B later reads X) is allowe
 unless `--force` is passed (`--force` never permits overwriting an input file or a cross-op
 conflict).
 
-**Staging, retry and journal (M2-16).** `convert`, `resize` and `copy` write to a hidden sibling staging
+**Staging, retry and journal (M2-16).** `convert`, `resize`, `copy` and `watermark` write to a hidden sibling staging
 file named `.peekaboo-tmp-<uuid>.<original-extension>` in the destination directory, fsync it and
 rename it into place; a failed write removes its staging file. Batch staging files are ignored by
 `scan`, `index`, `list` and cache accounting. Replacing an existing destination is only allowed
@@ -365,8 +393,8 @@ otherwise it is kept so `peekaboo batch --resume <journal>` skips completed oper
 continues the rest (failed operations are retried). There is no automatic rollback.
 
 On write runs, `--profile` / `PEEKABOO_PROFILE` selects the `DecodeLimits` and `QuotaManager` for
-`convert` and `resize`, and any item error `detail` plus the stderr summary error include
-`(profile '<name>')`.
+`convert`, `resize` and `watermark`, and any item error `detail` plus the stderr summary error
+include `(profile '<name>')`.
 
 Plan format — `{"operations": [...]}`, where each item is one of:
 
@@ -376,11 +404,28 @@ Plan format — `{"operations": [...]}`, where each item is one of:
 | `rename` | `from`, `to` (must not exist unless `--force`) | rename with the same replace-with-retry policy |
 | `resize` | `path`, `out` (must not exist unless `--force`), `size` (longest edge) | downscale via `core::write_thumbnail_with_profile`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 | `copy` | `path`, `out` (must not exist unless `--force`) | byte-identical file copy (no decode/re-encode), used by `index collections export`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+| `watermark` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`), `watermark` object (below) | composites text or an overlay image onto a decoded copy via `decode_limited` under the selected profile; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+
+**Watermark schema (M3-08).** `watermark` requires exactly one of `text` (printable ASCII, 1–128
+characters, rendered with the built-in 5×7 bitmap font — lowercase is uppercased) or `image`
+(path to a PNG/JPEG overlay, optionally scaled to `size` on its longest edge). Placement is either
+`anchor` (default `bottom-right`) or an explicit top-left pixel `position: {"x": N, "y": N}` which
+overrides `anchor`; `margin` defaults to `16` px. `opacity` is a number in `0.0..=1.0` (default
+`0.6`); text also accepts `color` as `#RRGGBB` or `#RGB` (default `#FFFFFF`) and `scale` in
+`1..=16` (default `2`). Invalid combinations (both `text` and `image`, neither, `scale` on an
+image, `color` on an image, `size` on text, out-of-range opacity/anchor/colour, missing overlay,
+unsupported output format, existing destination without `--force`) are reported as per-item
+`"status": "error"` during dry-run and make the command exit 1 without writing any file.
+Overlay pixels outside the image are clipped; JPEG output flattens alpha.
 
 ```json
 {"operations": [
   {"op": "convert", "path": "a.png", "out": "a.jpg"},
-  {"op": "resize", "path": "a.png", "out": "small.png", "size": 128}
+  {"op": "resize", "path": "a.png", "out": "small.png", "size": 128},
+  {"op": "watermark", "path": "a.png", "out": "marked.png",
+   "watermark": {"text": "Peekaboo", "anchor": "bottom-right", "opacity": 0.75, "color": "#ffffff"}},
+  {"op": "watermark", "path": "a.png", "out": "logo.png",
+   "watermark": {"image": "logo.png", "position": {"x": 12, "y": 12}, "opacity": 0.9, "size": 64}}
 ]}
 ```
 
@@ -512,9 +557,11 @@ Inspects any supported image through the viewer's ingest pipeline and reports it
 
 Result keys: `path`, `cache_root`, `cache_key`, `cached` (entry existed before this call), `prepared`, `tiles_dir`, `fingerprint` (`size`, `mtime_ns`, `content_hash`), `info`; with `--allow-writes` also `tile_size`, `tiles_x`, `tiles_y`, `overview_w`, `overview_h`. The source file is never modified.
 
-### `peekaboo view <PATH> [--profile lean|default|roomy]`
+### `peekaboo view <PATH> [--profile lean|default|roomy] [--control stdio] [--allow-ui-control]`
 
 Launches `peekaboo-gui` with `<PATH>` (an image file or folder) and waits for it to exit — **foreground only, no daemon or background process**. `<PATH>` must exist; the GUI binary is looked up next to `peekaboo` (`peekaboo-gui`, or `peekaboo-gui.exe` on Windows), or at the path in `PEEKABOO_GUI` (useful for custom installs and tests). `--profile` is validated by the CLI and forwarded to the GUI. The CLI captures the child's output so stdout stays JSON and stderr stays structured error JSON.
+
+With `--control stdio` the CLI instead **inherits the child's stdio handles** and waits: the GUI owns stdout while it runs, serving the human–agent co-viewing control channel (VIEW-05, documented in [AGENT-NATIVE.md](AGENT-NATIVE.md) and [VIEWING.md §4](VIEWING.md)). `--allow-ui-control` opts in to `set_view_state` / `set_selection`; reads (`ping`, `get_view_state`) are always free and no flag ever grants a file write. In this mode the CLI prints nothing of its own to stdout (the channel owns the stream) and reports a non-zero exit as structured error JSON on stderr.
 
 Result: `{"gui": "<gui path>", "path": "<requested path>", "exit_code": 0, "schema_version": 1}`.
 
@@ -541,6 +588,7 @@ peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lea
 - **Pan / zoom benchmark**: `--bench-pan SECS` runs a synthetic 300 % pan sweep and `--bench-zoom SECS` runs a synthetic anchored, exponential zoom sweep (crossing the overview threshold) for `SECS` seconds in the live window, each printing a `peekaboo-bench-pan` / `peekaboo-bench-zoom` JSON line (frame / render / upload / interval p95, allocation and upload bytes per second, deferred frames), then quitting; `--bench-out FILE` also writes the JSON report to `FILE`. `python3 benches/frame.py --binary target/release/peekaboo-gui --mode pan|zoom --runs 3` wraps this with isolated `PEEKABOO_CONFIG_DIR`, repeated runs and `--no-coalesce` A/B comparison on macOS and Windows.
 - **Startup order and startup timing (M1-23)**: the window is created first and shows a loading/welcome state before any prepared tile set, EXIF or histogram work starts; `--cache-dir` loads manifest/mmap and header info on `background_executor()` and then reads EXIF asynchronously (image files and histograms were already async/lazy). Once startup milestones complete (or after a 2.5 s fallback timeout), the GUI emits one `peekaboo-startup <json>` line on stderr with `window_created_ms`, `first_render_ms`, `first_pixel_ms` and `prepared_ready_ms` (all in ms since process start; `first_pixel_ms` is first decoded image-pixel upload when an initial image is requested, otherwise first render submission) plus `milestone_complete`. `python3 benches/startup.py --runs 5 --gate` runs an interleaved bare-window / idle / 50 MP benchmark on macOS and Windows and reports window-visible, first-pixel-visible and framework-baseline deltas. `--bench-bare-window` opens a bare empty GPUI window with no shell state to measure the same-build framework floor; `benches/gui.ps1 -BareWindow` is the Windows wrapper (also accepts `-CacheDir` and records `first_pixel_ms_median`).
 - **Windows GUI subsystem**: release `peekaboo-gui.exe` uses `windows_subsystem = "windows"` so Explorer/association launches do not flash a console window; debug builds keep the console. `peekaboo view` still captures the GUI's stderr through pipes into its structured `error` JSON output.
+- **Co-viewing control channel (VIEW-05)**: `--control stdio` serves newline-delimited JSON requests on stdin/stdout while the window runs in the foreground — `ping`, `get_view_state`, `set_view_state`, `set_selection` (both setters require `--allow-ui-control`; they only move the view and selection, never write the image file) and `shutdown`. Every response is one JSON line flushed immediately; errors carry stable codes (`invalid_request`, `unknown_method`, `permission_denied`, `no_image_open`, `invalid_argument`). The object and protocol are specified in [VIEWING.md §4](VIEWING.md) and [AGENT-NATIVE.md](AGENT-NATIVE.md). No daemon, no network listener, no background process; one agent per window.
 
 ## Compatibility promises we intend to keep
 
