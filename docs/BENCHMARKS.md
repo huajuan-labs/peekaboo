@@ -483,6 +483,8 @@ Command (`cargo run --release -p peekaboo-core --example tone_map_bench --locked
 
 Both stay inside the 50,331,648 B (48 MiB) tile-cache cap and the 16 ms per-tile frame gate; the 256-entry EOTF and 4096-entry ACES+sRGB LUTs are built once per pass (an earlier per-pixel `powf` version measured 3350.9 ms / 16.4 ms per tile and was replaced). The GUI 50 MP `phys_footprint` baseline above is unchanged by this feature: no full-frame allocation is added, and a display profile or tone-map change only drops derived entries. Unsupported HDR transfer functions stay untransformed with `color_unmanaged: true`.
 
+For the tool commands that produce these numbers (Instruments, samply, WPS/ETW, PIX/RenderDoc, perf) and the CPU/GPU compute boundary, see [PROFILING.md](PROFILING.md) and [ADR 0002](adr/0002-gpu-compute-boundary.md).
+
 ## Publishing numbers
 
 1. Record platform, commit, build profile and the exact command.
