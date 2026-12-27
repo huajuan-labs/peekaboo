@@ -640,7 +640,7 @@ fn parse_hex_color(value: &str) -> Result<[u8; 3], String> {
     }
 }
 
-fn canonical_path(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical_path(path: &Path) -> Result<PathBuf, String> {
     if path.exists() {
         return std::fs::canonicalize(path).map_err(|e| e.to_string());
     }
@@ -759,7 +759,7 @@ fn new_uuid_v4() -> String {
 }
 
 /// Staging path in the destination directory: `.peekaboo-tmp-<uuid>.<original-extension>`.
-fn staging_path_for(out: &Path) -> PathBuf {
+pub(crate) fn staging_path_for(out: &Path) -> PathBuf {
     let uuid = new_uuid_v4();
     let name = match out.extension().and_then(|ext| ext.to_str()) {
         Some(ext) if !ext.is_empty() => format!("{STAGING_PREFIX}{uuid}.{ext}"),
@@ -771,9 +771,9 @@ fn staging_path_for(out: &Path) -> PathBuf {
     }
 }
 
-struct StagingFile {
-    path: PathBuf,
-    handle: File,
+pub(crate) struct StagingFile {
+    pub(crate) path: PathBuf,
+    pub(crate) handle: File,
 }
 
 #[cfg(unix)]
@@ -799,7 +799,7 @@ fn lock_staging_handle(_file: &File) {}
 /// Reserves a fresh staging file exclusively (`create_new`) in the destination directory
 /// and holds an advisory lock while it is being written so a concurrent sweep never
 /// removes it.
-fn create_staging_file(out: &Path) -> Result<StagingFile, String> {
+pub(crate) fn create_staging_file(out: &Path) -> Result<StagingFile, String> {
     for _ in 0..8 {
         let path = staging_path_for(out);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -922,7 +922,7 @@ fn replace_path(from: &Path, to: &Path, allow_replace: bool) -> Result<(), Strin
 }
 
 /// Flushes the staging file, closes its handle and renames it into `out`.
-fn finish_staging(
+pub(crate) fn finish_staging(
     staged: &Path,
     handle: File,
     out: &Path,

@@ -16,6 +16,7 @@ pub mod index;
 pub mod info_schema;
 pub mod ingest;
 pub mod inspect;
+pub mod measure;
 pub mod ops;
 pub mod prepared;
 pub mod quota;
@@ -97,6 +98,14 @@ pub use inspect::{
     inspect_grid_from_file, isolate_pixel, isolate_rect_in_place, isolate_rgba_in_place, luma_u8,
     magnifier_patch, magnifier_window, minimap_layout, normalize_magnifier_side, sample_grid,
     sample_grid_from_overview,
+};
+pub use measure::{
+    DIFF_HIGHLIGHT_RGBA, DiffExport, DiffHighlight, MeasureError, PALETTE_BUCKET_BITS,
+    PALETTE_BUCKETS, PALETTE_MAX_TOP_N, PaletteColor, PaletteResult, Point, RegionStats,
+    RulerResult, diff_highlight, diff_highlight_with_profile, export_diff_highlight_with_profile,
+    measure_error_of, measure_ruler, measure_ruler_with_profile, palette_region,
+    palette_region_with_profile, palette_tiles, region_stats, region_stats_tiles,
+    region_stats_with_profile,
 };
 pub use ops::{convert_image, convert_image_with_profile, convert_image_with_quota, rename_image};
 pub use prepared::PreparedImage;

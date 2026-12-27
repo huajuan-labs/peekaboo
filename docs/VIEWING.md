@@ -48,7 +48,7 @@ Two rules cut across all five:
 | Batch convert / rename / resize | no | `batch` (dry-run default) | opt-in `convert`, `rename`, `batch` (`--allow-writes`) |
 | Magnifier, pixel grid, minimap, channels | yes, all off by default: magnifier (`L`) with pixel grid and coordinate / RGBA readout, minimap (`O`) with viewport rectangle and click-to-jump, channel cycle (`V`) RGB → R → G → B → alpha → luma over tiles only | `inspect --at X,Y [--size N] [--channel rgb\|r\|g\|b\|a\|luma] [--region X,Y,W,H]` | `inspect` |
 | A/B or slider comparison | no | `compare` (numbers only) | `compare_images` (numbers only) |
-| Ruler, palette, region statistics | no | no | no |
+| Ruler, palette, region statistics, diff export | no | `measure ruler` / `measure palette` / `measure stats` / `measure diff [--out … --allow-writes]` | `measure_ruler` / `measure_palette` / `measure_stats` / `measure_diff` (read-only) |
 | Colour management (ICC / HDR) | no | no | no |
 
 The single most important cell is the empty one: **"Open an arbitrary image file"**. Until M1-18 lands, everything below is design work waiting for a canvas that can show a real photo.
@@ -110,6 +110,8 @@ Recommendation: **A**, with B as a later convenience. It keeps "no daemon, no ne
 | `VIEW-04` | Region (ROI) parameter across read commands and MCP tools | cli | P1 | M1-19 |
 | `VIEW-05` | Shared view state between human and agent (transport decision + get/set) | mcp | P1 | M1-18, VIEW-01 |
 | `VIEW-06` | Measurement and sampling: ruler, palette, region statistics, diff export | core | P2 | M1-19 |
+
+**VIEW-06 status (implemented):** `core::measure` provides `measure_ruler`, `palette_region` / `palette_tiles` (fixed 32,768-bucket 5-bit/channel palette under the active quota), `region_stats` / `region_stats_tiles`, and `diff_highlight` / `export_diff_highlight_with_profile` (streaming bands, staging write path, never touching inputs). CLI `peekaboo measure <ruler|palette|stats|diff>` and MCP `measure_ruler` / `measure_palette` / `measure_stats` / `measure_diff` expose the same JSON; PNG diff export is CLI-only with `--allow-writes`.
 
 **VIEW-02 status (implemented):** `core::inspect` holds the pure channel-isolation (`Channel`, `isolate_pixel`, `isolate_rect_in_place`, `luma_u8`), magnifier sampling (`sample_grid` through `TileCache::with_tile`, overview fallback while tiles prepare, `magnifier_window`, `magnifier_patch`) and minimap layout (`minimap_layout`, click-to-jump `box_to_image`, `viewport_rect`) code. The GUI overlays are off by default with discoverable shortcuts (`L` magnifier, `O` minimap, `V` channel cycle) listed in the sidebar and `?` hint; the channel view isolates in place over the dirty framebuffer rect rendered from tiles (no full-frame allocation) and shows an on-canvas channel badge; the minimap raster is bounded by `MINIMAP_MAX_EDGE` (192 px). The parity row above is backed by CLI `peekaboo inspect` and MCP `inspect`, which return the same grid, centre pixel, isolated value and structured `invalid_argument` errors.
 
