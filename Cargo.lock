@@ -3261,7 +3261,9 @@ dependencies = [
  "image",
  "peekaboo-core",
  "raw-window-handle",
+ "serde",
  "serde_json",
+ "smol",
 ]
 
 [[package]]

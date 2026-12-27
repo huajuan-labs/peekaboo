@@ -340,6 +340,15 @@ enum Command {
         /// Memory profile forwarded to peekaboo-gui
         #[arg(long)]
         profile: Option<String>,
+        /// Human–agent co-viewing channel (VIEW-05): forward `--control stdio` so
+        /// the GUI reads newline-delimited JSON requests from stdin and answers on
+        /// stdout while the window runs; no daemon, one agent per window
+        #[arg(long)]
+        control: Option<String>,
+        /// Opt-in for set_view_state / set_selection on the control channel
+        /// (reads are always free; this never grants any file write)
+        #[arg(long)]
+        allow_ui_control: bool,
     },
     /// Layered offline scan of user-named roots (L0 entries, L1 headers, optional L2 thumbs).
     Scan {
@@ -839,7 +848,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Assoc { action } => {
             assoc::run_assoc(action, compact)?;
         }
-        Command::View { path, profile } => {
+        Command::View {
+            path,
+            profile,
+            control,
+            allow_ui_control,
+        } => {
             if let Some(name) = &profile {
                 peekaboo_core::Profile::parse(name).ok_or_else(|| {
                     CliError::boxed(
@@ -848,7 +862,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     )
                 })?;
             }
-            let result = view::run_view(&path, profile.as_deref())?;
+            let control_stdio = match control.as_deref() {
+                None | Some("stdio") => control.is_some(),
+                Some(other) => {
+                    return Err(CliError::boxed(
+                        "invalid_argument",
+                        format!("unknown control channel '{other}' (expected stdio)"),
+                    ));
+                }
+            };
+            let result =
+                view::run_view(&path, profile.as_deref(), control_stdio, allow_ui_control)?;
             emit(&result, !compact);
         }
         Command::Scan {

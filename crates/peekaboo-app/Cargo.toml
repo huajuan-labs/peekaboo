@@ -13,7 +13,11 @@ path = "src/main.rs"
 [dependencies]
 peekaboo-core.workspace = true
 image.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+# stdio control channel (VIEW-05): stdin reader thread hands lines to the GPUI
+# UI thread through a smol channel; smol 2 is already in the tree via gpui.
+smol = "2.0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders", "windows-manifest"] }

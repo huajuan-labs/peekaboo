@@ -332,6 +332,17 @@ impl ExifData {
             .and_then(Orientation::from_exif)
             .unwrap_or(Orientation::NoTransforms)
     }
+
+    /// The raw EXIF Orientation tag value (1–8) for JSON reporting (VIEW-05),
+    /// defaulting to `1` when absent or invalid.
+    pub fn orientation_value(&self) -> u32 {
+        self.entries
+            .iter()
+            .find(|entry| entry.tag == 0x0112)
+            .and_then(|entry| entry.value.trim().parse::<u32>().ok())
+            .filter(|value| (1..=8).contains(value))
+            .unwrap_or(1)
+    }
 }
 
 /// Parses `YYYY:MM:DD HH:MM:SS` into Unix nanoseconds (UTC interpretation, no timezone crate).

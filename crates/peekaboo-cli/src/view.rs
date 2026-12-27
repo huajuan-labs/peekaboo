@@ -51,7 +51,12 @@ fn gui_executable() -> Result<PathBuf, Box<dyn Error>> {
     ))
 }
 
-pub fn run_view(path: &Path, profile: Option<&str>) -> Result<ViewOutput, Box<dyn Error>> {
+pub fn run_view(
+    path: &Path,
+    profile: Option<&str>,
+    control_stdio: bool,
+    allow_ui_control: bool,
+) -> Result<ViewOutput, Box<dyn Error>> {
     if !path.exists() {
         return Err(CliError::boxed(
             "io_error",
@@ -63,6 +68,27 @@ pub fn run_view(path: &Path, profile: Option<&str>) -> Result<ViewOutput, Box<dy
     cmd.arg(path);
     if let Some(profile) = profile {
         cmd.args(["--profile", profile]);
+    }
+    // Control channel (VIEW-05): the GUI speaks line-JSON on stdio, so the CLI
+    // inherits the handles and waits instead of capturing output for its own
+    // JSON result — the channel owns stdout while the window runs.
+    if control_stdio {
+        if allow_ui_control {
+            cmd.arg("--allow-ui-control");
+        }
+        let status = cmd.status()?;
+        let exit_code = status.code().unwrap_or(-1);
+        if exit_code != 0 {
+            return Err(CliError::boxed(
+                "error",
+                format!("peekaboo-gui exited with status {exit_code} (control channel)"),
+            ));
+        }
+        return Ok(ViewOutput {
+            gui: gui.display().to_string(),
+            path: path.display().to_string(),
+            exit_code,
+        });
     }
     let out = cmd.output()?;
     let exit_code = out.status.code().unwrap_or(-1);
@@ -115,7 +141,13 @@ mod tests {
 
     #[test]
     fn missing_path_and_gui_stderr_map_to_structured_error_json() {
-        let err = run_view(Path::new("/nonexistent/peekaboo-view-test"), None).unwrap_err();
+        let err = run_view(
+            Path::new("/nonexistent/peekaboo-view-test"),
+            None,
+            false,
+            false,
+        )
+        .unwrap_err();
         let json = structured_json(&*err);
         assert_eq!(json["schema_version"], serde_json::json!(SCHEMA_VERSION));
         assert_eq!(json["error"]["code"], "io_error");
@@ -162,7 +194,7 @@ mod tests {
         let previous = std::env::var_os("PEEKABOO_GUI");
         // SAFETY: serialized by ENV_LOCK and restored before returning.
         unsafe { std::env::set_var("PEEKABOO_GUI", &stub) };
-        let result = run_view(&input, None);
+        let result = run_view(&input, None, false, false);
         // SAFETY: same ENV_LOCK guard still held; previous environment restored.
         unsafe {
             match previous {

@@ -91,6 +91,18 @@ the MCP server never links `peekaboo-packs`.
 
 [`skills/peekaboo/SKILL.md`](../skills/peekaboo/SKILL.md) is a host-neutral Agent Skill (standard `SKILL.md` frontmatter, no vendor-specific config) that teaches any skill-capable agent when to use the CLI/MCP tools, the read-only default and `--allow-writes`, and how to register `peekaboo-mcp` as a stdio server.
 
+## Co-viewing control channel (VIEW-05)
+
+To share the *view* with a human, run the viewer with the stdio control channel — `peekaboo view <PATH> --control stdio [--allow-ui-control]` or `peekaboo-gui <PATH> --control stdio` — and speak newline-delimited JSON on stdin/stdout while the window stays in the foreground. There is no daemon, no network listener and no background process; one agent per window.
+
+- `{"id":1,"method":"ping"}` → `{"id":1,"result":{"pong":true}}`
+- `{"id":2,"method":"get_view_state"}` → the shared view-state object (`schema_version`, `path`, `image {width,height,orientation}`, `viewport {center_x,center_y,scale,rotation_deg,fit}`, `selection {x,y,w,h}|null`, `display {canvas_px,device_pixel_ratio}`), all in source-image pixels after EXIF orientation normalisation (see [VIEWING.md §4](VIEWING.md)). `scale` is device pixels per source pixel (1:1 on a 2× display is `2.0`); `fit: true` marks the fit-to-window zoom.
+- `{"id":3,"method":"set_view_state","params":{…ViewState…}}` moves the window (zoom, centre, rotation, optional selection). Requires `--allow-ui-control`; it never writes to the image file. Errors use stable codes: `permission_denied`, `no_image_open`, `invalid_argument`, `invalid_request`, `unknown_method`. A request whose `scale` falls outside the configured zoom range is rejected, never silently rescaled, so get → set → get round-trips are stable.
+- `{"id":4,"method":"set_selection","params":{"x":..,"y":..,"w":..,"h":..}}` sets the shared selection (`null` clears it); out-of-bounds rects are structured `invalid_argument` errors, never clamped. A selection drawn by the human (crop drag) is readable by the agent and vice versa.
+- `{"id":5,"method":"shutdown"}` → reply then the app quits cleanly.
+
+Because image/EXIF/histogram work starts asynchronously after the window exists (M1-23), poll `get_view_state` until `image` is non-null before `set_*` calls; until then they fail with `no_image_open`. Errors arrive as `{"id":…,"error":{"code":…,"message":…},"is_error":true}`.
+
 ## Protocol rules
 
 - MCP is a thin adapter over `core`. Protocol code must not leak into `core`.

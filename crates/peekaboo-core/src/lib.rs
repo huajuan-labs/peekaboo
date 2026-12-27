@@ -22,6 +22,7 @@ pub mod stream;
 pub mod streaming;
 pub mod strip;
 pub mod thumb;
+pub mod view_state;
 pub mod viewport;
 
 #[cfg(test)]

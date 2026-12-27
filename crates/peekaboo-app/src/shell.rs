@@ -235,6 +235,8 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
         debug,
         view,
         bench,
+        control_stdio,
+        allow_ui_control,
     } = args;
     let mut state = ShellState::new(profile);
     if debug {
@@ -390,6 +392,10 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
                     view.observe_window_bounds(window, cx);
                     view.focus_handle.focus(window);
                     view.bench = bench;
+                    view.control = crate::control::ControlOptions { allow_ui_control };
+                    if control_stdio {
+                        view.spawn_control_channel(cx);
+                    }
                     view
                 })
             },
@@ -400,6 +406,15 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
         cx.activate(true);
     });
     Ok(())
+}
+
+/// Writes one control-channel response line to stdout and flushes immediately,
+/// so a piped agent sees the answer without waiting for process exit (VIEW-05).
+fn write_control_response(response: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{response}");
+    let _ = out.flush();
 }
 
 struct ShellView {
@@ -416,6 +431,9 @@ struct ShellView {
     upload_flush_scheduled: bool,
     /// Opt-in synthetic pan benchmark driver (M1-22).
     bench: crate::BenchOptions,
+    /// stdio control-channel permissions (VIEW-05): reads are free, view
+    /// changes require `--allow-ui-control`.
+    control: crate::control::ControlOptions,
     bench_started: bool,
     bench_started_at: Option<Instant>,
     /// Deferred `--cache-dir` directory loaded only after window creation (M1-23).
@@ -556,6 +574,7 @@ impl ShellView {
             frames: FrameCoalescer::default(),
             upload_flush_scheduled: false,
             bench: crate::BenchOptions::default(),
+            control: crate::control::ControlOptions::default(),
             bench_started: false,
             bench_started_at: None,
             initial_prepared_dir,
@@ -2612,6 +2631,16 @@ impl ShellView {
                 Some(EditTool::Crop) => {
                     self.edit_selection = selection;
                     self.state.set_pending_crop_overlay(selection);
+                    // A committed crop drag is the human's shared view selection
+                    // (VIEW-05): the agent reads the exact rect via get_view_state.
+                    self.state.set_view_selection(selection.map(|rect| {
+                        peekaboo_core::viewport::ImageRect::new(
+                            rect.x,
+                            rect.y,
+                            rect.width,
+                            rect.height,
+                        )
+                    }));
                     self.edit_message = Some(if selection.is_some() {
                         "选好了：按 Enter 或点「应用裁剪」，Esc 取消重选".to_string()
                     } else {
@@ -4645,8 +4674,73 @@ impl ShellView {
         self.edit_selection = None;
         self.edit_drag_start = None;
         self.state.set_pending_crop_overlay(None);
+        // Ending a drag interaction also ends the human's shared view selection
+        // (VIEW-05); an agent-selected rectangle is dismissed the same way.
+        self.state.set_view_selection(None);
         self.edit_message = None;
         cx.notify();
+    }
+
+    /// Starts the stdio control channel (VIEW-05): a reader thread pulls
+    /// newline-delimited JSON requests from stdin and hands them to the UI
+    /// thread through a smol channel. No daemon, no network listener; the
+    /// channel lives and dies with this window.
+    fn spawn_control_channel(&self, cx: &mut Context<Self>) {
+        let (tx, rx) = smol::channel::unbounded::<String>();
+        let reader = std::thread::Builder::new()
+            .name("peekaboo-control-stdin".into())
+            .spawn(move || {
+                use std::io::BufRead;
+                let stdin = std::io::stdin();
+                for line in stdin.lock().lines() {
+                    match line {
+                        Ok(line) => {
+                            if tx.send_blocking(line).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        if reader.is_err() {
+            eprintln!("peekaboo-gui: could not start the stdio control reader");
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(line) = rx.recv().await else {
+                    break;
+                };
+                let Ok(quit) = this.update(cx, |view, cx| view.handle_control_line(&line, cx))
+                else {
+                    break;
+                };
+                if quit {
+                    let _ = cx.update(|app: &mut App| app.quit());
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Handles one control-channel line (VIEW-05): applies the request to the
+    /// shell state, writes exactly one JSON response line to stdout (flushed
+    /// immediately so piped agents see it at once) and reports `shutdown`.
+    fn handle_control_line(&mut self, line: &str, cx: &mut Context<Self>) -> bool {
+        match crate::control::handle_line(&mut self.state, &self.control, line) {
+            crate::control::ControlOutcome::Silent => false,
+            crate::control::ControlOutcome::Reply(response) => {
+                write_control_response(&response);
+                cx.notify();
+                false
+            }
+            crate::control::ControlOutcome::ReplyAndQuit(response) => {
+                write_control_response(&response);
+                true
+            }
+        }
     }
 
     /// Esc semantics: peel back one transient layer at a time (settings dialog, shortcut
@@ -4823,8 +4917,18 @@ impl ShellView {
     }
 
     /// Active selection outline in canvas-local logical pixels `(x, y, w, h)`.
+    /// The live edit-drag rectangle wins; otherwise the shared view selection
+    /// (agent `set_selection`, VIEW-05) is outlined so the agent's selection is
+    /// visible in the window.
     fn selection_logical_bounds(&self) -> Option<(f32, f32, f32, f32)> {
-        let rect = self.edit_selection?;
+        let rect = self.edit_selection.or_else(|| {
+            self.state.view_selection().map(|rect| EditRect {
+                x: rect.x,
+                y: rect.y,
+                width: rect.w,
+                height: rect.h,
+            })
+        })?;
         if rect.width == 0 || rect.height == 0 {
             return None;
         }
