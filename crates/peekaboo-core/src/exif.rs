@@ -324,7 +324,7 @@ impl ExifData {
     }
 
     /// Raw EXIF Orientation value (1..=8), `None` when absent or invalid.
-    pub(crate) fn orientation_value(&self) -> Option<u16> {
+    pub(crate) fn orientation_u16(&self) -> Option<u16> {
         self.entries
             .iter()
             .find(|entry| entry.tag == 0x0112)
@@ -334,7 +334,7 @@ impl ExifData {
 
     /// The EXIF Orientation value as a pixel transform, defaulting to `1` when absent or invalid.
     pub fn orientation(&self) -> Orientation {
-        self.orientation_value()
+        self.orientation_u16()
             .and_then(|value| u8::try_from(value).ok())
             .and_then(Orientation::from_exif)
             .unwrap_or(Orientation::NoTransforms)

@@ -13,6 +13,7 @@ mod browse_wall;
 mod codec_bridge;
 mod compare;
 mod control;
+mod display_color;
 mod edit_export;
 mod frame_coalesce;
 mod macos_imageio;

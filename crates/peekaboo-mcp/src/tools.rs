@@ -129,7 +129,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "pick_color",
-            description: "Sample one pixel as RGBA and #rrggbb through the tile cache pipeline; optional region requires the point to lie inside the ROI (read-only).",
+            description: "Sample one pixel as RGBA and #rrggbb through the tile cache pipeline; optional region requires the point to lie inside the ROI, optional color_space raw|srgb normalises matrix+TRC ICC profiles (read-only).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -137,7 +137,8 @@ pub fn catalogue() -> Vec<ToolSpec> {
                     "x": { "type": "integer", "minimum": 0, "description": "Pixel column" },
                     "y": { "type": "integer", "minimum": 0, "description": "Pixel row" },
                     "region": region_schema(),
-                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] },
+                    "color_space": { "type": "string", "enum": ["raw", "srgb"] }
                 },
                 "required": ["path", "x", "y"],
                 "additionalProperties": false
@@ -179,7 +180,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "histogram",
-            description: "Exact 256-bin RGB + luma histogram by default (stride 1, approximate=false); optional region/buckets/stride/profile for ROI reads and subsampling (read-only).",
+            description: "Exact 256-bin RGB + luma histogram by default (stride 1, approximate=false); optional region/buckets/stride/profile/color_space for ROI reads, subsampling and sRGB normalisation (read-only).",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -187,7 +188,8 @@ pub fn catalogue() -> Vec<ToolSpec> {
                     "buckets": { "type": "integer", "minimum": 1, "maximum": 256, "description": "Aggregate 256 bins into N equal-width buckets" },
                     "stride": { "type": "integer", "minimum": 1, "description": "Subsample every N-th pixel per axis (default 1 = exact)" },
                     "region": region_schema(),
-                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] },
+                    "color_space": { "type": "string", "enum": ["raw", "srgb"] }
                 },
                 "required": ["path"],
                 "additionalProperties": false
@@ -415,6 +417,16 @@ fn parse_profile_arg(args: &Value) -> Result<peekaboo_core::Profile, String> {
     };
     peekaboo_core::Profile::parse(name)
         .ok_or_else(|| format!("unknown profile '{name}' (expected lean, default or roomy)"))
+}
+
+fn parse_color_space_arg(args: &Value) -> Result<peekaboo_core::ColorSpace, String> {
+    let name = match args.get("color_space") {
+        None | Some(Value::Null) => "raw",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err("invalid string argument 'color_space'".into()),
+    };
+    peekaboo_core::ColorSpace::parse(name)
+        .ok_or_else(|| format!("unknown color_space '{name}' (expected raw or srgb)"))
 }
 
 fn region_argument_error(err: &peekaboo_core::RegionError) -> ToolResult {
@@ -693,12 +705,17 @@ pub fn call(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
-            match peekaboo_core::pick_color_region_with_profile(
+            let color_space = match parse_color_space_arg(&args) {
+                Ok(c) => c,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::pick_color_region_with_color_space(
                 Path::new(path),
                 x,
                 y,
                 region,
                 profile,
+                color_space,
             ) {
                 Ok(sample) => {
                     ToolResult::json(with_schema_version(serde_json::to_value(sample).unwrap()))
@@ -806,11 +823,16 @@ pub fn call(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
-            match peekaboo_core::histogram_file_region_with_profile(
+            let color_space = match parse_color_space_arg(&args) {
+                Ok(c) => c,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::histogram_file_region_with_color_space(
                 Path::new(path),
                 stride,
                 region,
                 profile,
+                color_space,
             ) {
                 Ok(mut hist) => {
                     if let Some(b) = buckets {

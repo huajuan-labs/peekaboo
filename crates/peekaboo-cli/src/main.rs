@@ -230,6 +230,9 @@ enum Command {
         /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
         #[arg(long)]
         profile: Option<String>,
+        /// Colour space of returned values: raw (default) or srgb
+        #[arg(long, default_value = "raw")]
+        color_space: String,
     },
     /// Sample a source-pixel grid around one coordinate (the GUI magnifier's CLI
     /// equivalent), optionally isolating one channel, and emit JSON.
@@ -325,6 +328,9 @@ enum Command {
         /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
         #[arg(long)]
         profile: Option<String>,
+        /// Colour space of returned values: raw (default) or srgb
+        #[arg(long, default_value = "raw")]
+        color_space: String,
     },
     /// Print the memory budget policy as JSON.
     Budget {
@@ -685,12 +691,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             at,
             region,
             profile,
+            color_space,
         } => {
             let (x, y) = parse_at(&at).map_err(|e| CliError::boxed("invalid_argument", e))?;
             let region = parse_region_flag(region)?;
             let profile = resolve_profile(profile)?;
-            let sample =
-                peekaboo_core::pick_color_region_with_profile(&path, x, y, region, profile)?;
+            let color_space = peekaboo_core::ColorSpace::parse(&color_space).ok_or_else(|| {
+                CliError::boxed(
+                    "invalid_argument",
+                    format!("invalid --color-space '{color_space}' (expected raw or srgb)"),
+                )
+            })?;
+            let sample = peekaboo_core::pick_color_region_with_color_space(
+                &path,
+                x,
+                y,
+                region,
+                profile,
+                color_space,
+            )?;
             emit(&sample, !compact);
         }
         Command::Inspect {
@@ -795,6 +814,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             stride,
             region,
             profile,
+            color_space,
         } => {
             if stride == 0 {
                 return Err(CliError::boxed(
@@ -812,8 +832,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             }
             let region = parse_region_flag(region)?;
             let profile = resolve_profile(profile)?;
-            let mut hist =
-                peekaboo_core::histogram_file_region_with_profile(&path, stride, region, profile)?;
+            let color_space = peekaboo_core::ColorSpace::parse(&color_space).ok_or_else(|| {
+                CliError::boxed(
+                    "invalid_argument",
+                    format!("invalid --color-space '{color_space}' (expected raw or srgb)"),
+                )
+            })?;
+            let mut hist = peekaboo_core::histogram_file_region_with_color_space(
+                &path,
+                stride,
+                region,
+                profile,
+                color_space,
+            )?;
             if let Some(b) = buckets {
                 let (red, green, blue, luma) = hist.buckets(b);
                 hist = peekaboo_core::Histogram {

@@ -53,7 +53,7 @@ Reads only the image header (bounded by `L1_HEADER_BYTES`) and prints an [Image 
 
 ### Image Info Schema v1
 
-Defined once in `peekaboo-core::info_schema` (`IMAGE_INFO_SCHEMA_NAME = "peekaboo-image-info-v1"`, `IMAGE_INFO_SCHEMA_VERSION = 1`). CLI `peekaboo info`, MCP `image_info`, index L1 `info_v1` records and the GUI info sidebar all read this object, so they cannot drift on key names or values; `crates/peekaboo-cli/tests/info_schema_parity.rs` asserts byte-for-byte JSON equality across those surfaces for a fixture set (RGB PNG, RGBA PNG, oriented JPEG and plain JPEG).
+Defined once in `peekaboo-core::info_schema` (`IMAGE_INFO_SCHEMA_NAME = "peekaboo-image-info-v1"`, `IMAGE_INFO_SCHEMA_VERSION = 1`). CLI `peekaboo info`, MCP `image_info`, index L1 `info_v1` records and the GUI info sidebar all read this object, so they cannot drift on key names or values; `crates/peekaboo-cli/tests/info_schema_parity.rs` asserts byte-for-byte JSON equality across those surfaces for a fixture set (RGB PNG, RGBA PNG, oriented JPEG, plain JPEG and PNG with embedded Display P3 ICC).
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -63,14 +63,14 @@ Defined once in `peekaboo-core::info_schema` (`IMAGE_INFO_SCHEMA_NAME = "peekabo
 | `dimensions.raw` | object | `{width, height}` encoded in the file before EXIF orientation |
 | `dimensions.display` | object | `{width, height}` after EXIF orientation (5–8 swap axes) |
 | `orientation` | number \| null | raw EXIF Orientation tag (1–8), `null` when absent |
-| `color` | object | `space`, `icc_present`, `icc_name`, `wide_gamut`, `hdr`, `transfer` (all `null` until M3-04 populates them) plus `bits_per_channel` derived from the header's colour type |
+| `color` | object | `space`, `icc_present`, `icc_name`, `wide_gamut`, `hdr`, `transfer` parsed from the embedded ICC profile (PNG `iCCP` / JPEG `APP2`, header-only, ICC v2 `desc` and v4 `mluc`; `null` when untagged or absent) plus `bits_per_channel` derived from the header's colour type (M3-04) |
 | `alpha` | boolean | whether the decoded colour type carries an alpha channel |
 | `frames` | object | `{count, loop}`; `count` is `1` for still JPEG/PNG, `loop` is `null` for still images |
 | `dpi` | object \| null | `{x, y}` from EXIF resolution tags when present, otherwise `null` |
 | `exif` | object \| null | subset with `capture_time`, `make`, `model`, `orientation`; `null` when none are present (full EXIF is available via `peekaboo exif` / MCP `exif`) |
 | `fingerprint` | object | `{size, mtime_ns}` file size and modification time in nanoseconds since the UNIX epoch |
 
-**Versioning rule:** adding fields bumps the minor version (`1.1`, `1.2`, …); removing or renaming fields bumps the major version (`2.0`) and is recorded in [CHANGELOG.md](../CHANGELOG.md). Field names are stable within a major version. The `color` block is part of v1 even while its ICC/HDR fields report `null`.
+**Versioning rule:** adding fields bumps the minor version (`1.1`, `1.2`, …); removing or renaming fields bumps the major version (`2.0`) and is recorded in [CHANGELOG.md](../CHANGELOG.md). Field names are stable within a major version. The `color` block is part of v1; its ICC/HDR fields are populated from the bounded header buffer and remain `null` when the property is absent.
 
 Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Other formats fail with `decode_error`; files recognised as an optional format family fail with `unsupported_format` (see [`peekaboo formats`](#peekaboo-formats---pretty)).
 
@@ -146,7 +146,7 @@ Read-only comparison: header metadata differences plus a structural pixel diff (
 
 `pixels` is `null` when dimensions differ; `identical` is true only for equal dimensions and identical RGBA pixels in the compared region. `changed_bbox` is `null` when `identical` is true; otherwise it is the minimal `{x, y, w, h}` rectangle covering every differing pixel in display-oriented source coordinates (when `--region` is given, those coordinates are still absolute source pixels, not region-relative).
 
-### `peekaboo pick-color <PATH> --at X,Y [--region X,Y,W,H] [--profile lean|default|roomy]`
+### `peekaboo pick-color <PATH> --at X,Y [--region X,Y,W,H] [--profile lean|default|roomy] [--color-space raw|srgb]`
 
 Samples one pixel by streaming forward through `RowStream` up to the band containing row `y` and stopping immediately after that band (no full-frame allocation on non-interlaced PNG or baseline JPEG; bands before the target band are discarded). Out-of-bounds `X,Y` is checked against header dimensions before any band is decoded and returns machine code `error` naming the profile when selected via `--profile`. Interlaced PNG / progressive JPEG fall back to `decode_limited`. `--at` takes 0-based `X,Y` coordinates in display-oriented source pixels.
 
@@ -162,9 +162,13 @@ Samples one pixel by streaming forward through `RowStream` up to the band contai
   "b": 30,
   "a": 255,
   "hex": "#0a141e",
+  "color_space": "raw",
+  "color_unmanaged": false,
   "schema_version": 1
 }
 ```
+
+`--color-space raw` (default) keeps the decoded values and numeric outputs unchanged; `srgb` normalises matrix + TRC ICC profiles (sRGB, Display P3, Adobe RGB at 8 and 16 bit) to sRGB before reporting `r`/`g`/`b`/`hex`, and sets `color_space` to `srgb`, `display-p3`, `adobe-rgb` or `rgb-icc`. Unsupported profiles (HDR/PQ/HLG, CMYK/grey, non-matrix TRC) return the raw values with `color_unmanaged: true` and `color_space: "unmanaged"` instead of wrong numbers. An unknown value returns `invalid_argument`.
 
 ### `peekaboo inspect <PATH> --at X,Y [--size N] [--channel rgb|r|g|b|a|luma] [--region X,Y,W,H] [--profile lean|default|roomy] [--pretty]`
 
@@ -454,14 +458,14 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
 
 Reads EXIF metadata from a JPEG's APP1 header without decoding any pixel data, using a bounded pure-stdlib TIFF/EXIF parser in `peekaboo-core::exif` (no new dependency; IFD0, ExifIFD and GPSIFD, capped at 256 KiB and 256 entries per directory). Result: `{"entries": [{"tag": 271, "name": "Make", "value": "…"}, …], "schema_version": 1}`, sorted by tag; `entries` is empty for non-JPEG files, JPEGs without EXIF, or malformed EXIF. Exposure time, aperture and focal length are formatted as `1/250 s`, `f/2.8`, `50 mm`. Exit codes: `0` success (including no EXIF), `1` `io_error` if the file cannot be read, `2` usage error.
 
-### `peekaboo histogram <PATH> [--buckets N] [--stride N] [--region X,Y,W,H] [--profile lean|default|roomy]`
+### `peekaboo histogram <PATH> [--buckets N] [--stride N] [--region X,Y,W,H] [--profile lean|default|roomy] [--color-space raw|srgb]`
 
 Computes a 256-bin RGB + luma histogram through `peekaboo-core::histogram`. Non-interlaced PNG and
 baseline JPEG stream via `RowStream` bands accumulated by global row index, without a full frame;
 interlaced PNG / progressive JPEG fall back to `decode_limited` + a one-tile `TileCache` (512×512
 RGBA tile = 1 MiB). Header and decode honour `DecodeLimits`. `peak_bytes` reports the peak RGBA band
 byte length on the streaming path or peak tile-cache bytes on the fallback path. Result:
-`{"bins": 256, "region": {"x": 0, "y": 0, "w": 6400, "h": 4800}, "sampled_pixels": 30720000, "approximate": false, "red": [u64; 256], "green": [...], "blue": [...], "luma": [...], "peak_bytes": 3571200, "schema_version": 1}`. `approximate` is `false` for a full `stride = 1` census and `true` when `stride > 1`.
+`{"bins": 256, "region": {"x": 0, "y": 0, "w": 6400, "h": 4800}, "sampled_pixels": 30720000, "approximate": false, "red": [u64; 256], "green": [...], "blue": [...], "luma": [...], "peak_bytes": 3571200, "color_space": "raw", "color_unmanaged": false, "schema_version": 1}`. `approximate` is `false` for a full `stride = 1` census and `true` when `stride > 1`. `--color-space raw|srgb` has the same meaning as for `pick-color`: `srgb` normalises matrix + TRC ICC profiles before binning and reports the resulting `color_space` / `color_unmanaged`; unsupported profiles leave the raw bins unchanged and set `color_unmanaged: true`.
 - `--buckets N` (`1..=256`) sums the 256 bins into `N` equal-width buckets, conserving
   `sampled_pixels` in every channel; the response then carries `"bins": N`.
 - `--stride N` (default `1`, minimum `1`) subsamples every `N`-th pixel per axis (stride `2` samples

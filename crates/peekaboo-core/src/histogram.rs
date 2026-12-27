@@ -15,6 +15,7 @@ use crate::ImageInfo;
 use crate::Profile;
 use crate::analysis::PROBE_TILE_SIZE;
 use crate::cache::{RawTileDecoder, RegionDecoder, TileCache, TileDecoder, TileGrid};
+use crate::color::{ColorSpace, SrgbTransform, read_header};
 use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 use crate::quota::QuotaManager;
 use crate::region::Region;
@@ -45,6 +46,11 @@ pub struct Histogram {
     /// Peak resident bytes in the tile cache (prepared tiles / fallback) or peak RGBA band
     /// bytes (streaming file histogram) while computing the histogram.
     pub peak_bytes: usize,
+    /// Colour space of the binned values: `raw` by default, or the normalised space
+    /// (`srgb`, `display-p3`, `adobe-rgb`, `rgb-icc`, `unmanaged`) under `--color-space srgb`.
+    pub color_space: String,
+    /// True when `--color-space srgb` was requested but the profile is unsupported.
+    pub color_unmanaged: bool,
 }
 
 impl Histogram {
@@ -59,6 +65,8 @@ impl Histogram {
             blue: vec![0; HISTOGRAM_BINS],
             luma: vec![0; HISTOGRAM_BINS],
             peak_bytes: 0,
+            color_space: "raw".to_string(),
+            color_unmanaged: false,
         }
     }
 
@@ -72,6 +80,7 @@ impl Histogram {
         global_row_start: u32,
         stride: usize,
         region: Region,
+        transform: Option<&SrgbTransform>,
     ) -> u32 {
         let stride = stride.max(1);
         let width = width.max(1);
@@ -93,7 +102,7 @@ impl Histogram {
                 let gx = region.x as usize + local_col;
                 let i = gx * 4;
                 if let Some(pixel) = row_slice.get(i..i + 4) {
-                    self.push_pixel(pixel);
+                    self.push_pixel(pixel, transform);
                 }
             }
         }
@@ -107,6 +116,7 @@ impl Histogram {
         tile: &crate::cache::TileData,
         stride: usize,
         region: Region,
+        transform: Option<&SrgbTransform>,
     ) {
         let stride = stride.max(1);
         let rgba = tile.rgba.as_slice();
@@ -136,14 +146,17 @@ impl Histogram {
                 }
                 let i = ((gy - tile.y) as usize * tile_w + (gx - tile.x) as usize) * 4;
                 if let Some(pixel) = rgba.get(i..i + 4) {
-                    self.push_pixel(pixel);
+                    self.push_pixel(pixel, transform);
                 }
             }
         }
     }
 
-    fn push_pixel(&mut self, pixel: &[u8]) {
-        let (r, g, b) = (pixel[0], pixel[1], pixel[2]);
+    fn push_pixel(&mut self, pixel: &[u8], transform: Option<&SrgbTransform>) {
+        let (r, g, b) = match transform {
+            Some(t) => t.convert_rgba8(pixel[0], pixel[1], pixel[2]),
+            None => (pixel[0], pixel[1], pixel[2]),
+        };
         let y = ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000) as u8;
         self.red[usize::from(r)] += 1;
         self.green[usize::from(g)] += 1;
@@ -158,7 +171,7 @@ impl Histogram {
             for col in (0..width).step_by(stride) {
                 let i = (row * width + col) * 4;
                 if let Some(pixel) = rgba.get(i..i + 4) {
-                    self.push_pixel(pixel);
+                    self.push_pixel(pixel, None);
                 }
             }
         }
@@ -216,7 +229,7 @@ pub fn histogram_from_tiles_region<D: TileDecoder>(
     for ty in ty0..=ty1 {
         for tx in tx0..=tx1 {
             cache.with_tile(tx, ty, |tile| {
-                hist.accumulate_tile_region(tile, stride, region);
+                hist.accumulate_tile_region(tile, stride, region, None);
             })?;
             cache.retain_tiles(|_, _| false);
         }
@@ -332,12 +345,24 @@ pub fn histogram_file_region_with_profile(
     region: Option<Region>,
     profile: Profile,
 ) -> Result<Histogram, Box<dyn Error>> {
-    histogram_file_region_with_quota(
+    histogram_file_region_with_color_space(path, stride, region, profile, ColorSpace::Raw)
+}
+
+/// [`histogram_file_region_with_profile`] with explicit `color_space` (`raw` or `srgb`, M3-04).
+pub fn histogram_file_region_with_color_space(
+    path: &Path,
+    stride: usize,
+    region: Option<Region>,
+    profile: Profile,
+    color_space: ColorSpace,
+) -> Result<Histogram, Box<dyn Error>> {
+    histogram_file_region_with_quota_and_color_space(
         path,
         stride,
         region,
         DecodeLimits::for_profile(profile),
         &QuotaManager::new(profile),
+        color_space,
     )
     .map_err(|e| ProfileError::wrap(profile, e))
 }
@@ -363,12 +388,42 @@ pub fn histogram_file_region_with_quota(
     limits: DecodeLimits,
     quota: &QuotaManager,
 ) -> Result<Histogram, Box<dyn Error>> {
+    histogram_file_region_with_quota_and_color_space(
+        path,
+        stride,
+        region,
+        limits,
+        quota,
+        ColorSpace::Raw,
+    )
+}
+
+/// [`histogram_file_region_with_quota`] with explicit `color_space` (M3-04).
+pub fn histogram_file_region_with_quota_and_color_space(
+    path: &Path,
+    stride: usize,
+    region: Option<Region>,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+    color_space: ColorSpace,
+) -> Result<Histogram, Box<dyn Error>> {
     let stride = stride.max(1);
+    let transform = match color_space {
+        ColorSpace::Raw => None,
+        ColorSpace::Srgb => read_header(path).map(|header| SrgbTransform::from_header(&header)),
+    };
     let info: ImageInfo = inspect_limited(path, limits)?;
     let eff = region.unwrap_or_else(|| Region::full(info.width, info.height));
     eff.validate(info.width, info.height)?;
     if let Some(mut stream) = RowStream::open(path, limits, quota)? {
         let mut hist = Histogram::new(eff);
+        if let Some(t) = &transform {
+            hist.color_space = match color_space {
+                ColorSpace::Raw => "raw".to_string(),
+                ColorSpace::Srgb => t.color_space.clone(),
+            };
+            hist.color_unmanaged = t.color_unmanaged;
+        }
         let width = info.width as usize;
         let row_bytes = width * 4;
         let region_bottom = u64::from(eff.y) + u64::from(eff.h);
@@ -376,8 +431,14 @@ pub fn histogram_file_region_with_quota(
         let mut region_rows = 0_u64;
         while let Some(band) = stream.next_band()? {
             let band_rows = band.len() / row_bytes;
-            region_rows +=
-                u64::from(hist.accumulate_region_band(band, width, next_row, stride, eff));
+            region_rows += u64::from(hist.accumulate_region_band(
+                band,
+                width,
+                next_row,
+                stride,
+                eff,
+                transform.as_ref(),
+            ));
             hist.peak_bytes = hist.peak_bytes.max(band.len());
             next_row += band_rows as u32;
             if u64::from(next_row) >= region_bottom {
@@ -395,12 +456,28 @@ pub fn histogram_file_region_with_quota(
     }
 
     // Interlaced PNG / progressive JPEG fallback: bounded by DecodeLimits, one cached tile.
-    let rgba = decode_limited(path, limits)?.to_rgba8();
+    let mut rgba = decode_limited(path, limits)?.to_rgba8();
+    if let Some(t) = &transform {
+        for px in rgba.as_mut().chunks_exact_mut(4) {
+            let (r, g, b) = t.convert_rgba8(px[0], px[1], px[2]);
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+        }
+    }
     let grid = TileGrid::new(info.width, info.height, PROBE_TILE_SIZE);
     let decoder = RegionDecoder::new(info.width, info.height, rgba.into_raw())?;
     let tile_quota = PROBE_TILE_SIZE as usize * PROBE_TILE_SIZE as usize * 4;
     let mut cache = TileCache::new(grid, decoder, tile_quota);
-    histogram_from_tiles_region(&mut cache, stride, eff)
+    let mut hist = histogram_from_tiles_region(&mut cache, stride, eff)?;
+    if let Some(t) = &transform {
+        hist.color_space = match color_space {
+            ColorSpace::Raw => "raw".to_string(),
+            ColorSpace::Srgb => t.color_space.clone(),
+        };
+        hist.color_unmanaged = t.color_unmanaged;
+    }
+    Ok(hist)
 }
 
 #[cfg(test)]

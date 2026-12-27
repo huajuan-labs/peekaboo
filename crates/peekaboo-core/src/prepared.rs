@@ -14,6 +14,7 @@ use serde::Deserialize;
 use crate::Profile;
 use crate::cache::{RawTileDecoder, TileGrid};
 use crate::decode::DecodeLimits;
+use crate::display_color::DisplayColorPass;
 use crate::histogram::{Histogram, histogram_tiles};
 use crate::ingest::{INGEST_TILE_SIZE, SourceFingerprint};
 use crate::inspect::{PixelGrid, downscale_rgba, sample_grid, sample_grid_from_overview};
@@ -206,6 +207,26 @@ impl PreparedImage {
     pub fn set_preview_only(&mut self, preview_only: bool) {
         self.preview_only = preview_only;
         self.renderer.set_force_overview(preview_only);
+    }
+
+    /// Sets the display colour pass (M3-09). A changed pass drops only derived tiles;
+    /// raw tiles and the on-disk prepared cache stay colour-neutral and untouched.
+    pub fn set_display_color_pass(&mut self, pass: DisplayColorPass) {
+        self.renderer.set_color_pass(pass);
+    }
+
+    pub fn display_color_pass(&self) -> &DisplayColorPass {
+        self.renderer.color_pass()
+    }
+
+    /// Number of derived display-transformed tiles resident for the active pass.
+    pub fn derived_tile_count(&self) -> usize {
+        self.renderer.derived_tile_count()
+    }
+
+    /// Bytes held by derived display-transformed tiles.
+    pub fn derived_used_bytes(&self) -> usize {
+        self.renderer.derived_used_bytes()
     }
 
     /// Source fingerprint recorded in the manifest, when the entry was written by the

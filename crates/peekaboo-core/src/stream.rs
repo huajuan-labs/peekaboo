@@ -11,9 +11,11 @@
 //! A 50 MP image therefore never triggers a full-frame decode: only the tiles that
 //! intersect the viewport and their immediate neighbours are ever decoded or resident.
 
+use std::io;
 use std::ops::Deref;
 
-use crate::cache::{TileCache, TileDecoder, TileGrid};
+use crate::cache::{TileCache, TileData, TileDecoder, TileGrid};
+use crate::display_color::{DerivedTileCache, DisplayColorPass};
 use crate::render::{
     BACKGROUND_RGB, Framebuffer, blit_overview, blit_overview_clipped, blit_tile, blit_tile_clipped,
 };
@@ -115,6 +117,7 @@ struct FrameKey {
     viewport: Viewport,
     scale_factor: f32,
     overview_used: bool,
+    pass_hash: u64,
 }
 
 /// Streaming tile renderer: viewport + LRU tile cache + framebuffer.
@@ -126,6 +129,12 @@ pub struct StreamRenderer<D: TileDecoder> {
     warmed_up: bool,
     /// Draw the overview regardless of zoom (used while tiles are still being prepared).
     force_overview: bool,
+    /// Display colour pass (M3-09); no-op by default.
+    color_pass: DisplayColorPass,
+    /// Derived tiles for the active pass, inside the existing tile-cache cap.
+    derived: DerivedTileCache,
+    /// Transformed overview raster for the active pass, computed once per pass hash.
+    derived_overview: Option<(u64, Vec<u8>)>,
     stats: StreamStats,
     last_frame: Option<FrameKey>,
     last_tile_errors: Vec<TileRenderError>,
@@ -140,10 +149,116 @@ impl<D: TileDecoder> StreamRenderer<D> {
             startup_prefetch: false,
             warmed_up: false,
             force_overview: false,
+            color_pass: DisplayColorPass::noop(),
+            derived: DerivedTileCache::new(quota_bytes),
+            derived_overview: None,
             stats: StreamStats::default(),
             last_frame: None,
             last_tile_errors: Vec::new(),
         }
+    }
+
+    /// Sets the display colour pass. A changed pass bumps the generation and drops only
+    /// derived entries — raw tiles and disk cache are untouched, and the next frame is
+    /// marked dirty so the new transform is painted.
+    pub fn set_color_pass(&mut self, pass: DisplayColorPass) {
+        if self.color_pass != pass {
+            self.color_pass = pass;
+            self.derived.clear();
+            self.derived_overview = None;
+            self.last_frame = None;
+        }
+    }
+
+    pub fn color_pass(&self) -> &DisplayColorPass {
+        &self.color_pass
+    }
+
+    /// Number of derived display-transformed tiles currently resident.
+    pub fn derived_tile_count(&self) -> usize {
+        self.derived.len()
+    }
+
+    /// Bytes held by derived display-transformed tiles.
+    pub fn derived_used_bytes(&self) -> usize {
+        self.derived.used_bytes()
+    }
+
+    /// Runs `f` with the display-transformed tile for `(tx, ty)` pinned.
+    /// A no-op pass goes straight to the raw cache with no derived allocation.
+    fn with_color_tile<R>(
+        &mut self,
+        tx: u32,
+        ty: u32,
+        f: impl FnOnce(&TileData) -> R,
+    ) -> io::Result<R> {
+        if self.color_pass.is_noop() {
+            return self.cache.with_tile(tx, ty, f);
+        }
+        let hash = self.color_pass.pass_hash();
+        if self.derived.contains(tx, ty, hash) {
+            return self
+                .derived
+                .with_tile(tx, ty, hash, f)
+                .ok_or_else(|| io::Error::other("derived tile disappeared"));
+        }
+        let (tw, th) = self.grid.tile_dims(tx, ty);
+        let tile_bytes = tw as usize * th as usize * 4;
+        let budget = self
+            .cache
+            .quota_bytes()
+            .saturating_sub(self.cache.used_bytes().saturating_add(tile_bytes));
+        self.derived.set_quota(budget);
+        let derived = &mut self.derived;
+        let pass = &self.color_pass;
+        let mut overflow = None;
+        self.cache.with_tile(tx, ty, |raw| {
+            let Some(transformed) = pass.apply_to_tile(raw) else {
+                return;
+            };
+            if transformed.byte_len() <= derived.quota_bytes() {
+                derived.insert(tx, ty, hash, transformed);
+            } else {
+                // Derived quota cannot hold this tile; use it directly without caching.
+                overflow = Some(transformed);
+            }
+        })?;
+        if let Some(tile) = overflow {
+            return Ok(f(&tile));
+        }
+        self.derived
+            .with_tile(tx, ty, hash, f)
+            .ok_or_else(|| io::Error::other("derived tile was just inserted"))
+    }
+
+    /// Returns the overview raster for the active colour pass, transforming it once per
+    /// pass hash into a bounded derived buffer. A no-op pass returns the original slice.
+    fn color_overview<'a>(
+        &'a mut self,
+        overview: Option<(&'a [u8], (u32, u32))>,
+    ) -> Option<(&'a [u8], (u32, u32))> {
+        let (rgba, dims) = overview?;
+        if self.color_pass.is_noop() {
+            return Some((rgba, dims));
+        }
+        let hash = self.color_pass.pass_hash();
+        if self
+            .derived_overview
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == hash)
+        {
+            return self
+                .derived_overview
+                .as_ref()
+                .map(|(_, buf)| (buf.as_slice(), dims));
+        }
+        let mut buf = Vec::with_capacity(rgba.len());
+        buf.extend_from_slice(rgba);
+        self.color_pass.transform_rgba8(&mut buf);
+        self.derived_overview = Some((hash, buf));
+        self.derived_overview
+            .as_ref()
+            .map(|(_, buf)| (buf.as_slice(), dims))
     }
 
     /// Forces the overview blit regardless of zoom (or restores the zoom threshold).
@@ -238,12 +353,14 @@ impl<D: TileDecoder> StreamRenderer<D> {
         let overview_used =
             (self.force_overview || viewport.zoom < OVERVIEW_ZOOM_THRESHOLD) && overview.is_some();
         let (fb_w, fb_h) = (fb.width(), fb.height());
+        let (image_w, image_h) = (self.grid.image_w, self.grid.image_h);
         let key = FrameKey {
             fb_w,
             fb_h,
             viewport: *viewport,
             scale_factor,
             overview_used,
+            pass_hash: self.color_pass.pass_hash(),
         };
         let pending = fb.dirty_rect();
         if self.last_frame == Some(key) && pending.is_none() {
@@ -293,13 +410,15 @@ impl<D: TileDecoder> StreamRenderer<D> {
 
         if overview_used {
             fb.clear_region(BACKGROUND_RGB, dirty);
-            let (ov, ov_size) = overview.expect("overview_used implies an overview");
+            let (ov, ov_size) = self
+                .color_overview(overview)
+                .expect("overview_used implies an overview");
             blit_overview_clipped(
                 fb,
                 viewport,
                 ov,
                 ov_size,
-                (self.grid.image_w, self.grid.image_h),
+                (image_w, image_h),
                 scale_factor,
                 Some(dirty),
             );
@@ -349,7 +468,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
                     let is_visible =
                         tx >= visible.0 && tx <= visible.2 && ty >= visible.1 && ty <= visible.3;
                     if !is_visible {
-                        let _ = self.cache.with_tile(tx, ty, |_| {});
+                        let _ = self.with_color_tile(tx, ty, |_| {});
                     }
                 }
             }
@@ -367,7 +486,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 else {
                     continue;
                 };
-                let blitted = self.cache.with_tile(tx, ty, |tile| {
+                let blitted = self.with_color_tile(tx, ty, |tile| {
                     let expected = tile.width as usize * tile.height as usize * 4;
                     if tile.rgba.len() != expected {
                         return false;
@@ -442,6 +561,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
     ) -> RenderReport {
         fb.clear(BACKGROUND_RGB);
         let (fb_w, fb_h) = (fb.width(), fb.height());
+        let (image_w, image_h) = (self.grid.image_w, self.grid.image_h);
         let overview_used =
             (self.force_overview || viewport.zoom < OVERVIEW_ZOOM_THRESHOLD) && overview.is_some();
         let key = FrameKey {
@@ -450,17 +570,11 @@ impl<D: TileDecoder> StreamRenderer<D> {
             viewport: *viewport,
             scale_factor,
             overview_used,
+            pass_hash: self.color_pass.pass_hash(),
         };
 
-        if overview_used && let Some((ov, ov_size)) = overview {
-            blit_overview(
-                fb,
-                viewport,
-                ov,
-                ov_size,
-                (self.grid.image_w, self.grid.image_h),
-                scale_factor,
-            );
+        if overview_used && let Some((ov, ov_size)) = self.color_overview(overview) {
+            blit_overview(fb, viewport, ov, ov_size, (image_w, image_h), scale_factor);
             // Keep resident tiles across the overview threshold (M1-30 / ZOOM-01):
             // zooming out to fit and back in must not re-decode the visible level.
             // Quota eviction in `TileCache::with_tile` still bounds memory.
@@ -502,7 +616,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
                     let is_visible =
                         tx >= visible.0 && tx <= visible.2 && ty >= visible.1 && ty <= visible.3;
                     if !is_visible {
-                        let _ = self.cache.with_tile(tx, ty, |_| {});
+                        let _ = self.with_color_tile(tx, ty, |_| {});
                     }
                 }
             }
@@ -516,7 +630,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 let (w, h) = self.grid.tile_dims(tx, ty);
                 let dest =
                     viewport.tile_dest_rect(ImageRect::new(x, y, w, h), (fb_w, fb_h), scale_factor);
-                let blitted = self.cache.with_tile(tx, ty, |tile| {
+                let blitted = self.with_color_tile(tx, ty, |tile| {
                     let expected = tile.width as usize * tile.height as usize * 4;
                     if tile.rgba.len() != expected {
                         return false;
@@ -1299,5 +1413,239 @@ mod tests {
             "a 20 px pan inside the same tiles must not decode anything new"
         );
         assert!(fb.take_dirty_rect().is_some());
+    }
+
+    // --- M3-09: display colour pass and generation-tagged derived tiles ---
+
+    use crate::color::SrgbTransform;
+    use crate::display_color::{ColorTag, DisplayColorPass, DisplayProfile};
+    use flate2::Compression;
+    use flate2::write::ZlibEncoder;
+    use std::io::Write;
+
+    fn be32(v: u32) -> Vec<u8> {
+        v.to_be_bytes().to_vec()
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFF_u32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = be32(data.len() as u32);
+        out.extend_from_slice(kind);
+        out.extend_from_slice(data);
+        out.extend_from_slice(&crc32(&out[4..]).to_be_bytes());
+        out
+    }
+
+    fn icc_desc_profile(name: &str) -> Vec<u8> {
+        let mut desc = Vec::from(&b"desc"[..]);
+        desc.extend_from_slice(&[0; 4]);
+        desc.extend_from_slice(&be32(name.len() as u32 + 1));
+        desc.extend_from_slice(name.as_bytes());
+        desc.push(0);
+        desc.extend_from_slice(&be32(0));
+        desc.extend_from_slice(&[0; 72]);
+        let mut icc = vec![0_u8; 144];
+        icc[12..16].copy_from_slice(b"mntr");
+        icc[16..20].copy_from_slice(b"RGB ");
+        icc[20..24].copy_from_slice(b"XYZ ");
+        icc[128..132].copy_from_slice(&be32(1));
+        icc[132..136].copy_from_slice(b"desc");
+        icc[136..140].copy_from_slice(&be32(144));
+        icc[140..144].copy_from_slice(&be32(desc.len() as u32));
+        icc.extend_from_slice(&desc);
+        let size = icc.len() as u32;
+        icc[0..4].copy_from_slice(&size.to_be_bytes());
+        icc
+    }
+
+    /// Bounded PNG header carrying a Display P3 ICC `iCCP` chunk.
+    fn p3_png_header() -> Vec<u8> {
+        let mut out = Vec::from(&b"\x89PNG\r\n\x1a\n"[..]);
+        let mut ihdr = be32(64);
+        ihdr.extend_from_slice(&be32(64));
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        out.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+        let mut iccp = b"ICC Profile\0\0".to_vec();
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&icc_desc_profile("Display P3")).unwrap();
+        iccp.extend_from_slice(&encoder.finish().unwrap());
+        out.extend_from_slice(&png_chunk(b"iCCP", &iccp));
+        out
+    }
+
+    struct SolidDecoder {
+        pixel: [u8; 4],
+        decodes: Rc<RefCell<usize>>,
+    }
+
+    impl SolidDecoder {
+        fn new(pixel: [u8; 4]) -> (Self, Rc<RefCell<usize>>) {
+            let decodes = Rc::new(RefCell::new(0));
+            (
+                Self {
+                    pixel,
+                    decodes: Rc::clone(&decodes),
+                },
+                decodes,
+            )
+        }
+    }
+
+    impl TileDecoder for SolidDecoder {
+        fn decode_tile(&mut self, grid: &TileGrid, tx: u32, ty: u32) -> io::Result<TileData> {
+            *self.decodes.borrow_mut() += 1;
+            let (x, y) = grid.tile_origin(tx, ty);
+            let (width, height) = grid.tile_dims(tx, ty);
+            let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+            for _ in 0..width * height {
+                rgba.extend_from_slice(&self.pixel);
+            }
+            Ok(TileData {
+                x,
+                y,
+                width,
+                height,
+                rgba: rgba.into(),
+            })
+        }
+    }
+
+    fn assert_near(actual: [u8; 4], expected: [u8; 4], tolerance: i32) {
+        for i in 0..3 {
+            assert!(
+                (i32::from(actual[i]) - i32::from(expected[i])).abs() <= tolerance,
+                "channel {i}: got {} expected {} (±{tolerance})",
+                actual[i],
+                expected[i]
+            );
+        }
+        assert_eq!(actual[3], expected[3]);
+    }
+
+    #[test]
+    fn wide_gamut_golden_fixture_matches_srgb_reference_within_tolerance() {
+        let header = p3_png_header();
+        let tag = ColorTag::from_header(&header);
+        assert!(tag.icc_hash.is_some());
+        assert!(
+            tag.icc_name
+                .as_deref()
+                .is_some_and(|n| n.contains("Display P3"))
+        );
+        let (er, eg, eb) = SrgbTransform::from_header(&header).convert_rgba8(180, 120, 90);
+        let expected = [er, eg, eb, 255];
+        let source = [180_u8, 120, 90, 255];
+        let pass = DisplayColorPass::build(&tag, DisplayProfile::Srgb, 1, false);
+        assert!(!pass.is_noop());
+
+        let (grid, _) = solid_2x2_image();
+        let tiny = TileGrid::new(64, 64, 32);
+        let (decoder, decodes) = SolidDecoder::new(source);
+        let mut renderer = StreamRenderer::new(tiny, decoder, 1024 * 1024);
+        renderer.set_color_pass(pass);
+        let mut fb = Framebuffer::new(64, 64);
+        let mut vp = Viewport::new(64, 64);
+        vp.actual_size();
+        renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert_eq!(*decodes.borrow(), 4);
+        assert_eq!(renderer.derived_tile_count(), 4);
+        for y in [0, 16, 32, 48] {
+            for x in [0, 16, 32, 48] {
+                assert_near(fb.pixel(x, y).unwrap(), expected, 1);
+            }
+        }
+        assert!(
+            renderer.cache.used_bytes() + renderer.derived_used_bytes()
+                <= renderer.cache.quota_bytes()
+        );
+
+        // Overview path: the derived overview is transformed once per pass hash.
+        let mut ov = Vec::new();
+        for _ in 0..(16 * 16) {
+            ov.extend_from_slice(&source);
+        }
+        let mut ov_fb = Framebuffer::new(64, 64);
+        renderer.set_force_overview(true);
+        renderer.render_dirty(&mut ov_fb, &vp, 1.0, Some((&ov, (16, 16))));
+        assert_near(ov_fb.pixel(32, 32).unwrap(), expected, 1);
+        let _ = grid;
+    }
+
+    #[test]
+    fn generation_bump_drops_only_derived_tiles_without_raw_redecode() {
+        let header = p3_png_header();
+        let tag = ColorTag::from_header(&header);
+        let (er, eg, eb) = SrgbTransform::from_header(&header).convert_rgba8(180, 120, 90);
+        let expected = [er, eg, eb, 255];
+        let (decoder, decodes) = SolidDecoder::new([180, 120, 90, 255]);
+        let mut renderer = StreamRenderer::new(TileGrid::new(64, 64, 32), decoder, 1024 * 1024);
+        renderer.set_color_pass(DisplayColorPass::build(
+            &tag,
+            DisplayProfile::Srgb,
+            1,
+            false,
+        ));
+        let mut fb = Framebuffer::new(64, 64);
+        let mut vp = Viewport::new(64, 64);
+        vp.actual_size();
+        renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        let raw_bytes = renderer.cache.used_bytes();
+        let raw_len = renderer.cache.len();
+        let raw_misses = renderer.cache.misses;
+        assert_eq!(renderer.derived_tile_count(), 4);
+        assert_eq!(*decodes.borrow(), 4);
+
+        // A display profile change bumps generation and drops only derived entries.
+        renderer.set_color_pass(DisplayColorPass::build(
+            &tag,
+            DisplayProfile::Srgb,
+            2,
+            false,
+        ));
+        assert_eq!(renderer.derived_tile_count(), 0);
+        assert_eq!(renderer.derived_used_bytes(), 0);
+        assert_eq!(renderer.cache.len(), raw_len);
+        assert_eq!(renderer.cache.used_bytes(), raw_bytes);
+        assert_eq!(renderer.cache.misses, raw_misses);
+        assert_eq!(*decodes.borrow(), 4);
+
+        renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert_eq!(
+            *decodes.borrow(),
+            4,
+            "generation bump must not re-decode raw tiles"
+        );
+        assert_eq!(renderer.cache.misses, raw_misses);
+        assert_eq!(renderer.derived_tile_count(), 4);
+        assert_near(fb.pixel(16, 16).unwrap(), expected, 1);
+    }
+
+    #[test]
+    fn noop_pass_allocates_no_derived_tiles_or_buffers() {
+        let (decoder, decodes) = SolidDecoder::new([180, 120, 90, 255]);
+        let mut renderer = StreamRenderer::new(TileGrid::new(64, 64, 32), decoder, 1024 * 1024);
+        assert!(renderer.color_pass().is_noop());
+        let mut fb = Framebuffer::new(64, 64);
+        let mut vp = Viewport::new(64, 64);
+        vp.actual_size();
+        renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert_eq!(*decodes.borrow(), 4);
+        assert_eq!(renderer.derived_tile_count(), 0);
+        assert_eq!(renderer.derived_used_bytes(), 0);
+        assert_eq!(fb.pixel(16, 16), Some([180, 120, 90, 255]));
     }
 }

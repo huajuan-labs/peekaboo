@@ -1010,6 +1010,13 @@ pub struct ShellState {
     /// readable by agents via `get_view_state` and outlined on the canvas.
     view_selection: Option<ImageRect>,
     mosaic_level: MosaicLevel,
+    /// Destination display profile probed through the platform API (M3-09).
+    pub display_profile: peekaboo_core::DisplayProfile,
+    /// Bumped whenever the destination display profile changes, invalidating only
+    /// derived display-transformed tiles.
+    pub display_generation: u64,
+    /// Apply the display colour pass even to untagged sRGB sources.
+    pub always_apply_color: bool,
 }
 
 /// Mosaic block-size preset (EDIT-04): coarser presets destroy more residual structure.
@@ -1099,6 +1106,47 @@ impl ShellState {
             pending_crop_overlay: None,
             view_selection: None,
             mosaic_level: MosaicLevel::default(),
+            display_profile: crate::display_color::probe_display_profile(),
+            display_generation: 0,
+            always_apply_color: false,
+        }
+    }
+
+    /// Re-probes the destination display profile and rebuilds the display colour pass.
+    /// A changed profile bumps `display_generation`, which drops only derived tiles.
+    pub fn refresh_display_color(&mut self, always_apply: Option<bool>) {
+        if let Some(enabled) = always_apply {
+            self.always_apply_color = enabled;
+        }
+        let profile = crate::display_color::probe_display_profile();
+        if profile != self.display_profile {
+            self.display_profile = profile;
+            self.display_generation += 1;
+        }
+        self.apply_display_color_pass();
+    }
+
+    /// Installs the value-type [`DisplayColorPass`] on the active prepared image.
+    /// Raw tiles and the disk cache stay colour-neutral.
+    fn apply_display_color_pass(&mut self) {
+        let Some(image) = self.image.as_mut() else {
+            return;
+        };
+        let tag = self
+            .edit_session_path
+            .as_deref()
+            .or_else(|| image.source_file())
+            .map(peekaboo_core::ColorTag::from_file)
+            .unwrap_or_default();
+        let pass = peekaboo_core::DisplayColorPass::build(
+            &tag,
+            self.display_profile,
+            self.display_generation,
+            self.always_apply_color,
+        );
+        if image.display_color_pass() != &pass {
+            image.set_display_color_pass(pass);
+            self.dirty = true;
         }
     }
 
@@ -1523,6 +1571,7 @@ impl ShellState {
         self.begin_edit_session(source_file);
         self.reset_viewport(width, height);
         self.image = Some(prepared);
+        self.apply_display_color_pass();
         self.dirty = true;
         self.open_error = None;
         // Opening a prepared image that came from a folder shows its siblings in the strip.
@@ -1630,6 +1679,7 @@ impl ShellState {
         self.begin_edit_session(Some(source_path));
         self.reset_viewport(width, height);
         self.image = Some(prepared);
+        self.apply_display_color_pass();
         self.dirty = true;
         self.open_error = None;
         self.selected_path = Some(source_path.to_path_buf());
@@ -1668,6 +1718,7 @@ impl ShellState {
             self.reset_viewport(width, height);
         }
         self.image = Some(prepared);
+        self.apply_display_color_pass();
         self.dirty = true;
         self.open_error = None;
         self.selected_path = Some(source_path.clone());

@@ -194,3 +194,224 @@ fn cli_mcp_and_index_l1_emit_identical_image_info_v1() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn be32(v: u32) -> Vec<u8> {
+    v.to_be_bytes().to_vec()
+}
+
+fn icc_profile(name: &str) -> Vec<u8> {
+    let mut desc = Vec::from(&b"desc"[..]);
+    desc.extend_from_slice(&[0; 4]);
+    desc.extend_from_slice(&be32(name.len() as u32 + 1));
+    desc.extend_from_slice(name.as_bytes());
+    desc.push(0);
+    desc.extend_from_slice(&be32(0));
+    desc.extend_from_slice(&[0; 72]);
+
+    let mut icc = vec![0_u8; 132 + 12];
+    icc[12..16].copy_from_slice(b"mntr");
+    icc[16..20].copy_from_slice(b"RGB ");
+    icc[20..24].copy_from_slice(b"XYZ ");
+    icc[128..132].copy_from_slice(&be32(1));
+    icc[132..136].copy_from_slice(b"desc");
+    icc[136..140].copy_from_slice(&be32(144));
+    icc[140..144].copy_from_slice(&be32(desc.len() as u32));
+    icc.extend_from_slice(&desc);
+    let size = icc.len() as u32;
+    icc[0..4].copy_from_slice(&size.to_be_bytes());
+    icc
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = be32(data.len() as u32);
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&crc32(&out[4..]).to_be_bytes());
+    out
+}
+
+fn write_png_with_icc(path: &Path, icc: &[u8], rgb: image::RgbImage) {
+    use std::io::Write;
+    let mut out = Vec::from(&b"\x89PNG\r\n\x1a\n"[..]);
+    let mut ihdr = be32(rgb.width());
+    ihdr.extend_from_slice(&be32(rgb.height()));
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    out.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+    let mut iccp = b"ICC Profile\0\0".to_vec();
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(icc).unwrap();
+    iccp.extend_from_slice(&encoder.finish().unwrap());
+    out.extend_from_slice(&png_chunk(b"iCCP", &iccp));
+    let mut raw = Vec::new();
+    for y in 0..rgb.height() {
+        raw.push(0); // filter None
+        for x in 0..rgb.width() {
+            let p = rgb.get_pixel(x, y);
+            raw.extend_from_slice(&p.0);
+        }
+    }
+    let mut idat = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    idat.write_all(&raw).unwrap();
+    out.extend_from_slice(&png_chunk(b"IDAT", &idat.finish().unwrap()));
+    out.extend_from_slice(&png_chunk(b"IEND", &[]));
+    std::fs::write(path, out).unwrap();
+}
+
+fn cli_run(bin: &str, args: &[&str]) -> Value {
+    let out = Command::new(bin).args(args).output().unwrap();
+    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn mcp_call(name: &str, args: Value) -> Value {
+    let result = call(
+        name,
+        Some(&args),
+        &Permissions::new(false),
+        &Sidecars::default(),
+    );
+    assert!(!result.is_error, "MCP {name} failed: {:?}", result);
+    serde_json::from_str(&result.content[0].text).unwrap()
+}
+
+#[test]
+fn icc_metadata_and_color_space_parity_across_cli_mcp_and_index() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-m304-parity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    let p3 = dir.join("display-p3.png");
+    write_png_with_icc(
+        &p3,
+        &icc_profile("Display P3"),
+        image::RgbImage::from_pixel(4, 4, image::Rgb([180, 120, 90])),
+    );
+    let untagged = dir.join("untagged.png");
+    image::RgbImage::from_pixel(4, 4, image::Rgb([255, 0, 0]))
+        .save(&untagged)
+        .unwrap();
+
+    let options = ScanOptions {
+        roots: vec![dir.clone()],
+        ..Default::default()
+    };
+    let mut index = Index::new(dir.join("index.jsonl"));
+    index.refresh(&options).unwrap();
+
+    let p3_cli = cli_info(bin, &p3);
+    assert_canonical_shape(&p3_cli);
+    assert_eq!(p3_cli, mcp_info(&p3));
+    assert_eq!(p3_cli, l1_info(&index, &p3));
+    assert_eq!(p3_cli["color"]["icc_present"], true);
+    assert_eq!(p3_cli["color"]["icc_name"], "Display P3");
+    assert_eq!(p3_cli["color"]["space"], "Display P3");
+    assert_eq!(p3_cli["color"]["wide_gamut"], true);
+    assert_eq!(p3_cli["color"]["hdr"], false);
+    assert_eq!(p3_cli["color"]["transfer"], "sRGB");
+    assert_eq!(p3_cli["color"]["bits_per_channel"], 8);
+
+    let plain_cli = cli_info(bin, &untagged);
+    assert_eq!(plain_cli["color"]["icc_present"], false);
+    assert_eq!(plain_cli["color"]["space"], Value::Null);
+
+    // pick-color: raw default keeps original numeric values, srgb normalises P3 primaries.
+    let p3_str = p3.display().to_string();
+    let raw_sample = cli_run(bin, &["pick-color", &p3_str, "--at", "0,0"]);
+    assert_eq!(raw_sample["color_space"], "raw");
+    assert_eq!(raw_sample["color_unmanaged"], false);
+    assert_eq!(
+        (
+            raw_sample["r"].as_u64(),
+            raw_sample["g"].as_u64(),
+            raw_sample["b"].as_u64()
+        ),
+        (Some(180), Some(120), Some(90))
+    );
+    assert_eq!(
+        raw_sample,
+        mcp_call("pick_color", json!({"path": p3_str, "x": 0, "y": 0}))
+    );
+
+    let expected = peekaboo_core::SrgbTransform::from_header(&std::fs::read(&p3).unwrap())
+        .convert_rgba8(180, 120, 90);
+    assert_ne!((expected.0, expected.1, expected.2), (180, 120, 90));
+    let srgb_sample = cli_run(
+        bin,
+        &[
+            "pick-color",
+            &p3_str,
+            "--at",
+            "0,0",
+            "--color-space",
+            "srgb",
+        ],
+    );
+    assert_eq!(srgb_sample["color_space"], "display-p3");
+    assert_eq!(srgb_sample["color_unmanaged"], false);
+    assert_eq!(
+        (
+            srgb_sample["r"].as_u64(),
+            srgb_sample["g"].as_u64(),
+            srgb_sample["b"].as_u64()
+        ),
+        (
+            Some(u64::from(expected.0)),
+            Some(u64::from(expected.1)),
+            Some(u64::from(expected.2))
+        )
+    );
+    assert_eq!(
+        srgb_sample,
+        mcp_call(
+            "pick_color",
+            json!({"path": p3_str, "x": 0, "y": 0, "color_space": "srgb"})
+        )
+    );
+
+    // histogram: raw default unchanged, srgb reports space and shifted bins.
+    let raw_hist = cli_run(bin, &["histogram", &p3_str]);
+    assert_eq!(raw_hist["color_space"], "raw");
+    assert_eq!(raw_hist["red"][180], 16);
+    assert_eq!(raw_hist, mcp_call("histogram", json!({"path": p3_str})));
+    let srgb_hist = cli_run(bin, &["histogram", &p3_str, "--color-space", "srgb"]);
+    assert_eq!(srgb_hist["color_space"], "display-p3");
+    assert_eq!(srgb_hist["sampled_pixels"], 16);
+    assert_eq!(
+        srgb_hist,
+        mcp_call("histogram", json!({"path": p3_str, "color_space": "srgb"}))
+    );
+
+    // Invalid --color-space is rejected with structured invalid_argument.
+    let bad = Command::new(bin)
+        .args([
+            "pick-color",
+            &p3_str,
+            "--at",
+            "0,0",
+            "--color-space",
+            "bogus",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    let err: Value = serde_json::from_slice(&bad.stderr).unwrap();
+    assert_eq!(err["error"]["code"], "invalid_argument");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
