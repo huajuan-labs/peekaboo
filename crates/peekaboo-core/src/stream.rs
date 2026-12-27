@@ -124,6 +124,8 @@ struct FrameKey {
 pub struct StreamRenderer<D: TileDecoder> {
     grid: TileGrid,
     pub cache: TileCache<D>,
+    /// Total tile-cache cap shared by raw and derived tiles (M3-09).
+    base_quota_bytes: usize,
     neighbour_radius: u32,
     startup_prefetch: bool,
     warmed_up: bool,
@@ -145,6 +147,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
         Self {
             grid,
             cache: TileCache::new(grid, decoder, quota_bytes),
+            base_quota_bytes: quota_bytes,
             neighbour_radius: NEIGHBOUR_RADIUS,
             startup_prefetch: false,
             warmed_up: false,
@@ -163,8 +166,18 @@ impl<D: TileDecoder> StreamRenderer<D> {
     /// marked dirty so the new transform is painted.
     pub fn set_color_pass(&mut self, pass: DisplayColorPass) {
         if self.color_pass != pass {
-            self.color_pass = pass;
+            // Keep raw and derived tiles inside the same existing cap: reserve 40% of
+            // the cap for derived tiles whenever a non-no-op pass is active.
+            let derived_reserve = if pass.is_noop() {
+                0
+            } else {
+                (self.base_quota_bytes * 2) / 5
+            };
+            self.cache
+                .set_quota(self.base_quota_bytes.saturating_sub(derived_reserve));
             self.derived.clear();
+            self.derived.set_quota(derived_reserve);
+            self.color_pass = pass;
             self.derived_overview = None;
             self.last_frame = None;
         }
@@ -172,6 +185,13 @@ impl<D: TileDecoder> StreamRenderer<D> {
 
     pub fn color_pass(&self) -> &DisplayColorPass {
         &self.color_pass
+    }
+
+    /// Ensures tile `(tx, ty)` (and its display-transformed derived form, when a pass
+    /// applies) is resident without touching the framebuffer. Used for prefetch and
+    /// deterministic tone-map benchmark walks.
+    pub fn prepare_tile(&mut self, tx: u32, ty: u32) -> io::Result<()> {
+        self.with_color_tile(tx, ty, |_| {}).map(|_| ())
     }
 
     /// Number of derived display-transformed tiles currently resident.
@@ -205,8 +225,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
         let (tw, th) = self.grid.tile_dims(tx, ty);
         let tile_bytes = tw as usize * th as usize * 4;
         let budget = self
-            .cache
-            .quota_bytes()
+            .base_quota_bytes
             .saturating_sub(self.cache.used_bytes().saturating_add(tile_bytes));
         self.derived.set_quota(budget);
         let derived = &mut self.derived;
@@ -1647,5 +1666,63 @@ mod tests {
         assert_eq!(renderer.derived_tile_count(), 0);
         assert_eq!(renderer.derived_used_bytes(), 0);
         assert_eq!(fb.pixel(16, 16), Some([180, 120, 90, 255]));
+    }
+
+    #[test]
+    fn hdr_tone_map_runs_in_derived_tile_cache_and_is_opt_in() {
+        use crate::display_color::HdrMode;
+        let tag = ColorTag {
+            icc_hash: Some(77),
+            icc_name: Some("PQ HDR".into()),
+            color_space: Some("Rec.2020".into()),
+            hdr_mode: HdrMode::Pq,
+            bits_per_channel: Some(10),
+        };
+        let (decoder, decodes) = SolidDecoder::new([220, 180, 140, 255]);
+        let mut renderer = StreamRenderer::new(TileGrid::new(64, 64, 32), decoder, 1024 * 1024);
+        let mut fb = Framebuffer::new(64, 64);
+        let mut vp = Viewport::new(64, 64);
+        vp.actual_size();
+        // Default off: raw pixels, no derived tiles.
+        renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert_eq!(fb.pixel(16, 16), Some([220, 180, 140, 255]));
+        assert_eq!(renderer.derived_tile_count(), 0);
+        assert_eq!(*decodes.borrow(), 4);
+
+        let on = DisplayColorPass::build_with_options(&tag, DisplayProfile::Srgb, 1, false, true);
+        renderer.set_color_pass(on);
+        renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert_eq!(*decodes.borrow(), 4, "tone map must reuse raw tiles");
+        assert_eq!(renderer.derived_tile_count(), 4);
+        assert!(
+            renderer.cache.used_bytes() + renderer.derived_used_bytes()
+                <= renderer.cache.quota_bytes()
+        );
+        let mapped = fb.pixel(16, 16).unwrap();
+        assert_ne!(mapped, [220, 180, 140, 255]);
+        assert_eq!(mapped[3], 255);
+    }
+
+    #[test]
+    fn unsupported_hdr_transfer_leaves_frame_untransformed() {
+        use crate::display_color::HdrMode;
+        let tag = ColorTag {
+            icc_hash: Some(78),
+            icc_name: Some("HDR custom".into()),
+            color_space: Some("Rec.2020".into()),
+            hdr_mode: HdrMode::Unsupported,
+            bits_per_channel: Some(10),
+        };
+        let (decoder, _) = SolidDecoder::new([210, 160, 120, 255]);
+        let mut renderer = StreamRenderer::new(TileGrid::new(64, 64, 32), decoder, 1024 * 1024);
+        let pass = DisplayColorPass::build_with_options(&tag, DisplayProfile::Srgb, 1, false, true);
+        assert!(pass.color_unmanaged);
+        renderer.set_color_pass(pass);
+        let mut fb = Framebuffer::new(64, 64);
+        let mut vp = Viewport::new(64, 64);
+        vp.actual_size();
+        renderer.render_dirty(&mut fb, &vp, 1.0, None);
+        assert_eq!(fb.pixel(16, 16), Some([210, 160, 120, 255]));
+        assert_eq!(renderer.derived_tile_count(), 0);
     }
 }

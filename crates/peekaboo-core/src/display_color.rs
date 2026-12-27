@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::{TileData, TilePixels};
 use crate::color::{
-    SrgbTransform, ToneCurve, color_info_from_header, encode_with_trc, extract_icc_from_header,
-    known_profile_transform, linearize, read_header,
+    SrgbTransform, ToneCurve, color_info_from_header, encode_srgb, encode_with_trc,
+    extract_icc_from_header, known_profile_transform, linearize, read_header,
 };
 
 /// FNV-1a 64-bit hash used for profile and pass identities.
@@ -30,14 +30,15 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// HDR transfer mode reported by a source profile. Tone mapping belongs to M3-10;
-/// M3-09 leaves HDR sources untransformed rather than applying an SDR matrix.
+/// HDR transfer mode reported by a source profile (M3-04 metadata, M3-10 tone map).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum HdrMode {
     #[default]
     None,
     Pq,
     Hlg,
+    /// HDR tagged with a transfer function that is neither PQ nor HLG.
+    Unsupported,
 }
 
 impl HdrMode {
@@ -46,6 +47,7 @@ impl HdrMode {
             Self::None => "none",
             Self::Pq => "pq",
             Self::Hlg => "hlg",
+            Self::Unsupported => "unsupported",
         }
     }
 }
@@ -76,8 +78,10 @@ impl ColorTag {
             let lower = info.icc_name.as_deref().unwrap_or("").to_ascii_lowercase();
             if lower.contains("hlg") {
                 HdrMode::Hlg
-            } else {
+            } else if lower.contains("pq") || lower.contains("2084") {
                 HdrMode::Pq
+            } else {
+                HdrMode::Unsupported
             }
         } else {
             HdrMode::None
@@ -180,10 +184,68 @@ struct DisplayTransform {
     source_trc: ToneCurve,
     dest_inv_matrix: [[f32; 3]; 3],
     dest_trc: ToneCurve,
+    /// Set for the opt-in PQ/HLG → SDR tone map (M3-10).
+    hdr_mode: HdrMode,
+    /// 256-entry EOTF LUT built once per pass (avoids per-pixel `powf`/`exp`).
+    eotf_lut: Option<[f32; 256]>,
+    /// 4096-entry ACES + sRGB OETF LUT for an sRGB destination (linear step 1/256).
+    tone_encode_lut: Option<Vec<u8>>,
 }
 
 impl DisplayTransform {
+    fn hdr(dest_inv_matrix: [[f32; 3]; 3], dest_trc: ToneCurve, hdr_mode: HdrMode) -> Self {
+        let eotf = match hdr_mode {
+            HdrMode::Pq => pq_eotf,
+            HdrMode::Hlg => hlg_eotf,
+            _ => |_| 0.0,
+        };
+        let mut eotf_lut = [0.0_f32; 256];
+        for (i, slot) in eotf_lut.iter_mut().enumerate() {
+            *slot = eotf(i as f32 / 255.0);
+        }
+        let tone_encode_lut = (dest_inv_matrix == IDENTITY && dest_trc == ToneCurve::Gamma(1.0))
+            .then(|| {
+                (0..4096)
+                    .map(|i| encode_srgb(aces_tone_map(i as f32 / 256.0)))
+                    .collect()
+            });
+        Self {
+            source_matrix: BT2020_TO_SRGB,
+            source_trc: ToneCurve::Gamma(1.0),
+            dest_inv_matrix,
+            dest_trc,
+            hdr_mode,
+            eotf_lut: Some(eotf_lut),
+            tone_encode_lut,
+        }
+    }
+
     fn convert_rgba8(&self, r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+        if self.hdr_mode != HdrMode::None {
+            let lut = self.eotf_lut.as_ref().expect("HDR pass has an EOTF LUT");
+            let lin = [lut[r as usize], lut[g as usize], lut[b as usize]];
+            let sdr = mul3(&self.source_matrix, lin);
+            if let Some(encode_lut) = self.tone_encode_lut.as_ref() {
+                let lookup = |x: f32| {
+                    let idx = (x * 256.0).clamp(0.0, 4095.0) as usize;
+                    encode_lut[idx]
+                };
+                return (lookup(sdr[0]), lookup(sdr[1]), lookup(sdr[2]));
+            }
+            let dest_lin = mul3(
+                &self.dest_inv_matrix,
+                [
+                    aces_tone_map(sdr[0]),
+                    aces_tone_map(sdr[1]),
+                    aces_tone_map(sdr[2]),
+                ],
+            );
+            return (
+                encode_with_trc(dest_lin[0], &self.dest_trc),
+                encode_with_trc(dest_lin[1], &self.dest_trc),
+                encode_with_trc(dest_lin[2], &self.dest_trc),
+            );
+        }
         let lin = [
             linearize(r, &self.source_trc),
             linearize(g, &self.source_trc),
@@ -198,6 +260,47 @@ impl DisplayTransform {
         )
     }
 }
+
+/// SMPTE ST 2084 PQ EOTF normalised to 100-nit SDR white (10000-nit peak = 100× white)
+/// before the tone map compresses highlights into the SDR range.
+fn pq_eotf(code: f32) -> f32 {
+    const M1: f32 = 2610.0 / 16384.0;
+    const M2: f32 = 2523.0 / 4096.0 * 128.0;
+    const C1: f32 = 3424.0 / 4096.0;
+    const C2: f32 = 2413.0 / 4096.0 * 32.0;
+    const C3: f32 = 2392.0 / 4096.0 * 32.0;
+    let n = code.clamp(0.0, 1.0).powf(1.0 / M2);
+    let l = ((n - C1).max(0.0) / (C2 - C3 * n)).max(0.0).powf(1.0 / M1);
+    l * 100.0
+}
+
+/// ITU-R BT.2100 HLG EOTF (β = γ = 1.2), normalised to SDR reference white.
+fn hlg_eotf(code: f32) -> f32 {
+    const A: f32 = 0.17883277;
+    const B: f32 = 0.28466892;
+    const C: f32 = 0.559_910_7;
+    let e = code.clamp(0.0, 1.0);
+    let l = if e <= 0.5 {
+        e * e / 3.0
+    } else {
+        ((e - C) / A).exp() + B
+    } / 12.0;
+    l / 3.0
+}
+
+/// ACES fitted SDR shoulder: compresses highlights smoothly into 0..=1 without clipping.
+fn aces_tone_map(x: f32) -> f32 {
+    let x = x.max(0.0);
+    ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+}
+
+/// BT.2020 linear RGB → linear sRGB matrix (HDR PQ/HLG sources).
+#[allow(clippy::excessive_precision)]
+const BT2020_TO_SRGB: [[f32; 3]; 3] = [
+    [1.7166512, -0.3556708, -0.2533663],
+    [-0.6666844, 1.6164812, 0.0157685],
+    [0.0176399, -0.0427706, 0.9421031],
+];
 
 fn mul3(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
     [
@@ -247,8 +350,8 @@ fn invert3(m: [[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
 ///
 /// `generation` is bumped whenever the destination display profile changes, so derived
 /// tiles from an older display are never reused. The pass is a no-op when the source is
-/// untagged and `always_apply` is false, when the source is HDR, or when either profile
-/// cannot be described by a supported matrix + TRC transform.
+/// untagged and `always_apply` is false, when the source is HDR with tone mapping off,
+/// or when either profile cannot be described by a supported matrix + TRC transform.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayColorPass {
     pub source_icc_hash: Option<u64>,
@@ -256,6 +359,11 @@ pub struct DisplayColorPass {
     pub hdr_mode: HdrMode,
     pub generation: u64,
     pub always_apply: bool,
+    /// Opt-in PQ/HLG → SDR tone map (M3-10), default `false`.
+    pub hdr_tone_map: bool,
+    /// True when an enabled transform was refused because the transfer function is
+    /// unsupported; the frame stays untransformed instead of showing wrong numbers.
+    pub color_unmanaged: bool,
     transform: Option<DisplayTransform>,
 }
 
@@ -265,20 +373,34 @@ impl DisplayColorPass {
         Self::build(&ColorTag::default(), DisplayProfile::Srgb, 0, false)
     }
 
-    /// Builds the pass for `tag` on `destination`.
+    /// Builds the pass for `tag` on `destination` with HDR tone mapping off.
     pub fn build(
         tag: &ColorTag,
         destination: DisplayProfile,
         generation: u64,
         always_apply: bool,
     ) -> Self {
-        let transform = Self::build_transform(tag, destination, always_apply);
+        Self::build_with_options(tag, destination, generation, always_apply, false)
+    }
+
+    /// Builds the pass with the opt-in HDR tone-map flag (M3-10).
+    pub fn build_with_options(
+        tag: &ColorTag,
+        destination: DisplayProfile,
+        generation: u64,
+        always_apply: bool,
+        hdr_tone_map: bool,
+    ) -> Self {
+        let color_unmanaged = hdr_tone_map && tag.hdr_mode == HdrMode::Unsupported;
+        let transform = Self::build_transform(tag, destination, always_apply, hdr_tone_map);
         Self {
             source_icc_hash: tag.icc_hash,
             destination_profile_id: destination.id().to_string(),
             hdr_mode: tag.hdr_mode,
             generation,
             always_apply,
+            hdr_tone_map,
+            color_unmanaged,
             transform,
         }
     }
@@ -287,9 +409,22 @@ impl DisplayColorPass {
         tag: &ColorTag,
         destination: DisplayProfile,
         always_apply: bool,
+        hdr_tone_map: bool,
     ) -> Option<DisplayTransform> {
-        if tag.hdr_mode != HdrMode::None {
+        let dest = destination.srgb_transform();
+        let (Some(dest_matrix), Some(dest_trc)) = (dest.matrix, dest.trc) else {
             return None;
+        };
+        let dest_inv_matrix = invert3(dest_matrix)?;
+        if tag.hdr_mode != HdrMode::None {
+            if !hdr_tone_map {
+                return None;
+            }
+            let hdr_mode = match tag.hdr_mode {
+                HdrMode::Pq | HdrMode::Hlg => tag.hdr_mode,
+                _ => return None,
+            };
+            return Some(DisplayTransform::hdr(dest_inv_matrix, dest_trc, hdr_mode));
         }
         if tag.icc_hash.is_none() && !always_apply {
             return None;
@@ -303,14 +438,9 @@ impl DisplayColorPass {
         if source.color_unmanaged {
             return None;
         }
-        let dest = destination.srgb_transform();
         let (Some(source_matrix), Some(source_trc)) = (source.matrix, source.trc) else {
             return None;
         };
-        let (Some(dest_matrix), Some(dest_trc)) = (dest.matrix, dest.trc) else {
-            return None;
-        };
-        let dest_inv_matrix = invert3(dest_matrix)?;
         // Identity transform: no allocation, no derived tile.
         if source_matrix == dest_matrix && source_trc == dest_trc {
             return None;
@@ -320,6 +450,9 @@ impl DisplayColorPass {
             source_trc,
             dest_inv_matrix,
             dest_trc,
+            hdr_mode: HdrMode::None,
+            eotf_lut: None,
+            tone_encode_lut: None,
         })
     }
 
@@ -331,12 +464,14 @@ impl DisplayColorPass {
     /// Stable hash of the value fields describing this transform and generation.
     pub fn pass_hash(&self) -> u64 {
         let mut key = format!(
-            "display-color-v1|{:?}|{}|{}|{}|{}",
+            "display-color-v2|{:?}|{}|{}|{}|{}|{}|{}",
             self.source_icc_hash,
             self.destination_profile_id,
             self.hdr_mode.as_str(),
             self.generation,
-            self.always_apply
+            self.always_apply,
+            self.hdr_tone_map,
+            self.color_unmanaged
         );
         if let Some(t) = &self.transform {
             key.push('|');
@@ -352,7 +487,12 @@ impl DisplayColorPass {
                 }
             }
             key.push('|');
-            key.push_str(&format!("{:?}|{:?}", t.source_trc, t.dest_trc));
+            key.push_str(&format!(
+                "{:?}|{:?}|{}",
+                t.source_trc,
+                t.dest_trc,
+                t.hdr_mode.as_str()
+            ));
         }
         fnv1a64(key.as_bytes())
     }
@@ -614,5 +754,58 @@ mod tests {
         derived.clear();
         assert_eq!(derived.used_bytes(), 0);
         assert!(derived.is_empty());
+    }
+
+    fn hdr_tag(mode: HdrMode) -> ColorTag {
+        ColorTag {
+            icc_hash: Some(99),
+            icc_name: Some(format!("HDR {}", mode.as_str())),
+            color_space: Some("Rec.2020".into()),
+            hdr_mode: mode,
+            bits_per_channel: Some(10),
+        }
+    }
+
+    #[test]
+    fn hdr_tone_map_is_opt_in_and_compresses_highlights() {
+        for mode in [HdrMode::Pq, HdrMode::Hlg] {
+            let tag = hdr_tag(mode);
+            let off =
+                DisplayColorPass::build_with_options(&tag, DisplayProfile::Srgb, 1, false, false);
+            assert!(off.is_noop());
+            assert!(!off.color_unmanaged);
+
+            let on =
+                DisplayColorPass::build_with_options(&tag, DisplayProfile::Srgb, 1, false, true);
+            assert!(!on.is_noop());
+            assert_ne!(off.pass_hash(), on.pass_hash());
+            let mut mid = [128, 128, 128, 255];
+            let mut bright = [255, 255, 255, 255];
+            assert!(on.convert_rgba8(&mut mid));
+            assert!(on.convert_rgba8(&mut bright));
+            assert!(
+                mid[0] > 0 && mid[0] < 255,
+                "mid HDR code {}: {mid:?}",
+                mode.as_str()
+            );
+            assert!(
+                bright[0] >= mid[0],
+                "bright HDR code {} must not darken",
+                mode.as_str()
+            );
+            assert_eq!(mid[3], 255);
+            assert_eq!(bright[3], 255);
+        }
+    }
+
+    #[test]
+    fn unsupported_hdr_transfer_falls_back_untransformed_and_reports_unmanaged() {
+        let tag = hdr_tag(HdrMode::Unsupported);
+        let pass = DisplayColorPass::build_with_options(&tag, DisplayProfile::Srgb, 1, false, true);
+        assert!(pass.is_noop());
+        assert!(pass.color_unmanaged);
+        let mut rgba = [200, 150, 100, 255];
+        assert!(!pass.convert_rgba8(&mut rgba));
+        assert_eq!(rgba, [200, 150, 100, 255]);
     }
 }
