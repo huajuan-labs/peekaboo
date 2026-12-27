@@ -3,19 +3,21 @@
 //! The cache owns decoded RGBA tiles under a hard byte quota: a tile is loaded, handed
 //! to the caller through [`TileCache::with_tile`] (which pins it while the caller draws
 //! it into the framebuffer) and evicted least-recently-used before the quota would be
-//! exceeded. Eviction never swaps and never leaves the quota.
+//! exceeded. Eviction uses a `BTreeMap` access-order index (`O(log n)` per hit or
+//! eviction, no full-map scan) and never swaps or leaves the quota.
 //!
 //! Nothing here touches the filesystem except [`RawTileDecoder`] (which maps the raw
-//! tile files produced by the offline preparation step read-only), threads or any UI
+//! tile files produced by the offline preparation step read-only, reusing up to
+//! [`MAX_REUSED_MMAPS`] recent mappings across cache evictions), threads or any UI
 //! crate. Mapped tiles are clean file-backed pages: the OS may reclaim them at any
 //! time, so eviction only drops a mapping instead of freeing dirty heap buffers.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use memmap2::Mmap;
 
@@ -242,21 +244,77 @@ pub trait TileDecoder {
 
 /// Maps raw RGBA tile files written by the offline preparation step:
 /// `<dir>/tile_{tx}_{ty}.rgba`, 4 bytes per pixel, row-major.
+/// Maximum number of read-only tile mappings kept for reuse across cache evictions.
+///
+/// This is bounded by count, not bytes: mappings are clean file-backed pages the OS
+/// can reclaim, and reusing them avoids `File::open` + `mmap` when panning back to a
+/// tile that [`TileCache`] evicted. Prepared tile files are immutable for the cache
+/// key's fingerprint, so a reused mapping cannot go stale within a session.
+pub const MAX_REUSED_MMAPS: usize = 64;
+
+#[derive(Debug, Default)]
+struct MappedTiles {
+    map: HashMap<(u32, u32), Arc<Mmap>>,
+    lru: VecDeque<(u32, u32)>,
+}
+
+impl MappedTiles {
+    fn get(&mut self, key: (u32, u32)) -> Option<Arc<Mmap>> {
+        let mapped = self.map.get(&key).cloned();
+        if mapped.is_some() {
+            self.lru.retain(|k| *k != key);
+            self.lru.push_back(key);
+        }
+        mapped
+    }
+
+    fn insert(&mut self, key: (u32, u32), mmap: Arc<Mmap>) {
+        if self.map.contains_key(&key) {
+            self.get(key);
+            return;
+        }
+        while self.map.len() >= MAX_REUSED_MMAPS {
+            let Some(oldest) = self.lru.pop_front() else {
+                break;
+            };
+            self.map.remove(&oldest);
+        }
+        self.map.insert(key, mmap);
+        self.lru.push_back(key);
+    }
+}
+
 ///
 /// Tiles are mapped read-only rather than read into heap buffers, so resident tile
 /// pages stay clean file-backed pages that the OS can reclaim under memory pressure.
+/// Recent mappings are reused across [`TileCache`] evictions (shared by clones of the
+/// decoder) through a bounded `MAX_REUSED_MMAPS` LRU; cold mappings are validated by
+/// `mmap.len()` instead of an extra `metadata()` syscall.
 #[derive(Debug, Clone)]
 pub struct RawTileDecoder {
     dir: PathBuf,
+    mapped: Arc<Mutex<MappedTiles>>,
 }
 
 impl RawTileDecoder {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            mapped: Arc::new(Mutex::new(MappedTiles::default())),
+        }
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    #[cfg(test)]
+    fn mapped_len(&self) -> usize {
+        self.mapped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map
+            .len()
     }
 }
 
@@ -274,22 +332,23 @@ impl TileDecoder for RawTileDecoder {
         }
         let (x, y) = grid.tile_origin(tx, ty);
         let (width, height) = grid.tile_dims(tx, ty);
-        let path = self.dir.join(format!("tile_{tx}_{ty}.rgba"));
         let expected = width as usize * height as usize * 4;
-        let file = std::fs::File::open(&path)?;
-        let file_len = file.metadata()?.len();
-        if file_len != expected as u64 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "{}: expected {expected} bytes for a {width}x{height} tile, got {file_len}",
-                    path.display()
-                ),
-            ));
+        let key = (tx, ty);
+        let mut mapped = self.mapped.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mmap) = mapped.get(key) {
+            return Ok(TileData {
+                x,
+                y,
+                width,
+                height,
+                rgba: TilePixels::Mapped(mmap),
+            });
         }
-        // SAFETY: read-only mapping of a file this process owns; the length was
-        // validated above and the mapping is never exposed as mutable.
-        let mmap = unsafe { memmap2::MmapOptions::new().map(&file)? };
+        let path = self.dir.join(format!("tile_{tx}_{ty}.rgba"));
+        let file = std::fs::File::open(&path)?;
+        // SAFETY: read-only mapping of a file this process owns; `mmap.len()` below
+        // validates the length before the mapping is exposed and it is never mutable.
+        let mmap = Arc::new(unsafe { memmap2::MmapOptions::new().map(&file)? });
         if mmap.len() != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -300,12 +359,13 @@ impl TileDecoder for RawTileDecoder {
                 ),
             ));
         }
+        mapped.insert(key, Arc::clone(&mmap));
         Ok(TileData {
             x,
             y,
             width,
             height,
-            rgba: TilePixels::Mapped(Arc::new(mmap)),
+            rgba: TilePixels::Mapped(mmap),
         })
     }
 }
@@ -390,6 +450,9 @@ pub struct TileCache<D: TileDecoder> {
     pub hits: u64,
     pub misses: u64,
     map: HashMap<(u32, u32), CachedTile>,
+    /// Access-order index: `last_used` tick → tile key. Keeps LRU eviction at
+    /// `O(log n)` instead of scanning the whole `HashMap` on every eviction.
+    lru: BTreeMap<u64, (u32, u32)>,
     reservation: Option<crate::quota::Reservation>,
 }
 
@@ -406,6 +469,7 @@ impl<D: TileDecoder> TileCache<D> {
             hits: 0,
             misses: 0,
             map: HashMap::new(),
+            lru: BTreeMap::new(),
             reservation: None,
         }
     }
@@ -484,7 +548,9 @@ impl<D: TileDecoder> TileCache<D> {
         self.tick += 1;
         let tick = self.tick;
         if let Some(cached) = self.map.get_mut(&(tx, ty)) {
+            self.lru.remove(&cached.last_used);
             cached.last_used = tick;
+            self.lru.insert(tick, (tx, ty));
             self.hits += 1;
             return Ok(f(&cached.data));
         }
@@ -514,14 +580,10 @@ impl<D: TileDecoder> TileCache<D> {
             ));
         }
         while self.used_bytes + bytes > self.quota_bytes {
-            let oldest_key = self
-                .map
-                .iter()
-                .min_by_key(|(_, cached)| cached.last_used)
-                .map(|(key, _)| *key);
-            let Some(oldest) = oldest_key else {
+            let Some((&old_tick, &oldest)) = self.lru.iter().next() else {
                 break;
             };
+            self.lru.remove(&old_tick);
             if let Some(evicted) = self.map.remove(&oldest) {
                 self.used_bytes = self.used_bytes.saturating_sub(evicted.data.byte_len());
                 self.evictions += 1;
@@ -529,6 +591,7 @@ impl<D: TileDecoder> TileCache<D> {
         }
         self.used_bytes += bytes;
         self.peak_bytes = self.peak_bytes.max(self.used_bytes);
+        self.lru.insert(tick, (tx, ty));
         self.map.insert(
             (tx, ty),
             CachedTile {
@@ -537,6 +600,7 @@ impl<D: TileDecoder> TileCache<D> {
             },
         );
         debug_assert!(self.used_bytes <= self.quota_bytes);
+        debug_assert_eq!(self.lru.len(), self.map.len());
         let cached = self.map.get(&(tx, ty)).expect("tile was just inserted");
         Ok(f(&cached.data))
     }
@@ -553,9 +617,11 @@ impl<D: TileDecoder> TileCache<D> {
             .collect();
         for key in drop_keys {
             if let Some(removed) = self.map.remove(&key) {
+                self.lru.remove(&removed.last_used);
                 self.used_bytes = self.used_bytes.saturating_sub(removed.data.byte_len());
             }
         }
+        debug_assert_eq!(self.lru.len(), self.map.len());
         before - self.map.len()
     }
 
@@ -569,6 +635,7 @@ impl<D: TileDecoder> TileCache<D> {
     /// Drops every cached tile (used when the source image changes).
     pub fn clear(&mut self) {
         self.map.clear();
+        self.lru.clear();
         self.used_bytes = 0;
     }
 }
@@ -676,6 +743,65 @@ mod tests {
         }
         assert!(cache.evictions > 0);
         assert!(cache.hits > 0);
+    }
+
+    #[test]
+    fn lru_eviction_matches_reference_order_and_survives_retain_and_clear() {
+        // 16x16 grid of 4x4 tiles (64 bytes each); quota holds 8 tiles.
+        let grid = TileGrid::new(64, 64, 4);
+        let decoder = RegionDecoder::new(64, 64, vec![0_u8; 64 * 64 * 4]).unwrap();
+        let tile_bytes = 4 * 4 * 4;
+        let capacity = 8;
+        let mut cache = TileCache::new(grid, decoder, capacity * tile_bytes);
+        let mut model: VecDeque<(u32, u32)> = VecDeque::new();
+
+        let mut state: u64 = 0xD1B5_4A32_D192_ED03;
+        for step in 0..400 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let key = ((state & 15) as u32, ((state >> 4) & 15) as u32);
+            cache.with_tile(key.0, key.1, |_| {}).unwrap();
+            if let Some(pos) = model.iter().position(|k| *k == key) {
+                model.remove(pos);
+            }
+            model.push_back(key);
+            while model.len() > capacity {
+                model.pop_front();
+            }
+            assert_eq!(cache.lru.len(), cache.map.len(), "step {step}");
+            assert!(cache.used_bytes() <= capacity * tile_bytes);
+            if step % 25 == 0 {
+                let mut expected: Vec<(u32, u32)> = model.iter().copied().collect();
+                expected.sort_unstable();
+                assert_eq!(cache.resident_keys(), expected, "step {step}");
+            }
+        }
+
+        // retain_tiles must prune the LRU index alongside the map, otherwise a later
+        // eviction would try to remove a stale tick and break the sorted order.
+        let removed = cache.retain_tiles(|tx, _| tx % 2 == 0);
+        assert!(removed > 0);
+        assert_eq!(cache.lru.len(), cache.map.len());
+        assert!(cache.resident_keys().iter().all(|(tx, _)| tx % 2 == 0));
+        for (tick, _) in cache.lru.iter() {
+            assert_eq!(
+                cache.map.values().filter(|t| t.last_used == *tick).count(),
+                1
+            );
+        }
+        for step in 0..40 {
+            let key = ((step * 3) % 16, (step * 5) % 16);
+            cache.with_tile(key.0, key.1, |_| {}).unwrap();
+            assert_eq!(cache.lru.len(), cache.map.len());
+            assert!(cache.used_bytes() <= capacity * tile_bytes);
+        }
+
+        cache.clear();
+        assert!(cache.lru.is_empty());
+        assert_eq!(cache.used_bytes(), 0);
+        cache.with_tile(0, 0, |_| {}).unwrap();
+        assert_eq!(cache.resident_keys(), vec![(0, 0)]);
     }
 
     #[test]
@@ -857,6 +983,48 @@ mod tests {
         assert_eq!(cache.evictions, 2);
         assert_eq!(cache.misses, 3);
         assert_eq!(cache.hits, 0);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn raw_tile_decoder_reuses_bounded_mmaps_across_clones() {
+        let dir = temp_dir("reuse");
+        let count = MAX_REUSED_MMAPS + 16;
+        let grid = TileGrid::new((count as u32) * 4, 4, 4);
+        for tx in 0..count {
+            std::fs::write(
+                dir.join(format!("tile_{tx}_0.rgba")),
+                vec![tx as u8; 4 * 4 * 4],
+            )
+            .unwrap();
+        }
+
+        let mut decoder = RawTileDecoder::new(&dir);
+        let mut clone = decoder.clone();
+        let first = decoder.decode_tile(&grid, 0, 0).unwrap();
+        assert!(first.rgba.is_mapped());
+        assert_eq!(first.rgba[0], 0);
+
+        // The mapping is shared by clones, so removing the file does not break a
+        // repeated decode: no File::open + metadata + mmap for a reused tile.
+        std::fs::remove_file(dir.join("tile_0_0.rgba")).unwrap();
+        let reused = clone.decode_tile(&grid, 0, 0).unwrap();
+        assert!(reused.rgba.is_mapped());
+        assert_eq!(reused.rgba[0], 0);
+        assert_eq!(decoder.mapped_len(), 1);
+
+        // Decode more tiles than the reuse cap; the oldest mappings are dropped.
+        for tx in 1..count {
+            let tile = decoder.decode_tile(&grid, tx as u32, 0).unwrap();
+            assert_eq!(tile.rgba[0], tx as u8);
+        }
+        assert_eq!(decoder.mapped_len(), MAX_REUSED_MMAPS);
+
+        // (0,0) aged out of the bounded reuse cache, so now the missing file is
+        // reported rather than silently served from an unbounded mapping leak.
+        let err = decoder.decode_tile(&grid, 0, 0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

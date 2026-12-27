@@ -1718,7 +1718,12 @@ title = "O(log n)/O(1) tile-cache eviction and reused tile fd or mmap"
 milestone = "M1"
 area = "core"
 priority = "P2"
-status = "open"
+status = "done"
+session = "workbuddy-m131"
+claimed_at = "2026-12-28"
+verified_at = "2026-12-28"
+verified_head = "1a044ba"
+done_at = "2026-12-28"
 source = "docs/CODE-REVIEW-2026-12-24.md §2.4; crates/peekaboo-core/src/cache.rs"
 acceptance = [
   "TileCache eviction no longer scans the whole HashMap per eviction",

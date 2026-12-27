@@ -286,6 +286,35 @@ What changed and what it costs (recorded honestly, gates not moved):
 - **Binary size remains a recorded miss, not a moved gate.** All three release binaries grew slightly over VIEW-02 (`peekaboo-gui` 5.42 → 5.48 MiB) and sit above their gates; all three are tracked by M1-33 and recorded here without changing the ceilings.
 - **Footprint on a loaded host is not a clean comparison.** As in the VIEW-02 check, the shared host is under parallel load, so idle `phys_footprint` measures 172–173 MB versus the isolated-host 79–115 MB history; the prepared 12.6 MP case stayed inside the ADR ceilings. A fresh isolated-host 50 MP run and a Windows run were not performed for this change.
 
+### M1-31 O(log n) tile-cache eviction and bounded mmap reuse check (2026-12-28, macOS M4, macOS 27.0.1)
+
+Release build of `wb/m1-31`. Pan gate re-run with the same command and 4096×3072 prepared
+fixture as [VIEW-03](#view-03-ab-comparison-check-2026-12-28-macos-m4-macos-2701)
+(3 runs × 3 s, 300 % synthetic pan, shared host load). Raw data:
+[benchmarks/m1-31-cache.json](benchmarks/m1-31-cache.json).
+
+| Metric | Measured | Gate / stretch | Verdict |
+| --- | --- | --- | --- |
+| Pan 300 % frame p95 | **3.99 ms** median (3.96–4.48) | ≤ 16 ms ADR gate | PASS (VIEW-03 measured 5.69 ms on the same host class; not a controlled A/B) |
+| Pan 300 % render p95 | **1.12 ms** median (1.04–1.61) | ≤ 3 ms stretch | PASS (VIEW-03 1.34 ms) |
+| Pan frame interval p95 | 16.66 ms | ~16.7 ms 60 Hz floor | at refresh floor |
+| Pan allocation / upload | 508.0 MB/s median (72.3 % frames coalesced) | reported (VIEW-03 501.9 MB/s) | no regression |
+
+What changed and what it costs (recorded honestly, gates not moved):
+
+- **Eviction is `O(log n)` and deterministic.** `TileCache` keeps a `BTreeMap<u64, (u32, u32)>`
+  from the monotonic access tick to the tile key alongside its `HashMap`; a hit updates one
+  tick and a quota eviction pops `lru.iter().next()` instead of scanning the whole map for the
+  minimum `last_used`. `retain_tiles` and `clear` prune the same index, and a 400-step
+  reference-`VecDeque` oracle test asserts the resident key set, quota, and index consistency.
+- **`RawTileDecoder` avoids repeated `File::open` + `metadata` + `mmap`.** Cold decodes validate
+  size from `mmap.len()` directly (no separate `fstat`), and up to `MAX_REUSED_MMAPS` (64) recent
+  mappings are kept in a clone-shared bounded LRU so panning back to an evicted tile reuses the
+  clean file-backed mapping. Unbounded mmap growth is prevented: a test decodes 80 tiles and
+  verifies that the oldest mapping ages out. This adds at most 64 clean file-backed mappings
+  (reclaimable by the OS) that are not counted against the `TileCache` quota, and assumes prepared
+  tile files are immutable for their fingerprint key.
+
 ### Regression gates (ceilings)
 
 These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. On the macOS GUI 50 MP `phys_footprint` ceiling, the M3-03 histogram regression (189.0 MB vs ≤ 160 MB) is removed by M1-21: steady `phys_footprint` now measures 123.0 MB with the sidebar open and 133.0 MB hidden ([M1-21 check](#m1-21-lazy-sampled-gui-histogram-check-2026-12-25-macos-m4-macos-2701)); kernel lifetime `phys_footprint_peak` (162.0 MB sidebar open) and the remaining non-histogram canvas-buffer overhead over empty idle are still recorded honestly there. The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.
