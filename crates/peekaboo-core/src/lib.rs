@@ -6,6 +6,7 @@ pub mod browse;
 pub mod cache;
 pub mod cache_policy;
 pub mod color;
+pub mod compare_view;
 pub mod decode;
 pub mod display_color;
 pub mod edit;
@@ -56,6 +57,11 @@ pub use cache_policy::{
 pub use color::{
     ColorSpace, IccProfileInfo, MAX_ICC_BYTES, MAX_ICC_TAG_BYTES, SrgbTransform, ToneCurve,
     color_info_from_header, extract_icc_from_header, parse_icc,
+};
+pub use compare_view::{
+    CompareConfig, CompareMode, ComparePanes, ComposeStats, SPLIT_DEFAULT, SPLIT_KEY_STEP,
+    clamp_split, compare_panes, compose_in_place, nudge_split, pane_viewport,
+    split_fraction_from_x, split_x,
 };
 pub use decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 pub use display_color::{

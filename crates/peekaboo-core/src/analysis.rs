@@ -42,6 +42,38 @@ pub struct PixelDiff {
     pub changed_ratio: f64,
     pub max_channel_delta: u8,
     pub mean_abs_delta: f64,
+    /// Bounding box of differing pixels in display-oriented source pixels, in
+    /// absolute image coordinates inside the compared region; `None` when every
+    /// compared pixel is equal. Computed during the streaming pass with no
+    /// additional frame allocation (VIEW-03).
+    pub changed_bbox: Option<Region>,
+}
+
+/// Running bounding box of differing pixels, in absolute source coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DiffBBox {
+    min_x: u32,
+    min_y: u32,
+    max_x: u32,
+    max_y: u32,
+}
+
+impl DiffBBox {
+    fn include(&mut self, x: u32, y: u32) {
+        self.min_x = self.min_x.min(x);
+        self.min_y = self.min_y.min(y);
+        self.max_x = self.max_x.max(x);
+        self.max_y = self.max_y.max(y);
+    }
+
+    fn into_region(self) -> Region {
+        Region {
+            x: self.min_x,
+            y: self.min_y,
+            w: self.max_x - self.min_x + 1,
+            h: self.max_y - self.min_y + 1,
+        }
+    }
 }
 
 /// Result of [`compare_images`]. Field names are part of the public JSON contract.
@@ -83,14 +115,24 @@ pub struct ColorSample {
     pub color_unmanaged: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accumulate_rgba_diff(
     a: &[u8],
     b: &[u8],
+    x0: u32,
+    y: u32,
     changed_pixels: &mut u64,
     max_channel_delta: &mut u8,
     delta_sum: &mut u128,
+    bbox: &mut Option<DiffBBox>,
 ) {
-    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
+    for (index, (pa, pb)) in a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0.iter())
+        .enumerate()
+    {
         let mut differs = false;
         for channel in 0..4 {
             let delta = pa[channel].abs_diff(pb[channel]);
@@ -102,6 +144,18 @@ fn accumulate_rgba_diff(
         }
         if differs {
             *changed_pixels += 1;
+            let px = x0.saturating_add(index as u32);
+            match bbox {
+                Some(bbox) => bbox.include(px, y),
+                None => {
+                    *bbox = Some(DiffBBox {
+                        min_x: px,
+                        min_y: y,
+                        max_x: px,
+                        max_y: y,
+                    });
+                }
+            }
         }
     }
 }
@@ -110,7 +164,7 @@ fn build_compare_result(
     a_info: ImageInfo,
     b_info: ImageInfo,
     region: Option<Region>,
-    pixel_stats: Option<(u64, u8, u128)>,
+    pixel_stats: Option<(u64, u8, u128, Option<Region>)>,
 ) -> CompareResult {
     let same_format = a_info.format == b_info.format;
     let same_dimensions = a_info.width == b_info.width && a_info.height == b_info.height;
@@ -118,7 +172,7 @@ fn build_compare_result(
     let same_bytes = a_info.bytes == b_info.bytes;
     let metadata_equal = same_format && same_dimensions && same_color_type && same_bytes;
     let (pixels, identical) = match pixel_stats {
-        Some((changed_pixels, max_channel_delta, delta_sum)) => {
+        Some((changed_pixels, max_channel_delta, delta_sum, changed_bbox)) => {
             let total_pixels = region.map_or_else(
                 || u64::from(a_info.width) * u64::from(a_info.height),
                 |r| r.area(),
@@ -140,6 +194,7 @@ fn build_compare_result(
                     changed_ratio,
                     max_channel_delta,
                     mean_abs_delta,
+                    changed_bbox: changed_bbox.filter(|_| changed_pixels > 0),
                 }),
                 changed_pixels == 0,
             )
@@ -237,6 +292,7 @@ pub fn compare_images_region_with_quota(
     let mut changed_pixels = 0_u64;
     let mut max_channel_delta = 0_u8;
     let mut delta_sum = 0_u128;
+    let mut bbox: Option<DiffBBox> = None;
     let width = a_info.width as usize;
     let row_bytes = width * 4;
     let region_bottom = u64::from(eff.y) + u64::from(eff.h);
@@ -269,9 +325,12 @@ pub fn compare_images_region_with_quota(
                     accumulate_rgba_diff(
                         &ba[start..start + col_len],
                         &bb[start..start + col_len],
+                        eff.x,
+                        gy as u32,
                         &mut changed_pixels,
                         &mut max_channel_delta,
                         &mut delta_sum,
+                        &mut bbox,
                     );
                     region_rows += 1;
                 }
@@ -299,9 +358,12 @@ pub fn compare_images_region_with_quota(
                 accumulate_rgba_diff(
                     &a_raw[start..start + col_len],
                     &b_raw[start..start + col_len],
+                    eff.x,
+                    gy,
                     &mut changed_pixels,
                     &mut max_channel_delta,
                     &mut delta_sum,
+                    &mut bbox,
                 );
             }
         }
@@ -311,7 +373,12 @@ pub fn compare_images_region_with_quota(
         a_info,
         b_info,
         Some(eff),
-        Some((changed_pixels, max_channel_delta, delta_sum)),
+        Some((
+            changed_pixels,
+            max_channel_delta,
+            delta_sum,
+            bbox.map(DiffBBox::into_region),
+        )),
     ))
 }
 
@@ -549,6 +616,7 @@ mod tests {
         assert_eq!(diff.changed_pixels, 0);
         assert_eq!(diff.max_channel_delta, 0);
         assert_eq!(diff.total_pixels, 16 * 12);
+        assert_eq!(diff.changed_bbox, None);
 
         let changed_result = compare_images(&a, &c, DecodeLimits::default()).unwrap();
         assert!(changed_result.same_dimensions);
@@ -558,6 +626,15 @@ mod tests {
         assert_eq!(diff.max_channel_delta, 100);
         assert!((diff.changed_ratio - 1.0 / (16.0 * 12.0)).abs() < 1e-9);
         assert!((diff.mean_abs_delta - 100.0 / (16.0 * 12.0 * 4.0)).abs() < 1e-9);
+        assert_eq!(
+            diff.changed_bbox,
+            Some(Region {
+                x: 3,
+                y: 4,
+                w: 1,
+                h: 1
+            })
+        );
 
         let other = dir.join("other.png");
         image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
@@ -702,6 +779,16 @@ mod tests {
         assert_eq!(diff.max_channel_delta, 190);
         assert!((diff.changed_ratio - 1.0 / 48.0).abs() < 1e-9);
         assert!((diff.mean_abs_delta - 290.0 / (48.0 * 4.0)).abs() < 1e-9);
+        // Bounding box is in absolute source pixels inside the compared region.
+        assert_eq!(
+            diff.changed_bbox,
+            Some(Region {
+                x: 4,
+                y: 5,
+                w: 1,
+                h: 1
+            })
+        );
 
         // A region that excludes both changed pixels reports identical.
         let clean = Region {
@@ -714,7 +801,9 @@ mod tests {
             compare_images_region_with_profile(&a, &b, Some(clean), Profile::Default).unwrap();
         assert_eq!(cmp_clean.region, Some(clean));
         assert!(cmp_clean.identical);
-        assert_eq!(cmp_clean.pixels.unwrap().changed_pixels, 0);
+        let clean_diff = cmp_clean.pixels.unwrap();
+        assert_eq!(clean_diff.changed_pixels, 0);
+        assert_eq!(clean_diff.changed_bbox, None);
 
         // Missing region compares the full image and reports the full-image region.
         let cmp_full = compare_images_with_profile(&a, &b, Profile::Default).unwrap();
@@ -722,6 +811,15 @@ mod tests {
         let diff_full = cmp_full.pixels.unwrap();
         assert_eq!(diff_full.total_pixels, 200);
         assert_eq!(diff_full.changed_pixels, 2);
+        assert_eq!(
+            diff_full.changed_bbox,
+            Some(Region {
+                x: 4,
+                y: 5,
+                w: 12,
+                h: 1
+            })
+        );
 
         // Region is validated against both images.
         let small = dir.join("small.png");

@@ -51,11 +51,21 @@ fn gui_executable() -> Result<PathBuf, Box<dyn Error>> {
     ))
 }
 
+/// A/B comparison launch flags forwarded to `peekaboo-gui` (VIEW-03).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ViewCompare<'a> {
+    pub path: Option<&'a Path>,
+    pub mode: Option<&'a str>,
+    pub split: Option<f64>,
+    pub diff: bool,
+}
+
 pub fn run_view(
     path: &Path,
     profile: Option<&str>,
     control_stdio: bool,
     allow_ui_control: bool,
+    compare: &ViewCompare<'_>,
 ) -> Result<ViewOutput, Box<dyn Error>> {
     if !path.exists() {
         return Err(CliError::boxed(
@@ -68,6 +78,18 @@ pub fn run_view(
     cmd.arg(path);
     if let Some(profile) = profile {
         cmd.args(["--profile", profile]);
+    }
+    if let Some(other) = compare.path {
+        cmd.arg("--compare").arg(other);
+    }
+    if let Some(mode) = compare.mode {
+        cmd.args(["--compare-mode", mode]);
+    }
+    if let Some(split) = compare.split {
+        cmd.arg("--split").arg(split.to_string());
+    }
+    if compare.diff {
+        cmd.arg("--diff");
     }
     // Control channel (VIEW-05): the GUI speaks line-JSON on stdio, so the CLI
     // inherits the handles and waits instead of capturing output for its own
@@ -146,6 +168,7 @@ mod tests {
             None,
             false,
             false,
+            &ViewCompare::default(),
         )
         .unwrap_err();
         let json = structured_json(&*err);
@@ -194,7 +217,7 @@ mod tests {
         let previous = std::env::var_os("PEEKABOO_GUI");
         // SAFETY: serialized by ENV_LOCK and restored before returning.
         unsafe { std::env::set_var("PEEKABOO_GUI", &stub) };
-        let result = run_view(&input, None, false, false);
+        let result = run_view(&input, None, false, false, &ViewCompare::default());
         // SAFETY: same ENV_LOCK guard still held; previous environment restored.
         unsafe {
             match previous {

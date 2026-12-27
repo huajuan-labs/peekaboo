@@ -171,6 +171,9 @@ pub const ZOOM_VALUE_WIDTH: f32 = 44.0;
 pub const TRAFFIC_LIGHT_INSET: f32 = 78.0;
 pub const HISTOGRAM_BAR_HEIGHT: f32 = 28.0;
 pub const HISTOGRAM_BAR_GAP: f32 = 1.0;
+pub const COMPARE_SPLIT_LINE_WIDTH: f32 = 2.0;
+pub const COMPARE_SPLIT_HANDLE_W: f32 = 20.0;
+pub const COMPARE_SPLIT_HANDLE_H: f32 = 36.0;
 
 // Opacity (design/tokens.json §opacity)
 

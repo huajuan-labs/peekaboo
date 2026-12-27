@@ -378,6 +378,18 @@ enum Command {
         /// (reads are always free; this never grants any file write)
         #[arg(long)]
         allow_ui_control: bool,
+        /// Open the A/B comparison view with this image as B (VIEW-03)
+        #[arg(long)]
+        compare: Option<PathBuf>,
+        /// Comparison layout: split (default) or side-by-side
+        #[arg(long)]
+        compare_mode: Option<String>,
+        /// Split slider position 0.0..=1.0 (default 0.5)
+        #[arg(long)]
+        split: Option<f64>,
+        /// Start with the difference highlight on
+        #[arg(long)]
+        diff: bool,
     },
     /// Layered offline scan of user-named roots (L0 entries, L1 headers, optional L2 thumbs).
     Scan {
@@ -929,6 +941,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             profile,
             control,
             allow_ui_control,
+            compare,
+            compare_mode,
+            split,
+            diff,
         } => {
             if let Some(name) = &profile {
                 peekaboo_core::Profile::parse(name).ok_or_else(|| {
@@ -947,8 +963,35 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     ));
                 }
             };
-            let result =
-                view::run_view(&path, profile.as_deref(), control_stdio, allow_ui_control)?;
+            if let Some(mode) = &compare_mode
+                && peekaboo_core::CompareMode::parse(mode).is_none()
+            {
+                return Err(CliError::boxed(
+                    "invalid_argument",
+                    format!("unknown compare mode '{mode}' (expected split or side-by-side)"),
+                ));
+            }
+            if let Some(value) = split
+                && (!value.is_finite() || !(0.0..=1.0).contains(&value))
+            {
+                return Err(CliError::boxed(
+                    "invalid_argument",
+                    format!("invalid --split '{value}' (expected a number between 0 and 1)"),
+                ));
+            }
+            let compare_opts = view::ViewCompare {
+                path: compare.as_deref(),
+                mode: compare_mode.as_deref(),
+                split,
+                diff,
+            };
+            let result = view::run_view(
+                &path,
+                profile.as_deref(),
+                control_stdio,
+                allow_ui_control,
+                &compare_opts,
+            )?;
             emit(&result, !compact);
         }
         Command::Scan {
