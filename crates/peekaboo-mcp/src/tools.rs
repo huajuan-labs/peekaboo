@@ -146,6 +146,26 @@ pub fn catalogue() -> Vec<ToolSpec> {
             destructive: false,
         },
         ToolSpec {
+            name: "inspect",
+            description: "Sample a source-pixel grid around one coordinate (the GUI magnifier's equivalent) and optionally isolate one channel (rgb/r/g/b/a/luma); bounded region read, no full-frame allocation (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Image file path" },
+                    "x": { "type": "integer", "minimum": 0, "description": "Centre pixel column" },
+                    "y": { "type": "integer", "minimum": 0, "description": "Centre pixel row" },
+                    "size": { "type": "integer", "minimum": 1, "maximum": 33, "description": "Grid side in source pixels (odd, default 15)" },
+                    "channel": { "type": "string", "enum": ["rgb", "r", "g", "b", "a", "luma"], "description": "Channel to isolate (default rgb)" },
+                    "region": region_schema(),
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                },
+                "required": ["path", "x", "y"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
             name: "exif",
             description: "Read EXIF tags from a JPEG APP1 header without decoding pixels; empty entries for non-JPEG or missing EXIF (read-only).",
             input_schema: json!({
@@ -683,6 +703,60 @@ pub fn call(
                 Err(e) => core_error(e.as_ref()),
             }
         }
+        "inspect" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let x = match arg_u32(&args, "x") {
+                Ok(v) => v,
+                Err(e) => return ToolResult::error(e),
+            };
+            let y = match arg_u32(&args, "y") {
+                Ok(v) => v,
+                Err(e) => return ToolResult::error(e),
+            };
+            let size = match args.get("size") {
+                None | Some(Value::Null) => peekaboo_core::MAGNIFIER_DEFAULT_SIZE,
+                Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+                    Some(n) => n,
+                    None => return ToolResult::error("invalid integer argument 'size'"),
+                },
+            };
+            let channel = match args.get("channel") {
+                None | Some(Value::Null) => peekaboo_core::Channel::Rgb,
+                Some(v) => match v.as_str().and_then(peekaboo_core::Channel::parse) {
+                    Some(channel) => channel,
+                    None => {
+                        return ToolResult::error(
+                            "invalid channel argument (expected rgb, r, g, b, a or luma)",
+                        );
+                    }
+                },
+            };
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::inspect_grid_from_file(
+                Path::new(path),
+                x,
+                y,
+                size,
+                channel,
+                region,
+                profile,
+            ) {
+                Ok(report) => {
+                    ToolResult::json(with_schema_version(serde_json::to_value(report).unwrap()))
+                }
+                Err(e) => core_error(e.as_ref()),
+            }
+        }
         "formats" => ToolResult::json(json!({
             "platform": std::env::consts::OS,
             "formats": peekaboo_core::format_capabilities(),
@@ -1127,7 +1201,7 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 17);
+        assert_eq!(specs.len(), 18);
         assert_eq!(specs.iter().filter(|s| s.writes).count(), 6);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
@@ -1139,6 +1213,7 @@ mod tests {
                 "budget",
                 "compare_images",
                 "pick_color",
+                "inspect",
                 "exif",
                 "histogram",
                 "ocr",
@@ -1160,7 +1235,7 @@ mod tests {
         );
         let list = tools_list_with_quarantined_ocr(false);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 18);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -1190,13 +1265,13 @@ mod tests {
         // A quarantined sidecar pack (M4-06) is not advertised to agents.
         let list = tools_list_with_quarantined_ocr(true);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
         assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
 
         // Read-only tools still list ocr when no quarantine is active.
         let healthy = tools_list_with_quarantined_ocr(false);
         let tools = healthy["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 18);
         assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
     }
 
@@ -1294,6 +1369,24 @@ mod tests {
         assert_eq!(v["b"], 50);
         assert_eq!(v["a"], 255);
         assert_eq!(v["hex"], "#c86432");
+
+        // inspect is the magnifier/channel-view JSON equivalent: grid, centre pixel and
+        // channel isolation over the same bounded region-read pipeline.
+        let inspected = read_only_call(
+            "inspect",
+            Some(&json!({"path": b, "x": 4, "y": 5, "size": 3, "channel": "g"})),
+        );
+        assert!(!inspected.is_error, "{}", inspected.content[0].text);
+        let v: Value = serde_json::from_str(&inspected.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["channel"], "g");
+        assert_eq!(v["pixel"]["rgba"], json!([200, 100, 50, 255]));
+        assert_eq!(v["pixel"]["hex"], "#c86432");
+        assert_eq!(v["pixel"]["isolated"], json!([100, 100, 100, 255]));
+        assert_eq!(v["grid"]["width"], 3);
+        assert_eq!(v["grid"]["height"], 3);
+        assert_eq!(v["pixels"].as_array().unwrap().len(), 9);
+        assert_eq!(v["pixels"][4], json!([100, 100, 100, 255]));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1582,6 +1675,14 @@ mod tests {
         assert!(read_only_call("pick_color", Some(&json!({"path": "x", "x": 1}))).is_error);
         assert!(
             read_only_call("pick_color", Some(&json!({"path": "x", "x": -1, "y": 0}))).is_error
+        );
+        assert!(read_only_call("inspect", Some(&json!({"path": "x", "x": 0}))).is_error);
+        assert!(
+            read_only_call(
+                "inspect",
+                Some(&json!({"path": "x", "x": 0, "y": 0, "channel": "cmyk"}))
+            )
+            .is_error
         );
         assert!(read_only_call("histogram", None).is_error);
         assert!(read_only_call("histogram", Some(&json!({"path": "x", "stride": 0}))).is_error);

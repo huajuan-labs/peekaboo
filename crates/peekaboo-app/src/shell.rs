@@ -20,10 +20,11 @@ use gpui::{
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::{
-    BrowseContext, BrowseFilter, BrowseView, DEFAULT_INDEX_FILE, DecodeLimits, EditRect,
+    BrowseContext, BrowseFilter, BrowseView, Channel, DEFAULT_INDEX_FILE, DecodeLimits, EditRect,
     GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, Index, IngestCache, IngestFirstFrame,
-    PixelRect, RedactColor, SortMode, StripScan, StripScanStats, ThumbnailStrip,
-    default_cache_root, histogram_tiles_sampled, ingest_first_frame, read_exif,
+    MAGNIFIER_CELL_LOGICAL, MAGNIFIER_DEFAULT_SIZE, MINIMAP_MAX_EDGE, PixelGrid, PixelRect,
+    RedactColor, SortMode, StripScan, StripScanStats, ThumbnailStrip, default_cache_root,
+    histogram_tiles_sampled, ingest_first_frame, magnifier_patch, minimap_layout, read_exif,
 };
 
 use crate::browse_wall::{
@@ -54,6 +55,9 @@ use crate::welcome;
 const STRIP_OVERSCAN: usize = 2;
 /// Height of the browsing wall's view/search header (BRW-01).
 const WALL_HEADER_H: f32 = 48.0;
+/// Minimap overlay box in logical px (VIEW-02); its raster is capped at MINIMAP_MAX_EDGE.
+const MINIMAP_BOX_W: f32 = MINIMAP_MAX_EDGE as f32;
+const MINIMAP_BOX_H: f32 = 144.0;
 /// Auto-dismiss window for a `?`-requested shortcut hint (UX-06).
 const SHORTCUTS_HINT_DURATION: Duration = Duration::from_secs(8);
 /// Transient first-run shortcut hint lifetime; cleared as soon as an image opens.
@@ -508,6 +512,18 @@ struct ShellView {
     wall_hold_at: Option<Instant>,
     /// Saved browsing context while viewing a full-size image from the wall.
     wall_context: Option<BrowseContext>,
+    /// Magnifier overlay (VIEW-02): off by default, toggled by `L`.
+    magnifier_on: bool,
+    /// Minimap overlay (VIEW-02): off by default, toggled by `O`.
+    minimap_on: bool,
+    /// Source pixel under the pointer while the magnifier is on.
+    magnifier_center: Option<(u32, u32)>,
+    /// Sampled pixel grid around `magnifier_center` (tiles only, no full frame).
+    magnifier_grid: Option<PixelGrid>,
+    /// Cached magnifier texture and the channel it was built for.
+    magnifier_image: Option<(Channel, Arc<RenderImage>)>,
+    /// Cached minimap texture keyed by `(source path, preview_only)`.
+    minimap_image: Option<(String, bool, Arc<RenderImage>)>,
     /// Persisted user preferences (UX-01), saved when a persisted setting changes.
     prefs: crate::prefs::Preferences,
     /// Whether the settings dialog is open (UX-02); not persisted.
@@ -648,6 +664,12 @@ impl ShellView {
             wall_epoch: 0,
             wall_hold_at: None,
             wall_context: None,
+            magnifier_on: false,
+            minimap_on: false,
+            magnifier_center: None,
+            magnifier_grid: None,
+            magnifier_image: None,
+            minimap_image: None,
             prefs: crate::prefs::Preferences::default(),
             settings_open: false,
             titlebar_overflow_open: false,
@@ -723,6 +745,7 @@ impl ShellView {
                     Ok((prepared, info, source_file)) => {
                         view.state
                             .install_loaded_prepared(prepared, info, source_file.as_deref());
+                        view.invalidate_inspection_caches();
                         view.reveal_selection = true;
                         view.startup.mark_prepared_ready(Instant::now());
                         if let Some(source_file) = source_file {
@@ -1072,6 +1095,146 @@ impl ShellView {
         }
     }
 
+    /// Toggles the magnifier overlay (VIEW-02). Off by default; needs an open image.
+    fn toggle_magnifier(&mut self, cx: &mut Context<Self>) {
+        if self.state.info.is_none() {
+            return;
+        }
+        self.magnifier_on = !self.magnifier_on;
+        if self.magnifier_on {
+            self.refresh_magnifier();
+        }
+        cx.notify();
+    }
+
+    /// Toggles the minimap overlay (VIEW-02). Off by default; needs an open image.
+    fn toggle_minimap(&mut self, cx: &mut Context<Self>) {
+        if self.state.info.is_none() {
+            return;
+        }
+        self.minimap_on = !self.minimap_on;
+        if self.minimap_on {
+            self.ensure_minimap_image();
+        }
+        cx.notify();
+    }
+
+    /// Drops cached inspection textures after the prepared tiles replace the preview,
+    /// so the magnifier and minimap read the sharp tiles (VIEW-02).
+    fn invalidate_inspection_caches(&mut self) {
+        self.magnifier_grid = None;
+        self.magnifier_image = None;
+        self.minimap_image = None;
+    }
+
+    /// Re-samples the magnifier grid around the source pixel under the pointer when the
+    /// magnifier is on. Only covering tiles are read through the core tile cache, so no
+    /// full frame is allocated. Returns `true` when the sampled centre changed.
+    fn refresh_magnifier(&mut self) -> bool {
+        if !self.magnifier_on {
+            return false;
+        }
+        let Some(pos) = self.last_mouse_position else {
+            return false;
+        };
+        let Some((fx, fy)) = self.window_to_fb(pos, false) else {
+            return false;
+        };
+        let Some((cx, cy)) = self.state.source_pixel_at_fb(
+            fx,
+            fy,
+            self.canvas_fb_w,
+            self.canvas_fb_h,
+            self.canvas_scale.max(0.01),
+        ) else {
+            return false;
+        };
+        if self.magnifier_center == Some((cx, cy)) && self.magnifier_grid.is_some() {
+            return false;
+        }
+        self.magnifier_center = Some((cx, cy));
+        self.magnifier_grid = self
+            .state
+            .sample_pixels(cx, cy, MAGNIFIER_DEFAULT_SIZE, None);
+        self.magnifier_image = None;
+        true
+    }
+
+    /// Builds the magnified pixel-grid texture for the current grid and channel.
+    fn ensure_magnifier_image(&mut self) {
+        let Some(grid) = self.magnifier_grid.clone() else {
+            return;
+        };
+        let channel = self.state.channel();
+        if self
+            .magnifier_image
+            .as_ref()
+            .is_some_and(|(built, _)| *built == channel)
+        {
+            return;
+        }
+        let patch = magnifier_patch(&grid, channel, MAGNIFIER_CELL_LOGICAL, true, true);
+        if let Some(image) = render_image_from_rgba(patch.width, patch.height, patch.rgba) {
+            self.magnifier_image = Some((channel, image));
+        }
+    }
+
+    /// Builds the bounded minimap texture from the overview when it is missing or stale.
+    fn ensure_minimap_image(&mut self) {
+        if !self.minimap_on {
+            return;
+        }
+        let Some(info) = self.state.info.as_ref() else {
+            return;
+        };
+        let preview_only = self.state.is_preview_only();
+        if self
+            .minimap_image
+            .as_ref()
+            .is_some_and(|(path, preview, _)| *preview == preview_only && *path == info.path)
+        {
+            return;
+        }
+        let path = info.path.clone();
+        if let Some((rgba, w, h)) = self.state.minimap_raster(MINIMAP_MAX_EDGE)
+            && let Some(image) = render_image_from_rgba(w, h, rgba)
+        {
+            self.minimap_image = Some((path, preview_only, image));
+        }
+    }
+
+    /// Minimap click-to-jump (VIEW-02): maps the click to a source-image point and
+    /// centres the viewport there, then repaints the canvas.
+    fn on_minimap_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let Some((image_w, image_h)) = self
+            .state
+            .info
+            .as_ref()
+            .map(|info| (info.width, info.height))
+        else {
+            return;
+        };
+        let scale = self.canvas_scale.max(0.01);
+        let canvas_h = self.canvas_fb_h as f32 / scale;
+        let box_left = self.canvas_origin_x + theme::CANVAS_OVERLAY_INSET;
+        let box_top = self.canvas_origin_y + canvas_h - theme::CANVAS_OVERLAY_INSET - MINIMAP_BOX_H;
+        let mx = event.position.x.to_f64() as f32 - box_left;
+        let my = event.position.y.to_f64() as f32 - box_top;
+        let layout = minimap_layout(image_w, image_h, MINIMAP_BOX_W, MINIMAP_BOX_H);
+        let (ix, iy) = layout.box_to_image(mx, my);
+        self.focus_handle.focus(window);
+        if self.state.jump_to_image_point(ix, iy) {
+            self.paint_dirty(window, cx);
+            cx.notify();
+        }
+    }
+
     /// Toggles the settings dialog (UX-02).
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
@@ -1285,6 +1448,21 @@ impl ShellView {
                 self.toggle_source_tree(window, cx);
                 return;
             }
+            Command::ToggleMagnifier => {
+                self.toggle_magnifier(cx);
+                return;
+            }
+            Command::ToggleMinimap => {
+                self.toggle_minimap(cx);
+                return;
+            }
+            Command::CycleChannel => {
+                if self.state.cycle_channel() {
+                    self.paint_dirty(window, cx);
+                    cx.notify();
+                }
+                return;
+            }
             _ => {}
         }
         if command == Command::Dismiss {
@@ -1442,6 +1620,10 @@ impl ShellView {
         #[cfg(target_os = "macos")]
         self.spawn_frame_count(path.clone(), epoch, cx);
         self.reset_ocr();
+        self.magnifier_center = None;
+        self.magnifier_grid = None;
+        self.magnifier_image = None;
+        self.minimap_image = None;
         self.edit_tool = None;
         self.edit_selection = None;
         self.edit_drag_start = None;
@@ -1476,6 +1658,7 @@ impl ShellView {
                             return;
                         }
                         view.state.install_prepared(*prepared, info);
+                        view.invalidate_inspection_caches();
                         view.opening_path = None;
                         view.reveal_selection = true;
                         view.spawn_exif(path.clone(), epoch, cx);
@@ -1530,6 +1713,7 @@ impl ShellView {
                         match prepared {
                             Ok(prepared) => {
                                 view.state.install_prepared(prepared, info);
+                                view.invalidate_inspection_caches();
                                 cx.notify();
                             }
                             Err(err) => {
@@ -3195,6 +3379,9 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) {
         self.last_mouse_position = Some(event.position);
+        if self.magnifier_on && self.refresh_magnifier() {
+            cx.notify();
+        }
         // External files leaving the window emit FileDropEvent::Exited with no mouse
         // move; the next ordinary move (unaccompanied by a drag move) clears the highlight.
         if self.drop_active && self.last_drop_move.elapsed() > Duration::from_millis(120) {
@@ -5397,6 +5584,12 @@ impl ShellView {
             self.cancel_edit_tool(cx);
             return;
         }
+        if self.magnifier_on || self.minimap_on {
+            self.magnifier_on = false;
+            self.minimap_on = false;
+            cx.notify();
+            return;
+        }
         if self.state.immersive() {
             window.toggle_fullscreen();
             self.state.set_immersive(false);
@@ -6191,6 +6384,11 @@ impl ShellView {
             shortcut_hint_active: self.shortcuts_hint_active(),
         }
         .plan();
+        let inspect_visible = overlay_plan.chrome_visible;
+        let minimap_visible = inspect_visible
+            && self.minimap_on
+            && self.state.info.is_some()
+            && self.minimap_image.is_some();
         let content: AnyElement = match &self.image {
             Some(image) => div()
                 .size_full()
@@ -6271,6 +6469,130 @@ impl ShellView {
             );
         }
 
+        // VIEW-02: magnifier panel — source pixels at 10 logical px per pixel with a
+        // 1 px grid and centre outline, plus the hovered coordinate and RGBA readout.
+        if inspect_visible
+            && self.magnifier_on
+            && let (Some(grid), Some((_, image))) = (&self.magnifier_grid, &self.magnifier_image)
+        {
+            let cell = MAGNIFIER_CELL_LOGICAL as f32;
+            let w = grid.width as f32 * cell;
+            let h = grid.height as f32 * cell;
+            let (cx, cy) = self.magnifier_center.unwrap_or((grid.x, grid.y));
+            let mut panel = div()
+                .id("canvas-magnifier")
+                .absolute()
+                .top(px(theme::CANVAS_OVERLAY_INSET))
+                .left(px(theme::CANVAS_OVERLAY_INSET))
+                .flex()
+                .flex_col()
+                .gap(px(theme::SPACE_1))
+                .p(px(theme::SPACE_2))
+                .rounded_md()
+                .bg(rgb(theme::BG_PANEL))
+                .border_1()
+                .border_color(rgb(theme::BORDER_SUBTLE))
+                .child(
+                    img(image.clone())
+                        .w(px(w))
+                        .h(px(h))
+                        .object_fit(ObjectFit::Fill),
+                );
+            if let Some([r, g, b, a]) = grid.pixel_at(cx, cy) {
+                panel = panel.child(
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .child(format!("({cx}, {cy}) · #{r:02x}{g:02x}{b:02x}")),
+                );
+                panel = panel.child(
+                    div()
+                        .font_family(theme::FONT_MONO)
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                        .child(format!("RGBA {r}, {g}, {b}, {a}")),
+                );
+            }
+            canvas = canvas.child(panel);
+        }
+
+        // VIEW-02: minimap panel — bounded overview raster with the viewport rectangle;
+        // clicking jumps the viewport to that source-image point.
+        if minimap_visible
+            && let (Some(info), Some((_, _, image))) = (&self.state.info, &self.minimap_image)
+        {
+            let layout = minimap_layout(info.width, info.height, MINIMAP_BOX_W, MINIMAP_BOX_H);
+            let (vx, vy, vw, vh) = layout.viewport_rect(
+                &self.state.viewport,
+                self.canvas_fb_w,
+                self.canvas_fb_h,
+                self.canvas_scale.max(0.01),
+            );
+            canvas = canvas.child(
+                div()
+                    .id("canvas-minimap")
+                    .absolute()
+                    .bottom(px(theme::CANVAS_OVERLAY_INSET))
+                    .left(px(theme::CANVAS_OVERLAY_INSET))
+                    .w(px(MINIMAP_BOX_W))
+                    .h(px(MINIMAP_BOX_H))
+                    .rounded_md()
+                    .bg(rgb(theme::BG_PANEL))
+                    .border_1()
+                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_minimap_mouse_down))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(layout.image_x))
+                            .top(px(layout.image_y))
+                            .w(px(layout.image_w))
+                            .h(px(layout.image_h))
+                            .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(vx))
+                            .top(px(vy))
+                            .w(px(vw))
+                            .h(px(vh))
+                            .border_1()
+                            .border_color(rgb(theme::ACCENT)),
+                    ),
+            );
+        }
+
+        // VIEW-02: channel badge so an isolated channel is never mistaken for a broken image.
+        if inspect_visible && self.state.channel().is_isolated() {
+            canvas = canvas.child(
+                div()
+                    .absolute()
+                    .bottom(px(theme::CANVAS_OVERLAY_INSET))
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .h(px(theme::CONTROL_MD))
+                            .px(px(theme::SPACE_3))
+                            .rounded_md()
+                            .bg(rgb(theme::BG_PANEL))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_STRONG))
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child(format!("通道 · {}（V 切换）", self.state.channel().label())),
+                    ),
+            );
+        }
+
         if matches!(self.edit_tool, Some(EditTool::Mosaic | EditTool::Redact(_)))
             && let Some((x, y, w, h)) = self.selection_logical_bounds()
         {
@@ -6302,14 +6624,19 @@ impl ShellView {
                 Some(EditTool::Redact(RedactColor::White)) => format!(
                     "白条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · {undo_hint}"
                 ),
-                None => "空格适应 · 1 原尺寸 · R 旋转 · C 裁剪 · M 马赛克 · B 黑条 · Tab 详情 · Esc 隐藏提示"
+                None => "空格适应 · 1 原尺寸 · R 旋转 · C 裁剪 · M 马赛克 · B 黑条 · L 放大镜 · O 小地图 · V 通道 · Tab 详情 · Esc 隐藏提示"
                     .to_string(),
+            };
+            let hint_left = if minimap_visible {
+                theme::CANVAS_OVERLAY_INSET + MINIMAP_BOX_W + theme::SPACE_3
+            } else {
+                theme::CANVAS_OVERLAY_INSET
             };
             canvas = canvas.child(
                 div()
                     .absolute()
                     .bottom(px(theme::CANVAS_OVERLAY_INSET))
-                    .left(px(theme::CANVAS_OVERLAY_INSET))
+                    .left(px(hint_left))
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
                     .child(hint),
@@ -7063,6 +7390,9 @@ impl Render for ShellView {
         self.canvas_fb_h = fb_h;
         self.state.set_canvas(fb_w, fb_h, scale);
         self.paint_dirty(window, cx);
+        self.refresh_magnifier();
+        self.ensure_magnifier_image();
+        self.ensure_minimap_image();
         self.startup.mark_first_render(Instant::now());
         self.flush_startup_report(Instant::now());
         self.start_pan_bench(cx);
