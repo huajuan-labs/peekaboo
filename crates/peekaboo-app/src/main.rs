@@ -11,6 +11,7 @@
 mod assoc_handoff;
 mod browse_wall;
 mod codec_bridge;
+mod compare;
 mod control;
 mod edit_export;
 mod frame_coalesce;
@@ -34,6 +35,7 @@ use std::path::{Path, PathBuf};
 
 use peekaboo_core::Profile;
 
+use crate::compare::CompareLaunch;
 use crate::state::{Grouping, ScanScope, ScrollMode, StripPosition, ViewConfig};
 
 fn parent_dir(path: &Path) -> PathBuf {
@@ -52,6 +54,7 @@ Usage: peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--prof
        [--strip bottom|left|right|none] [--wheel smart|zoom|navigate]
        [--scope folder|recursive|library] [--grouping flat|folder] [--immersive] [--debug]
        [--settings] [--control stdio] [--allow-ui-control]
+       [--compare PATH] [--compare-mode split|side-by-side] [--split 0.0..1.0] [--diff]
        [--bench-pan SECS] [--bench-zoom SECS] [--bench-out FILE] [--bench-bare-window]
        peekaboo-gui --version
 
@@ -73,6 +76,10 @@ Options:
                     foreground; no daemon, no network listener, one agent per window
   --allow-ui-control opt-in for set_view_state / set_selection on the control channel
                     (reads are always free; this never grants any file write)
+  --compare PATH    start the A/B comparison view with PATH as image B (VIEW-03)
+  --compare-mode M  compare layout: split (default, draggable slider) or side-by-side
+  --split F         split slider position 0.0..=1.0 (default 0.5; 0.0 = all B, 1.0 = all A)
+  --diff            start with the difference highlight on (differing pixels tinted)
   --bench-pan SECS  run a synthetic 300% pan benchmark for SECS seconds, print JSON and quit
   --bench-zoom SECS run a synthetic anchored zoom benchmark for SECS seconds, print JSON and quit
   --bench-out FILE  write the --bench-pan/--bench-zoom JSON report to FILE as well as stdout
@@ -105,6 +112,8 @@ pub(crate) struct Args {
     control_stdio: bool,
     /// Opt-in for `set_view_state` / `set_selection` on the control channel.
     allow_ui_control: bool,
+    /// A/B comparison launch options (VIEW-03).
+    compare: CompareLaunch,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
@@ -121,6 +130,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
     let mut bench = BenchOptions::default();
     let mut control_stdio = false;
     let mut allow_ui_control = false;
+    let mut compare = CompareLaunch::default();
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut profile = Profile::Default;
     while let Some(arg) = args.next() {
@@ -203,6 +213,31 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
                 }
             }
             "--allow-ui-control" => allow_ui_control = true,
+            "--compare" => {
+                let path = args.next().ok_or("--compare requires an image path")?;
+                compare.path = Some(PathBuf::from(path));
+            }
+            "--compare-mode" => {
+                let name = args.next().ok_or("--compare-mode requires a value")?;
+                compare.mode = peekaboo_core::CompareMode::parse(&name).ok_or_else(|| {
+                    format!("unknown compare mode: {name} (expected split or side-by-side)")
+                })?;
+            }
+            "--split" => {
+                let raw = args
+                    .next()
+                    .ok_or("--split requires a value between 0 and 1")?;
+                let value = raw.parse::<f32>().map_err(|_| {
+                    format!("invalid --split '{raw}' (expected a number between 0 and 1)")
+                })?;
+                if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                    return Err(format!(
+                        "invalid --split '{raw}' (expected a number between 0 and 1)"
+                    ));
+                }
+                compare.split = value;
+            }
+            "--diff" => compare.diff = true,
             "--bench-pan" => {
                 let secs = args
                     .next()
@@ -287,6 +322,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         bench,
         control_stdio,
         allow_ui_control,
+        compare,
     }))
 }
 
@@ -554,5 +590,49 @@ mod tests {
         assert!(focus_geom.0 >= 2.0 && focus_geom.1 >= 2.0);
         let disabled_opacity = theme::DISABLED_OPACITY;
         assert!((0.0..1.0).contains(&disabled_opacity));
+    }
+
+    #[test]
+    fn parses_compare_launch_flags_and_rejects_invalid_values() {
+        use peekaboo_core::CompareMode;
+
+        let args = parse(&[
+            "--compare",
+            "b.png",
+            "--compare-mode",
+            "side-by-side",
+            "--split",
+            "0.35",
+            "--diff",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(args.compare.path, Some(PathBuf::from("b.png")));
+        assert_eq!(args.compare.mode, CompareMode::SideBySide);
+        assert!((args.compare.split - 0.35).abs() < 1e-6);
+        assert!(args.compare.diff);
+
+        let defaults = parse(&[]).unwrap().unwrap().compare;
+        assert_eq!(defaults.mode, CompareMode::Split);
+        assert_eq!(defaults.split, 0.5);
+        assert!(!defaults.diff);
+        assert!(defaults.path.is_none());
+
+        assert!(
+            parse(&["--compare-mode", "diagonal"])
+                .unwrap_err()
+                .contains("unknown compare mode")
+        );
+        assert!(
+            parse(&["--split", "1.5"])
+                .unwrap_err()
+                .contains("invalid --split")
+        );
+        assert!(
+            parse(&["--split", "nan"])
+                .unwrap_err()
+                .contains("invalid --split")
+        );
+        assert!(parse(&["--compare"]).is_err());
     }
 }

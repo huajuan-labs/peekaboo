@@ -5,6 +5,7 @@ pub mod batch;
 pub mod browse;
 pub mod cache;
 pub mod cache_policy;
+pub mod compare_view;
 pub mod decode;
 pub mod edit;
 pub mod exif;
@@ -49,6 +50,11 @@ pub use cache_policy::{
     CategoryStats, DEFAULT_INDEX_CAP_BYTES, DEFAULT_THUMBS_CAP_BYTES, DEFAULT_TILE_TTL_SECS,
     DEFAULT_TILES_CAP_BYTES, THUMBS_DIR, cache_root, cache_stats, disk_thumbnail_path,
     enforce_budgets, enforce_tiles_budget, purge_cache, safe_thumb_key, write_disk_thumbnail,
+};
+pub use compare_view::{
+    CompareConfig, CompareMode, ComparePanes, ComposeStats, SPLIT_DEFAULT, SPLIT_KEY_STEP,
+    clamp_split, compare_panes, compose_in_place, nudge_split, pane_viewport,
+    split_fraction_from_x, split_x,
 };
 pub use decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 pub use edit::{

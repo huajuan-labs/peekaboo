@@ -124,7 +124,7 @@ Enumerates a directory and prints header-only metadata for each readable image a
 
 ### `peekaboo compare <A> <B> [--region X,Y,W,H] [--profile lean|default|roomy]`
 
-Read-only comparison: header metadata differences plus a structural pixel diff (`PixelDiff`: `total_pixels`, `changed_pixels`, `changed_ratio`, `max_channel_delta`, `mean_abs_delta`) when both images have the same dimensions. Pixel diffing streams both files band-by-band via `RowStream` (two band buffers in `decode_buffers`, never two full frames); interlaced PNG / progressive JPEG fall back to `decode_limited`.
+Read-only comparison: header metadata differences plus a structural pixel diff (`PixelDiff`: `total_pixels`, `changed_pixels`, `changed_ratio`, `max_channel_delta`, `mean_abs_delta`, `changed_bbox`) when both images have the same dimensions. Pixel diffing streams both files band-by-band via `RowStream` (two band buffers in `decode_buffers`, never two full frames); interlaced PNG / progressive JPEG fall back to `decode_limited`. `changed_bbox` is the absolute source-pixel bounding box of all differing pixels (`{x, y, w, h}` after EXIF orientation normalisation), accumulated during the same streaming pass with no extra decode or full-frame allocation; it is `null` when the compared area is identical or the dimensions differ.
 
 `--region X,Y,W,H` (integers in display-oriented source pixels after EXIF orientation normalisation, `w,h ≥ 1`) restricts the pixel diff to that rectangle: streaming skips rows outside the region, compares only the covering columns, and stops after the region's last row. The region is validated against both images; a non-positive or out-of-bounds region returns a structured `invalid_argument` error and is never clamped. With a region, `pixels.total_pixels` is the region area and `identical` means every pixel inside the region is equal. `region` in the result is the region actually used (the whole image when `--region` is omitted; `null` only when dimensions differ and no region was requested).
 
@@ -138,13 +138,13 @@ Read-only comparison: header metadata differences plus a structural pixel diff (
   "same_color_type": true,
   "same_bytes": true,
   "metadata_equal": true,
-  "pixels": { "total_pixels": 768, "changed_pixels": 0, "changed_ratio": 0.0, "max_channel_delta": 0, "mean_abs_delta": 0.0 },
+  "pixels": { "total_pixels": 768, "changed_pixels": 0, "changed_ratio": 0.0, "max_channel_delta": 0, "mean_abs_delta": 0.0, "changed_bbox": null },
   "identical": true,
   "schema_version": 1
 }
 ```
 
-`pixels` is `null` when dimensions differ; `identical` is true only for equal dimensions and identical RGBA pixels in the compared region.
+`pixels` is `null` when dimensions differ; `identical` is true only for equal dimensions and identical RGBA pixels in the compared region. `changed_bbox` is `null` when `identical` is true; otherwise it is the minimal `{x, y, w, h}` rectangle covering every differing pixel in display-oriented source coordinates (when `--region` is given, those coordinates are still absolute source pixels, not region-relative).
 
 ### `peekaboo pick-color <PATH> --at X,Y [--region X,Y,W,H] [--profile lean|default|roomy]`
 
@@ -557,9 +557,11 @@ Inspects any supported image through the viewer's ingest pipeline and reports it
 
 Result keys: `path`, `cache_root`, `cache_key`, `cached` (entry existed before this call), `prepared`, `tiles_dir`, `fingerprint` (`size`, `mtime_ns`, `content_hash`), `info`; with `--allow-writes` also `tile_size`, `tiles_x`, `tiles_y`, `overview_w`, `overview_h`. The source file is never modified.
 
-### `peekaboo view <PATH> [--profile lean|default|roomy] [--control stdio] [--allow-ui-control]`
+### `peekaboo view <PATH> [--profile lean|default|roomy] [--control stdio] [--allow-ui-control] [--compare B] [--compare-mode split|side-by-side] [--split 0.0..1.0] [--diff]`
 
 Launches `peekaboo-gui` with `<PATH>` (an image file or folder) and waits for it to exit — **foreground only, no daemon or background process**. `<PATH>` must exist; the GUI binary is looked up next to `peekaboo` (`peekaboo-gui`, or `peekaboo-gui.exe` on Windows), or at the path in `PEEKABOO_GUI` (useful for custom installs and tests). `--profile` is validated by the CLI and forwarded to the GUI. The CLI captures the child's output so stdout stays JSON and stderr stays structured error JSON.
+
+`--compare B` opens the GUI directly in A/B comparison mode against `<B>` (VIEW-03); `--compare-mode split|side-by-side` chooses the layout (default `split`), `--split 0.0..1.0` sets the initial divider fraction (default `0.5`, clamped to the range), and `--diff` enables the difference highlight and differing-pixel / bounding-box summary. An unknown mode or a non-finite / out-of-range `--split` returns a structured `invalid_argument` error before the GUI is spawned. These flags are forwarded to `peekaboo-gui` and behave identically to the `A` / `⇧D` / `⇧←` `⇧→` / `D` shortcuts.
 
 With `--control stdio` the CLI instead **inherits the child's stdio handles** and waits: the GUI owns stdout while it runs, serving the human–agent co-viewing control channel (VIEW-05, documented in [AGENT-NATIVE.md](AGENT-NATIVE.md) and [VIEWING.md §4](VIEWING.md)). `--allow-ui-control` opts in to `set_view_state` / `set_selection`; reads (`ping`, `get_view_state`) are always free and no flag ever grants a file write. In this mode the CLI prints nothing of its own to stdout (the channel owns the stream) and reports a non-zero exit as structured error JSON on stderr.
 
@@ -570,7 +572,7 @@ Exit codes: `0` the GUI exited cleanly; `1` runtime error — `io_error` if `<PA
 ## Viewer shell (`peekaboo-gui`)
 
 ```text
-peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy] [--bench-pan SECS] [--bench-zoom SECS] [--bench-out FILE] [--bench-bare-window]
+peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lean|default|roomy] [--compare B] [--compare-mode split|side-by-side] [--split 0.0..1.0] [--diff] [--bench-pan SECS] [--bench-zoom SECS] [--bench-out FILE] [--bench-bare-window]
 ```
 
 - `PATH` is an optional image file or folder from the OS file association; a file opens its parent folder's thumbnail strip, selects that file and **opens it in the canvas** (no `--cache-dir` needed), a folder opens directly as the strip folder.
@@ -588,6 +590,7 @@ peekaboo-gui [PATH] [--cache-dir DIR] [--folder DIR] [--no-cache] [--profile lea
 - **Pan / zoom benchmark**: `--bench-pan SECS` runs a synthetic 300 % pan sweep and `--bench-zoom SECS` runs a synthetic anchored, exponential zoom sweep (crossing the overview threshold) for `SECS` seconds in the live window, each printing a `peekaboo-bench-pan` / `peekaboo-bench-zoom` JSON line (frame / render / upload / interval p95, allocation and upload bytes per second, deferred frames), then quitting; `--bench-out FILE` also writes the JSON report to `FILE`. `python3 benches/frame.py --binary target/release/peekaboo-gui --mode pan|zoom --runs 3` wraps this with isolated `PEEKABOO_CONFIG_DIR`, repeated runs and `--no-coalesce` A/B comparison on macOS and Windows.
 - **Startup order and startup timing (M1-23)**: the window is created first and shows a loading/welcome state before any prepared tile set, EXIF or histogram work starts; `--cache-dir` loads manifest/mmap and header info on `background_executor()` and then reads EXIF asynchronously (image files and histograms were already async/lazy). Once startup milestones complete (or after a 2.5 s fallback timeout), the GUI emits one `peekaboo-startup <json>` line on stderr with `window_created_ms`, `first_render_ms`, `first_pixel_ms` and `prepared_ready_ms` (all in ms since process start; `first_pixel_ms` is first decoded image-pixel upload when an initial image is requested, otherwise first render submission) plus `milestone_complete`. `python3 benches/startup.py --runs 5 --gate` runs an interleaved bare-window / idle / 50 MP benchmark on macOS and Windows and reports window-visible, first-pixel-visible and framework-baseline deltas. `--bench-bare-window` opens a bare empty GPUI window with no shell state to measure the same-build framework floor; `benches/gui.ps1 -BareWindow` is the Windows wrapper (also accepts `-CacheDir` and records `first_pixel_ms_median`).
 - **Windows GUI subsystem**: release `peekaboo-gui.exe` uses `windows_subsystem = "windows"` so Explorer/association launches do not flash a console window; debug builds keep the console. `peekaboo view` still captures the GUI's stderr through pipes into its structured `error` JSON output.
+- **A/B comparison (VIEW-03)**: `A` enters split-slider comparison with the next strip image as B (`⇧A` cycles B; `A` exits); `⇧D` switches between split slider and side-by-side, `⇧←` / `⇧→` nudge the divider by 5 % and dragging the divider sets it directly, `D` toggles the diff highlight. Zoom, pan and rotation stay synchronised across both panes (fit/clamp to pane A in side-by-side), so different-sized images line up consistently. B is rendered through its own tile cache into a canvas-sized framebuffer and composited into A's framebuffer in place over the dirty rect (no full-frame allocation); the diff highlight tints differing source pixels using the same streaming core comparison that backs `peekaboo compare` / MCP `compare_images`, and the on-canvas badge reports mode, split percentage, changed-pixel count and bounding box. `--compare B` / `--compare-mode` / `--split` / `--diff` launch straight into this state.
 - **Co-viewing control channel (VIEW-05)**: `--control stdio` serves newline-delimited JSON requests on stdin/stdout while the window runs in the foreground — `ping`, `get_view_state`, `set_view_state`, `set_selection` (both setters require `--allow-ui-control`; they only move the view and selection, never write the image file) and `shutdown`. Every response is one JSON line flushed immediately; errors carry stable codes (`invalid_request`, `unknown_method`, `permission_denied`, `no_image_open`, `invalid_argument`). The object and protocol are specified in [VIEWING.md §4](VIEWING.md) and [AGENT-NATIVE.md](AGENT-NATIVE.md). No daemon, no network listener, no background process; one agent per window.
 
 ## Compatibility promises we intend to keep

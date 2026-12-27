@@ -19,11 +19,12 @@ use gpui::{
     WindowBounds, WindowOptions, div, hsla, img, point, prelude::*, px, rgb, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
+use peekaboo_core::compare_view::{CompareConfig, CompareMode, split_fraction_from_x, split_x};
 use peekaboo_core::{
     BrowseContext, BrowseFilter, BrowseView, Channel, DEFAULT_INDEX_FILE, DecodeLimits, EditRect,
     GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, ImageInfoV1, Index, IngestCache,
     IngestFirstFrame, MAGNIFIER_CELL_LOGICAL, MAGNIFIER_DEFAULT_SIZE, MINIMAP_MAX_EDGE, PixelGrid,
-    PixelRect, RedactColor, SortMode, StripScan, StripScanStats, ThumbnailStrip,
+    PixelRect, PreparedImage, RedactColor, SortMode, StripScan, StripScanStats, ThumbnailStrip,
     default_cache_root, histogram_tiles_sampled, ingest_first_frame, magnifier_patch,
     minimap_layout, read_exif,
 };
@@ -33,6 +34,7 @@ use crate::browse_wall::{
     WallRelease, enrich_paths,
 };
 use crate::codec_bridge;
+use crate::compare::{CompareLaunch, CompareSummary};
 use crate::edit_export;
 use crate::frame_coalesce::{FrameCoalescer, FrameDecision, average_per_sec};
 #[cfg(target_os = "macos")]
@@ -252,8 +254,14 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
         bench,
         control_stdio,
         allow_ui_control,
+        compare,
     } = args;
     let mut state = ShellState::new(profile);
+    state.set_compare_config(CompareConfig {
+        mode: compare.mode,
+        split: compare.split,
+        diff: compare.diff,
+    });
     if debug {
         state.set_show_debug(true);
     }
@@ -407,6 +415,7 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
                     view.observe_window_bounds(window, cx);
                     view.focus_handle.focus(window);
                     view.bench = bench;
+                    view.compare_launch = compare;
                     view.control = crate::control::ControlOptions { allow_ui_control };
                     if control_stdio {
                         view.spawn_control_channel(cx);
@@ -543,6 +552,24 @@ struct ShellView {
     magnifier_image: Option<(Channel, Arc<RenderImage>)>,
     /// Cached minimap texture keyed by `(source path, preview_only)`.
     minimap_image: Option<(String, bool, Arc<RenderImage>)>,
+    /// A/B comparison launch options (VIEW-03): `path` is taken once A is open.
+    compare_launch: CompareLaunch,
+    /// B image path currently loading in the background (prevents duplicate loads).
+    compare_pending: Option<PathBuf>,
+    /// Bumped for every requested B image so stale async results are ignored.
+    compare_epoch: u64,
+    /// Core comparison summary for the compare badge (`None` until computed).
+    compare_diff_summary: Option<CompareSummary>,
+    /// Last background comparison failure shown in the compare badge.
+    compare_diff_error: Option<String>,
+    /// True while a background core comparison is in flight.
+    compare_diff_inflight: bool,
+    /// Bumped for every requested diff summary so stale results are ignored.
+    compare_diff_epoch: u64,
+    /// Last B load failure shown in the compare badge.
+    compare_error: Option<String>,
+    /// True while the split slider is being dragged.
+    compare_drag: bool,
     /// Persisted user preferences (UX-01), saved when a persisted setting changes.
     prefs: crate::prefs::Preferences,
     /// Whether the settings dialog is open (UX-02); not persisted.
@@ -690,6 +717,15 @@ impl ShellView {
             magnifier_grid: None,
             magnifier_image: None,
             minimap_image: None,
+            compare_launch: CompareLaunch::default(),
+            compare_pending: None,
+            compare_epoch: 0,
+            compare_diff_summary: None,
+            compare_diff_error: None,
+            compare_diff_inflight: false,
+            compare_diff_epoch: 0,
+            compare_error: None,
+            compare_drag: false,
             prefs: crate::prefs::Preferences::default(),
             settings_open: false,
             titlebar_overflow_open: false,
@@ -1255,6 +1291,290 @@ impl ShellView {
         }
     }
 
+    // ---- A/B comparison view (VIEW-03) ----
+
+    /// Candidate B paths from the thumbnail strip (or a fresh header-only folder
+    /// enumeration when the strip has not loaded yet), excluding the open A image.
+    fn compare_candidates(&self) -> Vec<PathBuf> {
+        let Some(a_path) = self
+            .state
+            .info
+            .as_ref()
+            .map(|info| PathBuf::from(&info.path))
+        else {
+            return Vec::new();
+        };
+        let mut paths = Vec::new();
+        if let Some(strip) = self.state.strip() {
+            for index in 0..strip.len() {
+                if let Some(path) = strip.path(index)
+                    && !same_path(&path, &a_path)
+                {
+                    paths.push(path);
+                }
+            }
+        }
+        if paths.is_empty() {
+            let dir = a_path.parent().unwrap_or_else(|| Path::new("."));
+            let scan = match self.state.scan_scope() {
+                ScanScope::Folder => StripScan::Folder,
+                _ => StripScan::Recursive,
+            };
+            if let Ok(strip) = ThumbnailStrip::open_with(dir, scan, 1, 1) {
+                for index in 0..strip.len() {
+                    if let Some(path) = strip.path(index)
+                        && !same_path(&path, &a_path)
+                    {
+                        paths.push(path);
+                    }
+                }
+            }
+        }
+        paths
+    }
+
+    /// `A`: close the comparison, or open it with the launch `--compare` path
+    /// (when given) or the next sibling image in the folder.
+    fn toggle_compare(&mut self, cx: &mut Context<Self>) {
+        if self.state.compare_active() {
+            self.clear_compare_state();
+            cx.notify();
+            return;
+        }
+        let path = self
+            .compare_launch
+            .path
+            .take()
+            .or_else(|| self.compare_candidates().into_iter().next());
+        match path {
+            Some(path) => self.start_compare(path, cx),
+            None => {
+                self.compare_error = Some(
+                    "没有可对比的第二张图片：用 --compare PATH 指定，或打开含多张图片的文件夹"
+                        .to_string(),
+                );
+                cx.notify();
+            }
+        }
+    }
+
+    /// `⇧A`: cycle image B to the next sibling in the strip.
+    fn cycle_compare_b(&mut self, cx: &mut Context<Self>) {
+        let candidates = self.compare_candidates();
+        if candidates.is_empty() {
+            self.compare_error = Some("当前文件夹没有第二张可对比的图片".to_string());
+            cx.notify();
+            return;
+        }
+        let current = self
+            .state
+            .compare_path()
+            .map(Path::to_path_buf)
+            .or_else(|| self.compare_pending.clone());
+        let next = match current {
+            Some(current) => candidates
+                .iter()
+                .position(|path| same_path(path, &current))
+                .map(|index| candidates[(index + 1) % candidates.len()].clone())
+                .unwrap_or_else(|| candidates[0].clone()),
+            None => candidates[0].clone(),
+        };
+        self.start_compare(next, cx);
+    }
+
+    fn clear_compare_state(&mut self) {
+        self.state.clear_compare();
+        self.compare_pending = None;
+        self.compare_error = None;
+        self.compare_diff_summary = None;
+        self.compare_diff_error = None;
+        self.compare_diff_inflight = false;
+        self.compare_drag = false;
+        self.compare_epoch = self.compare_epoch.wrapping_add(1);
+        self.compare_diff_epoch = self.compare_diff_epoch.wrapping_add(1);
+    }
+
+    /// Starts loading B on the background executor: reduced preview first (or
+    /// cached tiles), then the prepared tile directory, with epoch guards so a
+    /// stale B never replaces a newer one.
+    fn start_compare(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .state
+            .info
+            .as_ref()
+            .is_some_and(|info| same_path(Path::new(&info.path), &path))
+        {
+            self.compare_error = Some("对比图 B 不能与当前图片相同".to_string());
+            cx.notify();
+            return;
+        }
+        self.compare_pending = Some(path.clone());
+        self.compare_error = None;
+        self.compare_diff_summary = None;
+        self.compare_diff_error = None;
+        self.compare_diff_inflight = false;
+        self.compare_epoch = self.compare_epoch.wrapping_add(1);
+        self.compare_diff_epoch = self.compare_diff_epoch.wrapping_add(1);
+        let epoch = self.compare_epoch;
+
+        let cache = self.cache.clone();
+        let profile = self.state.profile;
+        let quota_bytes = self.state.budget.tile_cache_mb as usize * 1024 * 1024;
+        let task = cx.spawn(async move |this, cx| {
+            let first_cache = cache.clone();
+            let first_path = path.clone();
+            let first = cx
+                .background_executor()
+                .spawn(async move {
+                    let limits = DecodeLimits::for_profile(profile);
+                    let source =
+                        codec_bridge::prepare_ingest_source(&first_path, &first_cache, &limits)?;
+                    let ingest_path = source.ingest_path.clone();
+                    let mut frame = ingest_first_frame(&ingest_path, &first_cache, profile)
+                        .map_err(|err| err.to_string())?;
+                    apply_os_codec_display(&mut frame, &source);
+                    Ok::<_, String>((ingest_path, frame))
+                })
+                .await;
+            match first {
+                Ok((_, IngestFirstFrame::Cached { info, prepared })) => {
+                    this.update(cx, |view, cx| {
+                        if view.compare_epoch != epoch {
+                            return;
+                        }
+                        view.state.install_compare(path, info, *prepared);
+                        view.compare_pending = None;
+                        view.compare_error = None;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Ok((
+                    prep_path,
+                    IngestFirstFrame::Preview {
+                        info,
+                        fingerprint,
+                        preview,
+                    },
+                )) => {
+                    let installed = this
+                        .update(cx, |view, cx| {
+                            if view.compare_epoch != epoch {
+                                return false;
+                            }
+                            let prepared =
+                                PreparedImage::preview(&info, preview.clone(), quota_bytes);
+                            view.state
+                                .install_compare(path.clone(), info.clone(), prepared);
+                            view.compare_pending = None;
+                            view.compare_error = None;
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !installed {
+                        return;
+                    }
+                    let info_for_prepare = info.clone();
+                    let prepared = cx
+                        .background_executor()
+                        .spawn(async move {
+                            cache
+                                .prepare(
+                                    &prep_path,
+                                    &info_for_prepare,
+                                    &fingerprint,
+                                    Some(&preview),
+                                    profile,
+                                )
+                                .map_err(|err| err.to_string())
+                        })
+                        .await;
+                    this.update(cx, |view, cx| {
+                        if view.compare_epoch != epoch {
+                            return;
+                        }
+                        match prepared {
+                            Ok(prepared) => {
+                                view.state.install_compare(path, info, prepared);
+                                view.compare_error = None;
+                                cx.notify();
+                            }
+                            Err(err) => {
+                                view.compare_error = Some(err);
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .ok();
+                }
+                Err(err) => {
+                    this.update(cx, |view, cx| {
+                        if view.compare_epoch != epoch {
+                            return;
+                        }
+                        view.compare_pending = None;
+                        view.compare_error = Some(err);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        });
+        task.detach();
+    }
+
+    /// Computes the core pixel-diff summary (count + bounding box) for the
+    /// compare badge on the background executor when the highlight is on.
+    /// `peekaboo compare` / MCP `compare_images` return the same numbers as JSON.
+    fn ensure_compare_summary(&mut self, cx: &mut Context<Self>) {
+        if !self.state.compare_diff()
+            || !self.state.compare_ready()
+            || self.compare_diff_inflight
+            || self.compare_diff_summary.is_some()
+            || self.compare_diff_error.is_some()
+        {
+            return;
+        }
+        let (Some(a_info), Some(b_path)) = (
+            self.state.info.clone(),
+            self.state.compare_path().map(Path::to_path_buf),
+        ) else {
+            return;
+        };
+        let a_path = PathBuf::from(&a_info.path);
+        let profile = self.state.profile;
+        self.compare_diff_inflight = true;
+        self.compare_diff_epoch = self.compare_diff_epoch.wrapping_add(1);
+        let epoch = self.compare_diff_epoch;
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    peekaboo_core::compare_images_region_with_profile(
+                        &a_path, &b_path, None, profile,
+                    )
+                    .map_err(|err| err.to_string())
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.compare_diff_epoch != epoch {
+                    return;
+                }
+                view.compare_diff_inflight = false;
+                match result {
+                    Ok(value) => {
+                        view.compare_diff_summary = Some(CompareSummary::from_result(&value))
+                    }
+                    Err(err) => view.compare_diff_error = Some(err.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
     /// Toggles the settings dialog (UX-02).
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
@@ -1483,6 +1803,14 @@ impl ShellView {
                 }
                 return;
             }
+            Command::ToggleCompare => {
+                self.toggle_compare(cx);
+                return;
+            }
+            Command::CycleCompareB => {
+                self.cycle_compare_b(cx);
+                return;
+            }
             _ => {}
         }
         if command == Command::Dismiss {
@@ -1540,6 +1868,16 @@ impl ShellView {
             return;
         }
         if self.state.apply(command) {
+            if command == Command::ToggleCompareDiff {
+                if self.state.compare_diff() {
+                    self.ensure_compare_summary(cx);
+                } else {
+                    self.compare_diff_summary = None;
+                    self.compare_diff_error = None;
+                    self.compare_diff_inflight = false;
+                    self.compare_diff_epoch = self.compare_diff_epoch.wrapping_add(1);
+                }
+            }
             if command == Command::ClearEdits {
                 self.edit_message = Some(format!(
                     "已清除全部编辑 · 按 Z 或 {}Z 撤销",
@@ -1637,6 +1975,19 @@ impl ShellView {
         self.open_epoch = self.open_epoch.wrapping_add(1);
         let epoch = self.open_epoch;
         self.frame_count = None;
+        // A new primary image invalidates the cached core diff summary; if it is
+        // the same file as B, drop the comparison rather than comparing a file to itself.
+        self.compare_diff_summary = None;
+        self.compare_diff_error = None;
+        self.compare_diff_inflight = false;
+        self.compare_diff_epoch = self.compare_diff_epoch.wrapping_add(1);
+        if self
+            .state
+            .compare_path()
+            .is_some_and(|b| same_path(b, &path))
+        {
+            self.clear_compare_state();
+        }
         #[cfg(target_os = "macos")]
         self.spawn_frame_count(path.clone(), epoch, cx);
         self.reset_ocr();
@@ -3334,6 +3685,21 @@ impl ShellView {
                 return;
             }
         }
+        // Shift+← / Shift+→ operate the A/B split slider (VIEW-03); plain arrows
+        // still pan both sides in synchrony.
+        if mods.shift && !mods.platform && !mods.control && !mods.alt {
+            match event.keystroke.key.as_str() {
+                "left" => {
+                    self.dispatch(Command::CompareSplitLeft, window, cx);
+                    return;
+                }
+                "right" => {
+                    self.dispatch(Command::CompareSplitRight, window, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if let Some(command) = Command::from_bare_key(
             event.keystroke.key.as_str(),
             event.keystroke.key_char.as_deref(),
@@ -3371,6 +3737,25 @@ impl ShellView {
             // Click on the surrounding chrome area in edit mode neither pans nor draws.
             return;
         }
+        // A/B split slider: grab within 8 logical px of the divider (VIEW-03).
+        if self.state.compare_active()
+            && self.state.compare_mode() == CompareMode::Split
+            && self.state.compare_ready()
+        {
+            let scale = self.canvas_scale.max(0.01);
+            let logical_x = event.position.x.to_f64() as f32 - self.canvas_origin_x;
+            let logical_w = self.canvas_fb_w as f32 / scale;
+            let divider_x = split_x(self.canvas_fb_w, self.state.compare_split()) as f32 / scale;
+            if (logical_x - divider_x).abs() <= 8.0 {
+                self.compare_drag = true;
+                self.drag_last = None;
+                self.state
+                    .set_compare_split(split_fraction_from_x(logical_x, logical_w));
+                self.paint_dirty(window, cx);
+                cx.notify();
+                return;
+            }
+        }
         // Double-click toggles fit ↔ 1:1 (ZOOM-01), anchored at the click point.
         if event.button == MouseButton::Left
             && event.click_count >= 2
@@ -3395,10 +3780,20 @@ impl ShellView {
     fn on_window_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.last_mouse_position = Some(event.position);
+        if self.compare_drag {
+            let scale = self.canvas_scale.max(0.01);
+            let logical_x = event.position.x.to_f64() as f32 - self.canvas_origin_x;
+            let logical_w = self.canvas_fb_w as f32 / scale;
+            self.state
+                .set_compare_split(split_fraction_from_x(logical_x, logical_w));
+            self.paint_dirty(window, cx);
+            cx.notify();
+            return;
+        }
         if self.magnifier_on && self.refresh_magnifier() {
             cx.notify();
         }
@@ -3477,6 +3872,7 @@ impl ShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.compare_drag = false;
         if let Some(start) = self.edit_drag_start.take() {
             let end = self.window_to_fb(event.position, true).unwrap_or(start);
             let selection = self
@@ -5679,6 +6075,12 @@ impl ShellView {
             self.cancel_edit_tool(cx);
             return;
         }
+        if self.state.compare_active() {
+            self.clear_compare_state();
+            self.paint_dirty(window, cx);
+            cx.notify();
+            return;
+        }
         if self.magnifier_on || self.minimap_on {
             self.magnifier_on = false;
             self.minimap_on = false;
@@ -6670,6 +7072,115 @@ impl ShellView {
             );
         }
 
+        // VIEW-03: A/B comparison badge, split slider handle and keyboard hint.
+        if inspect_visible && (self.state.compare_active() || self.compare_error.is_some()) {
+            let config = self.state.compare_config();
+            let label = if let Some(err) = &self.compare_error {
+                format!("A/B 对比：{err}")
+            } else if self.compare_pending.is_some() || !self.state.compare_ready() {
+                "A/B 对比 · 正在载入 B…".to_string()
+            } else {
+                let mut text = format!("A/B 对比 · 左 A 右 B · {}", config.mode.label());
+                if let Some(b_info) = self.state.compare_info() {
+                    let a_dims = self
+                        .state
+                        .info
+                        .as_ref()
+                        .map(|info| (info.width, info.height));
+                    if a_dims != Some((b_info.width, b_info.height)) {
+                        text.push_str(&format!(
+                            " · 尺寸 {}×{} / {}×{}",
+                            a_dims.map_or(0, |d| d.0),
+                            a_dims.map_or(0, |d| d.1),
+                            b_info.width,
+                            b_info.height
+                        ));
+                    }
+                }
+                if config.mode == CompareMode::Split {
+                    text.push_str(&format!(" {}%", (config.split * 100.0).round() as i32));
+                }
+                if config.diff {
+                    if let Some(summary) = &self.compare_diff_summary {
+                        text.push_str(&format!(" · {}", summary.label()));
+                    } else if let Some(err) = &self.compare_diff_error {
+                        text.push_str(&format!(" · 差异统计失败：{err}"));
+                    } else {
+                        text.push_str(" · 正在统计差异…");
+                    }
+                } else {
+                    text.push_str(" · D 差异高亮");
+                }
+                text
+            };
+            canvas = canvas.child(
+                div()
+                    .absolute()
+                    .top(px(theme::CANVAS_OVERLAY_INSET))
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(theme::SPACE_2))
+                            .h(px(theme::CONTROL_MD))
+                            .px(px(theme::SPACE_3))
+                            .rounded_md()
+                            .bg(rgb(theme::BG_PANEL))
+                            .border_1()
+                            .border_color(rgb(theme::BORDER_STRONG))
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .child(label)
+                            .child(
+                                div()
+                                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                                    .child("⇧D 布局 · ⇧←/→ 分割线 · A 退出"),
+                            ),
+                    ),
+            );
+            if self.state.compare_active()
+                && config.mode == CompareMode::Split
+                && self.compare_error.is_none()
+            {
+                let scale = self.canvas_scale.max(0.01);
+                let logical_h = self.canvas_fb_h as f32 / scale;
+                let x = split_x(self.canvas_fb_w, config.split) as f32 / scale;
+                canvas = canvas
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(x - theme::COMPARE_SPLIT_LINE_WIDTH * 0.5))
+                            .top(px(0.0))
+                            .w(px(theme::COMPARE_SPLIT_LINE_WIDTH))
+                            .h(px(logical_h))
+                            .bg(rgb(theme::ACCENT)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(x - theme::COMPARE_SPLIT_HANDLE_W * 0.5))
+                            .top(px(
+                                ((logical_h - theme::COMPARE_SPLIT_HANDLE_H) * 0.5).max(0.0)
+                            ))
+                            .w(px(theme::COMPARE_SPLIT_HANDLE_W))
+                            .h(px(theme::COMPARE_SPLIT_HANDLE_H))
+                            .rounded_full()
+                            .bg(rgb(theme::ACCENT))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(theme::BG_CANVAS))
+                            .child("↔"),
+                    );
+            }
+        }
+
         // VIEW-02: channel badge so an isolated channel is never mistaken for a broken image.
         if inspect_visible && self.state.channel().is_isolated() {
             canvas = canvas.child(
@@ -6729,7 +7240,7 @@ impl ShellView {
                 Some(EditTool::Redact(RedactColor::White)) => format!(
                     "白条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · {undo_hint}"
                 ),
-                None => "空格适应 · 1 原尺寸 · R 旋转 · C 裁剪 · M 马赛克 · B 黑条 · L 放大镜 · O 小地图 · V 通道 · Tab 详情 · Esc 隐藏提示"
+                None => "空格适应 · 1 原尺寸 · R 旋转 · C 裁剪 · M 马赛克 · B 黑条 · L 放大镜 · O 小地图 · V 通道 · A 对比 · Tab 详情 · Esc 隐藏提示"
                     .to_string(),
             };
             let hint_left = if minimap_visible {
@@ -7451,6 +7962,15 @@ impl Render for ShellView {
             self.request_open(path, cx);
         }
         self.start_initial_prepared(cx);
+        if self.compare_launch.path.is_some()
+            && self.state.has_image()
+            && !self.state.compare_active()
+            && self.compare_pending.is_none()
+            && let Some(path) = self.compare_launch.path.take()
+        {
+            self.start_compare(path, cx);
+        }
+        self.ensure_compare_summary(cx);
         // Sync immersive state when fullscreen was toggled outside our shortcuts
         // (green traffic light / macOS Esc), ignoring transient animation frames.
         if let Some(toggled_at) = self.immersive_toggle_at
