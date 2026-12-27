@@ -5,6 +5,7 @@ pub mod batch;
 pub mod browse;
 pub mod cache;
 pub mod cache_policy;
+pub mod color;
 pub mod decode;
 pub mod edit;
 pub mod exif;
@@ -33,7 +34,8 @@ pub(crate) mod test_support;
 pub use analysis::{
     ColorSample, CompareResult, PixelDiff, compare_images, compare_images_region_with_profile,
     compare_images_with_profile, compare_images_with_quota, pick_color,
-    pick_color_region_with_profile, pick_color_with_profile, pick_color_with_quota,
+    pick_color_region_with_color_space, pick_color_region_with_profile,
+    pick_color_region_with_quota_and_color_space, pick_color_with_profile, pick_color_with_quota,
 };
 pub use browse::{
     BrowseContext, BrowseFilter, BrowseGroup, BrowseItem, BrowseModel, BrowseView, DEFAULT_CELL_H,
@@ -49,6 +51,10 @@ pub use cache_policy::{
     DEFAULT_TILES_CAP_BYTES, THUMBS_DIR, cache_root, cache_stats, disk_thumbnail_path,
     enforce_budgets, enforce_tiles_budget, purge_cache, safe_thumb_key, write_disk_thumbnail,
 };
+pub use color::{
+    ColorSpace, IccProfileInfo, MAX_ICC_BYTES, MAX_ICC_TAG_BYTES, SrgbTransform, ToneCurve,
+    color_info_from_header, extract_icc_from_header, parse_icc,
+};
 pub use decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 pub use edit::{
     ADJUST_MAX, ADJUST_MIN, Adjust, AdjustLut, EditError, EditOp, EditRect, EditStack, EditedImage,
@@ -61,9 +67,10 @@ pub use formats::{
 };
 pub use histogram::{
     GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, HISTOGRAM_BINS, Histogram, histogram_file,
-    histogram_file_region_with_profile, histogram_file_with_profile, histogram_file_with_quota,
-    histogram_file_with_stride, histogram_from_tiles, histogram_from_tiles_region, histogram_tiles,
-    histogram_tiles_region, histogram_tiles_sampled,
+    histogram_file_region_with_color_space, histogram_file_region_with_profile,
+    histogram_file_region_with_quota_and_color_space, histogram_file_with_profile,
+    histogram_file_with_quota, histogram_file_with_stride, histogram_from_tiles,
+    histogram_from_tiles_region, histogram_tiles, histogram_tiles_region, histogram_tiles_sampled,
 };
 pub use index::{
     Collection, DEFAULT_INDEX_FILE, GROUP_UNKNOWN, GROUP_UNTAGGED, Group, GroupAxis, GroupOverlays,

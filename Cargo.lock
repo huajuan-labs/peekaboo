@@ -3271,6 +3271,7 @@ name = "peekaboo-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "flate2",
  "image",
  "peekaboo-core",
  "peekaboo-mcp",
@@ -3283,6 +3284,7 @@ dependencies = [
 name = "peekaboo-core"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "image",
  "memmap2",
  "png 0.18.1",

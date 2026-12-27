@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-# Cross-surface parity tests (INF-09) compare CLI JSON against MCP tool output.
+flate2.workspace = true
+# Cross-surface parity tests (INF-09, M3-04) compare CLI JSON against MCP tool output.
 peekaboo-mcp = { path = "../peekaboo-mcp" }
 

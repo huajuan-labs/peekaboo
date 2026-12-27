@@ -6460,6 +6460,31 @@ impl ShellView {
                     if let Some(bits) = v1.color.bits_per_channel {
                         body = body.child(info_row("位深", format!("{bits} bit/ch")));
                     }
+                    if v1.color.icc_present == Some(true) {
+                        body = body.child(info_row(
+                            "色彩空间",
+                            format!(
+                                "{}{}{}",
+                                v1.color.space.as_deref().unwrap_or("ICC"),
+                                if v1.color.wide_gamut == Some(true) {
+                                    " · 广色域"
+                                } else {
+                                    ""
+                                },
+                                if v1.color.hdr == Some(true) {
+                                    " · HDR"
+                                } else {
+                                    ""
+                                }
+                            ),
+                        ));
+                        if let Some(name) = &v1.color.icc_name {
+                            body = body.child(info_row("ICC", name.clone()));
+                        }
+                        if let Some(transfer) = &v1.color.transfer {
+                            body = body.child(info_row("传递函数", transfer.clone()));
+                        }
+                    }
                     if let Some(orientation) = v1.orientation {
                         body = body.child(info_row("方向", format!("EXIF {orientation}")));
                     }

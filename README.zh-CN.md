@@ -93,7 +93,7 @@ cargo build --release
 }
 ```
 
-内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL 和常见相机 RAW 特征，并报告各格式的支持能力状态；HEIC/AVIF/JXL 的像素解码由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07，解码输出为 PNG）。EXIF 方向（1–8）已归一化（M1-20）；完整的色彩管理（ICC）仍在推进中。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
+内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL 和常见相机 RAW 特征，并报告各格式的支持能力状态；HEIC/AVIF/JXL 的像素解码由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07，解码输出为 PNG）。EXIF 方向（1–8）已归一化（M1-20）；内嵌 ICC 配置从文件头解析用于 `color` 元数据与矩阵 + TRC 配置的 `--color-space srgb` 归一化（M3-04），完整的 ICC/HDR 显示变换仍在推进（M3-09）。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
 
 macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占用均可按可复现命令测量；数值表、门槛、冲刺目标与优化日志见 [BENCHMARKS.md](docs/BENCHMARKS.md)，v0.1.0 冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json)。
 
@@ -120,7 +120,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 
 - **GUI 原图导入状态：** 任意 JPEG/PNG 文件已通过有界导入管线直接打开（M1-18），包含 EXIF 方向归一化与先预览后瓦片；HEIC/HEIF、AVIF、JPEG XL 与 RAW 仍需显式安装本地 `codec` 扩展包或暂不支持，`--cache-dir` 预切瓦片目录仍然可用。详见 [docs/CLI.md](docs/CLI.md)、[docs/CODECS.md](docs/CODECS.md) 与 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ingest-pipeline)。
 - **平台覆盖：** Linux GUI 仍是占位 stub（M1-17）；macOS 与 Windows 的 GPUI 外壳已可用，但各平台内存与启动未达标项均如实列于 [BENCHMARKS.md](docs/BENCHMARKS.md)。Windows 精确式触控板捏合走 Ctrl+滚轮子类路径，尚未在实体硬件上确认。
-- **色彩管理：** 尚未实现 ICC/HDR 显示变换与完整 sRGB 归一化（M3-04、M3-09）；色彩空间字段与未管理图像标记正在推进。
+- **色彩管理：** 已实现仅读文件头的 ICC 元数据解析与矩阵 + TRC 配置（sRGB、Display P3、Adobe RGB）的 sRGB 归一化（M3-04）；不支持的配置返回 `color_unmanaged: true` 而非错误数值。完整的 ICC/HDR 显示变换与渲染意图处理仍未完成（M3-09）。
 - **浏览与编辑：** GUI 定位为查看器，编辑为非破坏性并导出副本；二维缩略图墙、放大镜/小地图、A/B 对比与全局虚拟集合界面仍在 [ROADMAP.md](ROADMAP.md) 与 [docs/VIEWING.md](docs/VIEWING.md) 中开放。
 
 ## 文档索引

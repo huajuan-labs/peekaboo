@@ -3,8 +3,9 @@
 //!
 //! Versioning rule: adding fields bumps the minor version (`1.1`, `1.2`, …); removing or
 //! renaming fields bumps the major version (`2.0`) and is listed in `CHANGELOG.md`.
-//! Field names are stable within a major version. The colour block is part of v1 even
-//! while ICC/HDR fields still report `null` until M3-04 populates them.
+//! Field names are stable within a major version. The colour block is part of v1 and is
+//! populated from header-only ICC metadata (M3-04); fields stay `null` when a file has
+//! no embedded profile or the profile's property is absent.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -13,6 +14,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
+use crate::color::color_info_from_header;
 use crate::decode::{DecodeError, DecodeLimits};
 use crate::exif::{self, ExifData};
 use crate::formats::sniff_path;
@@ -39,17 +41,17 @@ pub struct DimensionsV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColorInfoV1 {
-    /// Colour space name; `null` until M3-04 populates it.
+    /// Colour space name from the embedded ICC profile (`null` when untagged).
     pub space: Option<String>,
-    /// Whether an embedded ICC profile was detected; `null` until M3-04.
+    /// Whether an embedded ICC profile was detected within the bounded header.
     pub icc_present: Option<bool>,
-    /// Embedded ICC profile description; `null` until M3-04.
+    /// Embedded ICC profile description (ICC v2 `desc` or v4 `mluc`).
     pub icc_name: Option<String>,
-    /// Wide-gamut flag; `null` until M3-04.
+    /// Wide-gamut flag derived from the profile description.
     pub wide_gamut: Option<bool>,
-    /// HDR flag; `null` until M3-04.
+    /// HDR flag derived from the profile description / transfer curve.
     pub hdr: Option<bool>,
-    /// Transfer function label; `null` until M3-04.
+    /// Transfer function label derived from the profile's TRC tag.
     pub transfer: Option<String>,
     /// Bits per channel derived from the header's colour type.
     pub bits_per_channel: Option<u32>,
@@ -171,6 +173,7 @@ fn exif_tag(data: &ExifData, tag: u16) -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 pub fn image_info_v1_from_parts(
     path: &Path,
+    header: &[u8],
     format: String,
     raw_width: u32,
     raw_height: u32,
@@ -190,7 +193,7 @@ pub fn image_info_v1_from_parts(
         let capture_time = exif_tag(data, 0x9003).or_else(|| exif_tag(data, 0x0132));
         let make = exif_tag(data, 0x010F);
         let model = exif_tag(data, 0x0110);
-        let orientation = data.orientation_value();
+        let orientation = data.orientation_u16();
         if capture_time.is_none() && make.is_none() && model.is_none() && orientation.is_none() {
             return None;
         }
@@ -216,15 +219,7 @@ pub fn image_info_v1_from_parts(
             },
         },
         orientation,
-        color: ColorInfoV1 {
-            space: None,
-            icc_present: None,
-            icc_name: None,
-            wide_gamut: None,
-            hdr: None,
-            transfer: None,
-            bits_per_channel: bits_per_channel(color_type),
-        },
+        color: color_info_from_header(header, bits_per_channel(color_type)),
         alpha: has_alpha(color_type),
         frames: FramesV1 {
             count: 1,
@@ -258,9 +253,10 @@ pub fn image_info_v1_limited(
         None if truncated => exif::read_exif(path).ok().flatten(),
         None => None,
     };
-    let orientation = exif_data.as_ref().and_then(ExifData::orientation_value);
+    let orientation = exif_data.as_ref().and_then(ExifData::orientation_u16);
     Ok(image_info_v1_from_parts(
         path,
+        &header,
         format,
         raw_width,
         raw_height,
@@ -310,6 +306,7 @@ mod tests {
         };
         let info = image_info_v1_from_parts(
             Path::new("photo.jpg"),
+            &[],
             "Jpeg".into(),
             4000,
             3000,
@@ -342,12 +339,14 @@ mod tests {
         assert_eq!(info.exif.as_ref().unwrap().make.as_deref(), Some("Acme"));
         assert_eq!(info.exif.as_ref().unwrap().orientation, Some(6));
         assert!(info.color.space.is_none());
+        assert_eq!(info.color.icc_present, Some(false));
     }
 
     #[test]
     fn color_type_derives_alpha_and_bits() {
         let info = image_info_v1_from_parts(
             Path::new("a.png"),
+            &[],
             "Png".into(),
             10,
             20,

@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::ImageInfo;
 use crate::Profile;
+use crate::color::{ColorSpace, SrgbTransform, read_header};
 use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 use crate::quota::QuotaManager;
 use crate::region::{Region, RegionError};
@@ -74,6 +75,12 @@ pub struct ColorSample {
     pub b: u8,
     pub a: u8,
     pub hex: String,
+    /// Colour space of `r`/`g`/`b`/`hex`: `raw` by default, or the normalised space
+    /// (`srgb`, `display-p3`, `adobe-rgb`, `rgb-icc`, `unmanaged`) under `--color-space srgb`.
+    pub color_space: String,
+    /// True when `--color-space srgb` was requested but the profile is unsupported, so the
+    /// raw values were returned unchanged rather than guessed.
+    pub color_unmanaged: bool,
 }
 
 fn accumulate_rgba_diff(
@@ -337,8 +344,19 @@ pub fn pick_color_with_profile(
     .map_err(|e| ProfileError::wrap(profile, e))
 }
 
-fn sample_from_rgba_pixel(px: &[u8], x: u32, y: u32, region: Region) -> ColorSample {
+fn sample_from_rgba_pixel(
+    px: &[u8],
+    x: u32,
+    y: u32,
+    region: Region,
+    color_space: &ColorSpace,
+    transform: Option<&SrgbTransform>,
+) -> ColorSample {
     let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
+    let (r, g, b) = match transform {
+        Some(t) => t.convert_rgba8(r, g, b),
+        None => (r, g, b),
+    };
     ColorSample {
         x,
         y,
@@ -348,6 +366,13 @@ fn sample_from_rgba_pixel(px: &[u8], x: u32, y: u32, region: Region) -> ColorSam
         b,
         a,
         hex: format!("#{r:02x}{g:02x}{b:02x}"),
+        color_space: match color_space {
+            ColorSpace::Raw => "raw".to_string(),
+            ColorSpace::Srgb => transform
+                .map(|t| t.color_space.clone())
+                .unwrap_or_else(|| "srgb".to_string()),
+        },
+        color_unmanaged: transform.is_some_and(|t| t.color_unmanaged),
     }
 }
 
@@ -375,13 +400,26 @@ pub fn pick_color_region_with_profile(
     region: Option<Region>,
     profile: Profile,
 ) -> Result<ColorSample, Box<dyn Error>> {
-    pick_color_region_with_quota(
+    pick_color_region_with_color_space(path, x, y, region, profile, ColorSpace::Raw)
+}
+
+/// [`pick_color_region_with_profile`] with explicit `color_space` (`raw` or `srgb`, M3-04).
+pub fn pick_color_region_with_color_space(
+    path: &Path,
+    x: u32,
+    y: u32,
+    region: Option<Region>,
+    profile: Profile,
+    color_space: ColorSpace,
+) -> Result<ColorSample, Box<dyn Error>> {
+    pick_color_region_with_quota_and_color_space(
         path,
         x,
         y,
         region,
         DecodeLimits::for_profile(profile),
         &QuotaManager::new(profile),
+        color_space,
     )
     .map_err(|e| ProfileError::wrap(profile, e))
 }
@@ -395,6 +433,23 @@ pub fn pick_color_region_with_quota(
     limits: DecodeLimits,
     quota: &QuotaManager,
 ) -> Result<ColorSample, Box<dyn Error>> {
+    pick_color_region_with_quota_and_color_space(path, x, y, region, limits, quota, ColorSpace::Raw)
+}
+
+/// [`pick_color_region_with_quota`] with explicit `color_space` (M3-04).
+pub fn pick_color_region_with_quota_and_color_space(
+    path: &Path,
+    x: u32,
+    y: u32,
+    region: Option<Region>,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+    color_space: ColorSpace,
+) -> Result<ColorSample, Box<dyn Error>> {
+    let transform = match color_space {
+        ColorSpace::Raw => None,
+        ColorSpace::Srgb => read_header(path).map(|header| SrgbTransform::from_header(&header)),
+    };
     let info = inspect_limited(path, limits)?;
     let eff = region.unwrap_or_else(|| Region::full(info.width, info.height));
     eff.validate(info.width, info.height)?;
@@ -432,7 +487,14 @@ pub fn pick_color_region_with_quota(
         })?;
         let local_row = (y - current_row) as usize;
         let start = local_row * row_bytes + x as usize * 4;
-        return Ok(sample_from_rgba_pixel(&band[start..start + 4], x, y, eff));
+        return Ok(sample_from_rgba_pixel(
+            &band[start..start + 4],
+            x,
+            y,
+            eff,
+            &color_space,
+            transform.as_ref(),
+        ));
     }
 
     // Interlaced PNG / progressive JPEG fallback: still bounded by DecodeLimits.
@@ -443,6 +505,8 @@ pub fn pick_color_region_with_quota(
         x,
         y,
         eff,
+        &color_space,
+        transform.as_ref(),
     ))
 }
 

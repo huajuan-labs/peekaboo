@@ -32,9 +32,9 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `formats` | yes | built-in and optional format capability report for the host platform (`core::format_capabilities`) |
 | `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
 | `compare_images` | yes | metadata differences + pixel diff when dimensions match; optional `region` (`{x,y,w,h}`) scopes the diff and `profile` picks limits (`core::compare_images_region_with_profile`) |
-| `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache; optional `region` must contain the point, `profile` optional (`core::pick_color_region_with_profile`) |
+| `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache; optional `region` must contain the point, `profile` and `color_space` (`raw` default / `srgb`) optional (`core::pick_color_region_with_color_space`) |
 | `exif` | yes | EXIF entries from JPEG APP1 header without pixel decode; empty `entries` when absent/non-JPEG (`core::read_exif`) |
-| `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile` (`core::histogram_file_region_with_profile`) |
+| `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile`/`color_space` (`core::histogram_file_region_with_color_space`) |
 | `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed, and is omitted from `tools/list` and refused with `pack_quarantined` while crash-loop quarantine is active |
 | `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
@@ -55,10 +55,14 @@ one canonical header-only object defined in `peekaboo-core::info_schema`
 (`peekaboo-image-info-v1`, version `1`): `schema_version`, `path`, `format`,
 `dimensions {raw, display}`, `orientation`, `color {space, icc_present, icc_name, wide_gamut,
 hdr, transfer, bits_per_channel}`, `alpha`, `frames {count, loop}`, `dpi`, `exif` subset and
-`fingerprint {size, mtime_ns}`. The `color` block is part of v1 even while ICC/HDR fields
-report `null` until M3-04 populates them. The full field table and JSON example are in
-[CLI.md](CLI.md#image-info-schema-v1); `crates/peekaboo-cli/tests/info_schema_parity.rs` fails
-on any key or value drift between CLI, MCP and index L1.
+`fingerprint {size, mtime_ns}`. The `color` block is populated from header-only ICC metadata
+(PNG `iCCP` / JPEG `APP2`, ICC v2 `desc` and v4 `mluc`), with `null` fields when untagged or
+absent (M3-04). `pick_color` and `histogram` accept `color_space: "raw" | "srgb"`; `srgb`
+normalises matrix + TRC profiles (sRGB, Display P3, Adobe RGB) and sets `color_unmanaged: true`
+on unsupported profiles instead of returning wrong numbers. The full field table and JSON
+example are in [CLI.md](CLI.md#image-info-schema-v1);
+`crates/peekaboo-cli/tests/info_schema_parity.rs` fails on any key or value drift between CLI,
+MCP and index L1.
 
 **Versioning rule:** adding fields bumps the minor version (`1.1`, `1.2`, …); removing or
 renaming fields bumps the major version (`2.0`) and is listed in [CHANGELOG.md](../CHANGELOG.md).

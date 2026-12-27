@@ -1375,11 +1375,12 @@ fn read_l1(
         .as_ref()
         .map(ExifData::orientation)
         .unwrap_or(Orientation::NoTransforms);
-    let raw_orientation = exif_data.as_ref().and_then(ExifData::orientation_value);
+    let raw_orientation = exif_data.as_ref().and_then(ExifData::orientation_u16);
     match parse_header(header, limits) {
         Ok((format, raw_width, raw_height, color_type)) => {
             let info_v1 = image_info_v1_from_parts(
                 path,
+                header,
                 format.clone(),
                 raw_width,
                 raw_height,
