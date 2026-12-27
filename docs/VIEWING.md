@@ -35,7 +35,7 @@ Two rules cut across all five:
 | Zoom / pan / rotate / fit / 1:1 | yes | — (view state, see §4) | — |
 | EXIF | up to 12 rows | `exif` | `exif` |
 | Histogram | lazy sampled sidebar histogram (4 × 32 buckets, `approximate` caption), exact via CLI/MCP | `histogram` (exact default) | `histogram` (exact default) |
-| Pick a pixel | no | `pick-color --at X,Y` | `pick_color` |
+| Pick a pixel | magnifier hover readout (`L`): source coordinate, `#rrggbb` and RGBA at 10 logical px per source pixel with pixel grid | `pick-color --at X,Y`; `inspect --at X,Y` | `pick_color`; `inspect` |
 | Compare two images | no | `compare` | `compare_images` |
 | Region / ROI reads | no | `compare` / `pick-color` / `histogram` / `thumb` `--region X,Y,W,H` | `compare_images` / `pick_color` / `histogram` / `thumbnail` `region` |
 | Settings dialog (strip, sidebar, scroll mode, scan scope, grouping, recent, associations) | yes (设置 button, ⌘, or `,`) | launch overrides `--strip` / `--wheel` / `--scope` / `--grouping`; persisted in `preferences.json` | — |
@@ -46,7 +46,7 @@ Two rules cut across all five:
 | Bounded cached scan scopes (UX-07) | titlebar 当前文件夹 / 递归子目录 / 全盘图库 switch restores cached sorted path lists (LRU ≤ 4 entries, ≤ 2 MiB) without re-enumeration or `mdfind`; Spotlight results reused for 60 s with a persistent 刷新 / 重新扫描 action; genuinely new scans show `正在扫描…<scope>` while the open image, zoom and pan stay untouched; stale async results discarded via `strip_epoch` | — (local path-list cache; no daemon or index) | — |
 | OCR | no | `pack run ocr` | `ocr` (sidecar) |
 | Batch convert / rename / resize | no | `batch` (dry-run default) | opt-in `convert`, `rename`, `batch` (`--allow-writes`) |
-| Magnifier, pixel grid, minimap, channels | no | no | no |
+| Magnifier, pixel grid, minimap, channels | yes, all off by default: magnifier (`L`) with pixel grid and coordinate / RGBA readout, minimap (`O`) with viewport rectangle and click-to-jump, channel cycle (`V`) RGB → R → G → B → alpha → luma over tiles only | `inspect --at X,Y [--size N] [--channel rgb\|r\|g\|b\|a\|luma] [--region X,Y,W,H]` | `inspect` |
 | A/B or slider comparison | no | `compare` (numbers only) | `compare_images` (numbers only) |
 | Ruler, palette, region statistics | no | no | no |
 | Colour management (ICC / HDR) | no | no | no |
@@ -110,6 +110,8 @@ Recommendation: **A**, with B as a later convenience. It keeps "no daemon, no ne
 | `VIEW-04` | Region (ROI) parameter across read commands and MCP tools | cli | P1 | M1-19 |
 | `VIEW-05` | Shared view state between human and agent (transport decision + get/set) | mcp | P1 | M1-18, VIEW-01 |
 | `VIEW-06` | Measurement and sampling: ruler, palette, region statistics, diff export | core | P2 | M1-19 |
+
+**VIEW-02 status (implemented):** `core::inspect` holds the pure channel-isolation (`Channel`, `isolate_pixel`, `isolate_rect_in_place`, `luma_u8`), magnifier sampling (`sample_grid` through `TileCache::with_tile`, overview fallback while tiles prepare, `magnifier_window`, `magnifier_patch`) and minimap layout (`minimap_layout`, click-to-jump `box_to_image`, `viewport_rect`) code. The GUI overlays are off by default with discoverable shortcuts (`L` magnifier, `O` minimap, `V` channel cycle) listed in the sidebar and `?` hint; the channel view isolates in place over the dirty framebuffer rect rendered from tiles (no full-frame allocation) and shows an on-canvas channel badge; the minimap raster is bounded by `MINIMAP_MAX_EDGE` (192 px). The parity row above is backed by CLI `peekaboo inspect` and MCP `inspect`, which return the same grid, centre pixel, isolated value and structured `invalid_argument` errors.
 
 Deliberately **not** registered here, to avoid duplicating existing work: the image-to-tile ingest pipeline (M1-18), streaming agent reads (M1-19), EXIF orientation (M1-20), lazy histogram (M1-21), GPU upload churn (M1-22), window-before-load (M1-23), MCP parity for existing commands (M2-14), ICC/HDR (M3-04), extra codecs (M3-05), AI packs (M4-02 / M4-03).
 

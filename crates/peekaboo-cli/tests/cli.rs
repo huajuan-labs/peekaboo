@@ -874,6 +874,166 @@ fn histogram_emits_channels_buckets_stride_and_structured_errors() {
 }
 
 #[test]
+fn inspect_emits_magnifier_grid_channel_isolation_and_structured_errors() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-inspect-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("grid.png");
+    let mut img = image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]));
+    img.put_pixel(3, 4, image::Rgba([100, 150, 200, 128]));
+    img.save(&png).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    // Default: 15 px grid clipped to the 8x8 image (whole image), centre pixel reported with hex.
+    let out = Command::new(bin)
+        .args(["inspect", png.to_str().unwrap(), "--at", "3,4"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {:?}", out.stderr);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["image"]["width"], 8);
+    assert_eq!(v["image"]["height"], 8);
+    assert_eq!(v["channel"], "rgb");
+    assert_eq!(v["at"]["x"], 3);
+    assert_eq!(v["at"]["y"], 4);
+    assert_eq!(v["grid"]["width"], 8);
+    assert_eq!(v["grid"]["height"], 8);
+    assert_eq!(v["pixel"]["rgba"], json!([100, 150, 200, 128]));
+    assert_eq!(v["pixel"]["hex"], "#6496c8");
+    assert_eq!(v["pixel"]["isolated"], json!([100, 150, 200, 128]));
+    assert_eq!(v["pixels"].as_array().unwrap().len(), 64);
+    assert_eq!(v["pixels"][4 * 8 + 3], json!([100, 150, 200, 128]));
+
+    // Channel isolation: r shows the red channel as grey in pixels and pixel.isolated.
+    let red = Command::new(bin)
+        .args([
+            "inspect",
+            png.to_str().unwrap(),
+            "--at",
+            "3,4",
+            "--size",
+            "3",
+            "--channel",
+            "r",
+        ])
+        .output()
+        .unwrap();
+    assert!(red.status.success(), "stderr: {:?}", red.stderr);
+    let r: Value = serde_json::from_slice(&red.stdout).unwrap();
+    assert_eq!(r["channel"], "r");
+    assert_eq!(r["grid"]["width"], 3);
+    assert_eq!(r["grid"]["height"], 3);
+    assert_eq!(r["pixel"]["rgba"], json!([100, 150, 200, 128]));
+    assert_eq!(r["pixel"]["isolated"], json!([100, 100, 100, 255]));
+    assert_eq!(r["pixels"].as_array().unwrap().len(), 9);
+    assert_eq!(r["pixels"][4], json!([100, 100, 100, 255]));
+    assert_eq!(r["pixels"][0], json!([10, 10, 10, 255]));
+
+    // Luma uses the histogram's integer Rec.601 formula.
+    let luma = Command::new(bin)
+        .args([
+            "inspect",
+            png.to_str().unwrap(),
+            "--at",
+            "3,4",
+            "--size",
+            "1",
+            "--channel",
+            "luma",
+        ])
+        .output()
+        .unwrap();
+    assert!(luma.status.success(), "stderr: {:?}", luma.stderr);
+    let l: Value = serde_json::from_slice(&luma.stdout).unwrap();
+    let y = (299 * 100 + 587 * 150 + 114 * 200) / 1000;
+    assert_eq!(l["pixel"]["isolated"], json!([y, y, y, 255]));
+
+    // ROI clipping keeps the grid inside the region; out-of-region points fail.
+    let roi = Command::new(bin)
+        .args([
+            "inspect",
+            png.to_str().unwrap(),
+            "--at",
+            "1,1",
+            "--size",
+            "7",
+            "--region",
+            "0,0,4,4",
+        ])
+        .output()
+        .unwrap();
+    assert!(roi.status.success(), "stderr: {:?}", roi.stderr);
+    let rv: Value = serde_json::from_slice(&roi.stdout).unwrap();
+    assert_eq!(rv["grid"]["width"], 4);
+    assert_eq!(rv["grid"]["height"], 4);
+
+    assert_error_json(
+        &Command::new(bin)
+            .args([
+                "inspect",
+                png.to_str().unwrap(),
+                "--at",
+                "6,6",
+                "--region",
+                "0,0,4,4",
+            ])
+            .output()
+            .unwrap(),
+        "invalid_argument",
+    );
+    assert_error_json(
+        &Command::new(bin)
+            .args(["inspect", png.to_str().unwrap(), "--at", "9,0"])
+            .output()
+            .unwrap(),
+        "invalid_argument",
+    );
+    assert_error_json(
+        &Command::new(bin)
+            .args([
+                "inspect",
+                png.to_str().unwrap(),
+                "--at",
+                "0,0",
+                "--channel",
+                "cmyk",
+            ])
+            .output()
+            .unwrap(),
+        "invalid_argument",
+    );
+    assert_error_json(
+        &Command::new(bin)
+            .args([
+                "inspect",
+                png.to_str().unwrap(),
+                "--at",
+                "0,0",
+                "--size",
+                "0",
+            ])
+            .output()
+            .unwrap(),
+        "invalid_argument",
+    );
+    assert_error_json(
+        &Command::new(bin)
+            .args([
+                "inspect",
+                dir.join("missing.png").to_str().unwrap(),
+                "--at",
+                "0,0",
+            ])
+            .output()
+            .unwrap(),
+        "io_error",
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn pack_commands_are_offline_opt_in_and_structured() {
     let dir = std::env::temp_dir().join(format!(
         "peekaboo-pack-cli-{}-{}",

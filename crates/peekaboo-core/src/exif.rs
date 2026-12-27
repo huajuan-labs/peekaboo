@@ -342,7 +342,7 @@ impl ExifData {
 
     /// The raw EXIF Orientation tag value (1–8) for JSON reporting (VIEW-05),
     /// defaulting to `1` when absent or invalid.
-    pub fn orientation_value(&self) -> u32 {
+    pub fn orientation_or_default(&self) -> u32 {
         self.entries
             .iter()
             .find(|entry| entry.tag == 0x0112)

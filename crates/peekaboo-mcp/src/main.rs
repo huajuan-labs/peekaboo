@@ -194,7 +194,7 @@ mod tests {
             )
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
-            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 17);
+            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 18);
 
             let call = handle_line(
                 r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget","arguments":{"profile":"roomy"}}}"#,
@@ -231,7 +231,7 @@ mod tests {
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
             let tools = v["result"]["tools"].as_array().unwrap();
-            assert_eq!(tools.len(), 16);
+            assert_eq!(tools.len(), 17);
             assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{v}");
 
             let call = handle_line(

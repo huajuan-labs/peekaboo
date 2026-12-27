@@ -15,7 +15,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 | Surface | Status |
 | --- | --- |
-| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / groups / collections), `cache`; see [CLI.md](CLI.md) |
+| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `inspect`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / groups / collections), `cache`; see [CLI.md](CLI.md) |
 | MCP server (`peekaboo-mcp`, stdio) | M2 — 11 read-only + 8 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | M1/M3 — macOS and Windows GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows and tile-based histogram sidebar (Linux stub M1-17) |
 
@@ -33,6 +33,7 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
 | `compare_images` | yes | metadata differences + pixel diff when dimensions match; optional `region` (`{x,y,w,h}`) scopes the diff and `profile` picks limits (`core::compare_images_region_with_profile`) |
 | `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache; optional `region` must contain the point, `profile` and `color_space` (`raw` default / `srgb`) optional (`core::pick_color_region_with_color_space`) |
+| `inspect` | yes | magnifier / pixel-grid / channel-view equivalent (VIEW-02): samples the grid around `x`,`y` (`size` 1..=33, default 15) with optional `channel` (`rgb` / `r` / `g` / `b` / `a` / `luma`), `region` and `profile`; returns the centre pixel RGBA + `#rrggbb` + isolated value and row-major isolated `pixels` (`core::inspect_grid_from_file`) |
 | `exif` | yes | EXIF entries from JPEG APP1 header without pixel decode; empty `entries` when absent/non-JPEG (`core::read_exif`) |
 | `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile`/`color_space` (`core::histogram_file_region_with_color_space`) |
 | `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed, and is omitted from `tools/list` and refused with `pack_quarantined` while crash-loop quarantine is active |

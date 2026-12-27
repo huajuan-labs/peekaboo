@@ -121,7 +121,7 @@ pub fn view_state_json(state: &ShellState) -> Value {
         orientation: state
             .exif
             .as_ref()
-            .map(|exif| exif.orientation_value())
+            .map(|exif| exif.orientation_or_default())
             .unwrap_or(1),
     });
     let selection = state.view_selection().map(|rect| SelectionRect {

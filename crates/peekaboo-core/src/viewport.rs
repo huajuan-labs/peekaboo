@@ -246,6 +246,31 @@ impl Viewport {
         (left, top, right, bottom)
     }
 
+    /// Physical framebuffer point → clamped integer source pixel (VIEW-02 magnifier
+    /// hover). Returns `None` when the point maps outside the image.
+    pub fn fb_point_to_image_pixel(
+        &self,
+        fx: f32,
+        fy: f32,
+        fb_w: u32,
+        fb_h: u32,
+        scale_factor: f32,
+        image_size: (u32, u32),
+    ) -> Option<(u32, u32)> {
+        let (image_w, image_h) = image_size;
+        if image_w == 0 || image_h == 0 {
+            return None;
+        }
+        let (ix, iy) = self.fb_to_image(fx, fy, fb_w, fb_h, scale_factor);
+        if ix < 0.0 || iy < 0.0 || ix >= image_w as f32 || iy >= image_h as f32 {
+            return None;
+        }
+        Some((
+            (ix.floor() as u32).min(image_w - 1),
+            (iy.floor() as u32).min(image_h - 1),
+        ))
+    }
+
     /// Two framebuffer points (e.g. mouse drag start/end) → clamped integer image rect
     /// `(x, y, w, h)` in source-image pixels. Returns `None` when the drag is degenerate
     /// or lies completely outside the image.

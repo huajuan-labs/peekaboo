@@ -1,0 +1,53 @@
+{
+  "binary_bytes": {
+    "peekaboo": 3833680,
+    "peekaboo-gui": 5683392,
+    "peekaboo-mcp": 3365712
+  },
+  "footprint_mb": {
+    "idle": [
+      [
+        163.0,
+        164.0
+      ],
+      [
+        175.0,
+        175.0
+      ]
+    ],
+    "note": "[steady, kernel_peak] per run; loaded shared host, not isolated",
+    "prepared_4096x3072": [
+      [
+        226.0,
+        245.0
+      ],
+      [
+        178.0,
+        247.0
+      ]
+    ]
+  },
+  "gates": {
+    "footprint_idle_under_140mb": false,
+    "pan_p95_under_16ms": true,
+    "peekaboo_binary_under_3_2_mib": false,
+    "peekaboo_gui_binary_under_4_0_mib": false,
+    "peekaboo_mcp_binary_under_3_2_mib": false,
+    "render_p95_under_3ms": true
+  },
+  "measured_at": "2026-12-27T15:33:09+00:00",
+  "pan": {
+    "coalesced_fraction": 0.7122,
+    "gate_max_frame_p95_ms": 16.0,
+    "gate_pass": true,
+    "median_alloc_bytes_per_sec": 495798157.0,
+    "median_frame_p95_ms": 5.01,
+    "median_interval_p95_ms": 16.67,
+    "median_render_p95_ms": 1.91,
+    "median_upload_p95_ms": 3.46
+  },
+  "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+  "requirement": "VIEW-02",
+  "schema_version": 1,
+  "scope": "GUI inspection toolkit off by default; release build of wb/view-02. Pan benchmark on 4096x3072 prepared fixture at 300% zoom, 2880x1520 framebuffer, shared host load average ~15; footprint is a single footprint -p snapshot after 3 s with isolated PEEKABOO_CONFIG_DIR (2 runs), not an isolated-host 50 MP comparison."
+}

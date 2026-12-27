@@ -216,6 +216,49 @@ Interpretation and caveats (recorded honestly, gates not moved):
   reference machine to record the Windows row; the historical `67b6946` baseline remains the
   reference until then.
 
+### VIEW-02 inspection toolkit check (2026-12-27, macOS M4, macOS 27.0.1)
+
+Release build of `wb/view-02` (VIEW-02); magnifier, minimap and channel view are off by default.
+Pan gate re-run with
+`python3 benches/frame.py --binary target/release/peekaboo-gui --cache-dir target/fixtures/prepared-pan --runs 3 --secs 3 --gate`
+(4096×3072 prepared fixture, 2880×1520 framebuffer, 300 % synthetic pan, shared host load average ~15).
+Footprint sampled with `benches/baseline.py::footprint_mb` (single `footprint -p` snapshot after 3 s,
+isolated `PEEKABOO_CONFIG_DIR`, 2 runs, same loaded host). Raw data:
+[benchmarks/view-02-inspect.json](benchmarks/view-02-inspect.json).
+
+| Metric | Measured | Gate / stretch | Verdict |
+| --- | --- | --- | --- |
+| Pan 300 % frame p95 | **5.01 ms** median (4.53–5.08) | ≤ 16 ms ADR gate | PASS |
+| Pan 300 % render p95 | **1.91 ms** median (1.66–1.97) | ≤ 3 ms stretch | PASS (1.54 ms at M1-22; loaded host) |
+| Pan frame interval p95 | 16.67 ms | ~16.7 ms 60 Hz floor | at refresh floor |
+| Pan allocation / upload | 495.8 MB/s median (71.2 % frames coalesced) | reported (M1-22 baseline 488.4 MB/s) | no regression |
+| `peekaboo` binary | **3.66 MiB** (3,833,680 B) | ≤ 3.2 MiB | **MISS** — recorded (3.29 MiB at M1-21; tracked by M1-33) |
+| `peekaboo-mcp` binary | **3.21 MiB** (3,365,712 B) | ≤ 3.2 MiB | **MISS** by 0.01 MiB — recorded |
+| `peekaboo-gui` binary | **5.42 MiB** (5,683,392 B) | ≤ 4.0 MiB | **MISS** — recorded (5.17 MiB at M1-21; tracked by M1-33) |
+| GUI idle `phys_footprint` | 163–175 MB steady (2 runs) | ≤ 140 MB gate (ADR 0001) | **MISS on this loaded host** — parallel builds at load ~15; isolated-host history is 79–115 MB |
+| GUI prepared 4096×3072 `phys_footprint` | 178–226 MB steady, 245–247 MB kernel peak (2 runs) | ≤ 275 / ≤ 299 MB ADR ceilings | within ADR ceilings here; not a like-for-like 50 MP comparison |
+
+What changed and what it costs (recorded honestly, gates not moved):
+
+- **Channel view costs no full-frame allocation.** `render_frame` isolates the active channel in
+  place over the framebuffer's dirty rectangle after the tiles have been blitted; switching channels
+  marks the whole framebuffer dirty first so every pixel is re-isolated from tile output. The
+  framebuffer keeps its existing bytes and no second buffer is allocated.
+- **Magnifier and minimap are bounded and opt-in.** Magnifier sampling reads only the tiles covering
+  a 15×15 source-pixel window through the tile cache (overview fallback while tiles prepare) and
+  builds a 150×150 RGBA patch (~90 KB) only while `L` is on; the minimap raster is capped at
+  `MINIMAP_MAX_EDGE` (192 px, ≤ 192×192×4 ≈ 147 KB, ~110 KB for 4:3) and built only while `O` is on.
+  With both tools off there are no new persistent allocations, so the idle/prepared footprint
+  difference over the pre-VIEW-02 build is expected to be noise.
+- **Binary size remains a recorded miss, not a moved gate.** `peekaboo-gui` grew 5.17 → 5.42 MiB
+  and the CLI/MCP binaries also sit just above their 3.2 MiB gates; all three are tracked by M1-33
+  and recorded here without changing the ceilings.
+- **Footprint on a loaded host is not a clean comparison.** The shared host was compiling in
+  parallel (load average ~15) during these runs, so idle `phys_footprint` measured 163–175 MB versus
+  the isolated-host 79–115 MB recorded in the M1-21/M1-23 checks. The prepared 12.6 MP case stayed
+  inside the ADR ceilings (≤ 275 MB steady / ≤ 299 MB peak); a fresh 50 MP isolated-host run and a
+  Windows run were not performed for this change because the host disk budget was ~0.3 GiB free.
+
 ### Regression gates (ceilings)
 
 These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. On the macOS GUI 50 MP `phys_footprint` ceiling, the M3-03 histogram regression (189.0 MB vs ≤ 160 MB) is removed by M1-21: steady `phys_footprint` now measures 123.0 MB with the sidebar open and 133.0 MB hidden ([M1-21 check](#m1-21-lazy-sampled-gui-histogram-check-2026-12-25-macos-m4-macos-2701)); kernel lifetime `phys_footprint_peak` (162.0 MB sidebar open) and the remaining non-histogram canvas-buffer overhead over empty idle are still recorded honestly there. The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.

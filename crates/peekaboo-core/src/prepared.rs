@@ -16,6 +16,7 @@ use crate::cache::{RawTileDecoder, TileGrid};
 use crate::decode::DecodeLimits;
 use crate::histogram::{Histogram, histogram_tiles};
 use crate::ingest::{INGEST_TILE_SIZE, SourceFingerprint};
+use crate::inspect::{PixelGrid, downscale_rgba, sample_grid, sample_grid_from_overview};
 use crate::render::Framebuffer;
 use crate::stream::{RenderReport, StreamRenderer, StreamStats};
 use crate::viewport::Viewport;
@@ -280,6 +281,54 @@ impl PreparedImage {
             return Err("image tiles are still being prepared".into());
         }
         histogram_tiles(&self.dir, self.grid, self.quota_bytes, stride)
+    }
+
+    /// Samples the magnifier grid around source coordinate `(cx, cy)` (VIEW-02).
+    ///
+    /// Reads only the tiles covering the small window through the renderer's tile
+    /// cache, so the tiles stay resident for the next frame and no full frame is
+    /// allocated. While the image is still preview-only, or when the tiles cannot be
+    /// read, the reduced overview is sampled instead (approximate pixels).
+    pub fn sample_pixels(
+        &mut self,
+        cx: u32,
+        cy: u32,
+        side: u32,
+        bounds: Option<crate::Region>,
+    ) -> Result<PixelGrid, Box<dyn Error>> {
+        let image_size = (self.grid.image_w, self.grid.image_h);
+        let overview = self
+            .overview
+            .as_ref()
+            .map(|o| (o.rgba.as_slice(), (o.width, o.height)));
+        if self.preview_only || self.dir.as_os_str().is_empty() {
+            let Some((rgba, size)) = overview else {
+                return Err("image tiles are still being prepared".into());
+            };
+            return sample_grid_from_overview(rgba, size, image_size, cx, cy, side, bounds);
+        }
+        match sample_grid(&mut self.renderer.cache, cx, cy, side, bounds) {
+            Ok(grid) => Ok(grid),
+            Err(err) => match overview {
+                Some((rgba, size)) => {
+                    sample_grid_from_overview(rgba, size, image_size, cx, cy, side, bounds)
+                        .map_err(|_| err)
+                }
+                None => Err(err),
+            },
+        }
+    }
+
+    /// Downscaled overview raster for the minimap (longest edge `max_edge`), or `None`
+    /// when this image has no overview. Bounded by `max_edge² × 4` bytes.
+    pub fn minimap_raster(&self, max_edge: u32) -> Option<(Vec<u8>, u32, u32)> {
+        let overview = self.overview.as_ref()?;
+        Some(downscale_rgba(
+            &overview.rgba,
+            overview.width,
+            overview.height,
+            max_edge,
+        ))
     }
 }
 

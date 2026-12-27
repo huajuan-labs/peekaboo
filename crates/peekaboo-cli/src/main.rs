@@ -234,6 +234,29 @@ enum Command {
         #[arg(long, default_value = "raw")]
         color_space: String,
     },
+    /// Sample a source-pixel grid around one coordinate (the GUI magnifier's CLI
+    /// equivalent), optionally isolating one channel, and emit JSON.
+    Inspect {
+        path: PathBuf,
+        /// Centre coordinate in display-oriented source pixels, X,Y (0-based)
+        #[arg(long)]
+        at: String,
+        /// Grid side length in source pixels, 1..=33 (odd keeps the point centred; default 15)
+        #[arg(long, default_value_t = 15)]
+        size: u32,
+        /// Isolate one channel: rgb (default), r, g, b, a or luma
+        #[arg(long, default_value = "rgb")]
+        channel: String,
+        /// Region of interest X,Y,W,H in display-oriented source pixels; --at must lie inside
+        #[arg(long)]
+        region: Option<String>,
+        /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
+        #[arg(long)]
+        profile: Option<String>,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
     /// Watch a directory and emit a JSON event per new image (read-only, foreground).
     Watch {
         dir: PathBuf,
@@ -676,6 +699,28 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 color_space,
             )?;
             emit(&sample, !compact);
+        }
+        Command::Inspect {
+            path,
+            at,
+            size,
+            channel,
+            region,
+            profile,
+            pretty,
+        } => {
+            let (x, y) = parse_at(&at).map_err(|e| CliError::boxed("invalid_argument", e))?;
+            let channel = peekaboo_core::Channel::parse(&channel).ok_or_else(|| {
+                CliError::boxed(
+                    "invalid_argument",
+                    format!("unknown channel '{channel}' (expected rgb, r, g, b, a or luma)"),
+                )
+            })?;
+            let region = parse_region_flag(region)?;
+            let profile = resolve_profile(profile)?;
+            let report =
+                peekaboo_core::inspect_grid_from_file(&path, x, y, size, channel, region, profile)?;
+            emit(&report, pretty && !compact);
         }
         Command::Batch {
             plan,

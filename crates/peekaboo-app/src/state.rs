@@ -12,10 +12,10 @@ use peekaboo_core::viewport::{ImageRect, MAX_ZOOM, MIN_ZOOM, PixelRect, ZOOM_STE
 /// Logical-pixel step for one arrow-key pan.
 pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
-    Adjust, AdjustLut, Budget, EditOp, EditRect, ExifData, Framebuffer, Histogram, ImageInfo,
-    IngestCache, IngestFirstFrame, PreparedImage, Profile, RedactColor, StripScanStats,
-    ThumbnailCacheStats, ThumbnailImage, ThumbnailStrip, TileGrid, TileRenderError, Viewport,
-    ingest_first_frame, inspect, read_exif,
+    Adjust, AdjustLut, Budget, Channel, EditOp, EditRect, ExifData, Framebuffer, Histogram,
+    ImageInfo, IngestCache, IngestFirstFrame, PixelGrid, PreparedImage, Profile, RedactColor,
+    StripScanStats, ThumbnailCacheStats, ThumbnailImage, ThumbnailStrip, TileGrid, TileRenderError,
+    Viewport, ingest_first_frame, inspect, isolate_rect_in_place, read_exif,
 };
 
 /// Neutral edit parameters (no brightness/contrast change, colour kept).
@@ -112,6 +112,12 @@ pub enum Command {
     WorkspaceBrowse,
     WorkspaceWall,
     ToggleSourceTree,
+    /// Magnifier overlay with pixel grid and coordinate / RGBA readout (VIEW-02).
+    ToggleMagnifier,
+    /// Minimap overlay with the viewport rectangle and click-to-jump (VIEW-02).
+    ToggleMinimap,
+    /// Cycle the inspection channel RGB → R → G → B → alpha → luma (VIEW-02).
+    CycleChannel,
     /// Esc: close transient overlays, cancel an active edit tool or leave immersive
     /// fullscreen. Never quits the application.
     Dismiss,
@@ -495,6 +501,9 @@ impl Command {
             "Z" => Some(Command::RedoEdit),
             "x" => Some(Command::ClearEdits),
             "e" => Some(Command::ExportEdited),
+            "l" => Some(Command::ToggleMagnifier),
+            "o" => Some(Command::ToggleMinimap),
+            "v" => Some(Command::CycleChannel),
             "," => Some(Command::OpenSettings),
             "escape" => Some(Command::Dismiss),
             _ => None,
@@ -736,6 +745,21 @@ pub const SHORTCUTS: &[Shortcut] = &[
         command: Command::ToggleSourceTree,
     },
     Shortcut {
+        key: "L",
+        label: "放大镜（源像素 + 像素网格）",
+        command: Command::ToggleMagnifier,
+    },
+    Shortcut {
+        key: "O",
+        label: "小地图（点击跳转）",
+        command: Command::ToggleMinimap,
+    },
+    Shortcut {
+        key: "V",
+        label: "切换通道（RGB/红/绿/蓝/透明度/亮度）",
+        command: Command::CycleChannel,
+    },
+    Shortcut {
         key: "S",
         label: "收起/展开缩略图栏",
         command: Command::ToggleStrip,
@@ -903,6 +927,8 @@ pub struct ShellState {
     scan_scope: ScanScope,
     /// Whether folder separators are shown in the strip.
     grouping: Grouping,
+    /// Active inspection channel (VIEW-02); RGB shows the unmodified image.
+    channel: Channel,
     /// Configurable zoom range as factors (default `MIN_ZOOM` .. `MAX_ZOOM`).
     zoom_min: f32,
     zoom_max: f32,
@@ -1002,6 +1028,7 @@ impl ShellState {
             immersive: false,
             scan_scope: ScanScope::Folder,
             grouping: Grouping::ByFolder,
+            channel: Channel::Rgb,
             zoom_min: MIN_ZOOM,
             zoom_max: MAX_ZOOM,
             zoom_step: DEFAULT_ZOOM_STEP,
@@ -1057,6 +1084,90 @@ impl ShellState {
     pub fn toggle_strip(&mut self) -> bool {
         self.strip_visible = !self.strip_visible;
         self.strip_visible
+    }
+
+    /// Active inspection channel (VIEW-02); `Channel::Rgb` is the neutral default.
+    pub fn channel(&self) -> Channel {
+        self.channel
+    }
+
+    /// Cycles RGB → R → G → B → alpha → luma and marks the whole framebuffer dirty so
+    /// every pixel is re-isolated from freshly rendered tiles. Returns `false` with no
+    /// image open.
+    pub fn cycle_channel(&mut self) -> bool {
+        if self.info.is_none() {
+            return false;
+        }
+        self.channel = self.channel.cycle();
+        self.framebuffer.mark_all_dirty();
+        self.dirty = true;
+        true
+    }
+
+    /// Samples the magnifier grid around source pixel `(cx, cy)` through the tile cache
+    /// (VIEW-02). `None` when no image is installed or the sample fails.
+    pub fn sample_pixels(
+        &mut self,
+        cx: u32,
+        cy: u32,
+        side: u32,
+        bounds: Option<peekaboo_core::Region>,
+    ) -> Option<PixelGrid> {
+        self.image
+            .as_mut()
+            .and_then(|image| image.sample_pixels(cx, cy, side, bounds).ok())
+    }
+
+    /// Source pixel under a physical framebuffer point (VIEW-02 magnifier hover), or
+    /// `None` when the point lies outside the image.
+    pub fn source_pixel_at_fb(
+        &self,
+        fx: f32,
+        fy: f32,
+        fb_w: u32,
+        fb_h: u32,
+        scale_factor: f32,
+    ) -> Option<(u32, u32)> {
+        let info = self.info.as_ref()?;
+        self.viewport.fb_point_to_image_pixel(
+            fx,
+            fy,
+            fb_w,
+            fb_h,
+            scale_factor,
+            (info.width, info.height),
+        )
+    }
+
+    /// Downscaled overview raster for the minimap (VIEW-02), bounded by `max_edge`.
+    pub fn minimap_raster(&self, max_edge: u32) -> Option<(Vec<u8>, u32, u32)> {
+        self.image
+            .as_ref()
+            .and_then(|image| image.minimap_raster(max_edge))
+    }
+
+    /// Centres the viewport on source-image point `(ix, iy)` (minimap click-to-jump).
+    /// Returns `true` when the viewport moved.
+    pub fn jump_to_image_point(&mut self, ix: f32, iy: f32) -> bool {
+        let Some(info) = &self.info else {
+            return false;
+        };
+        let (image_w, image_h) = (info.width, info.height);
+        let before = self.viewport;
+        self.viewport.center_x = ix.clamp(0.0, image_w as f32);
+        self.viewport.center_y = iy.clamp(0.0, image_h as f32);
+        self.viewport.clamp_center(
+            image_w,
+            image_h,
+            self.framebuffer.width(),
+            self.framebuffer.height(),
+            self.scale_factor,
+        );
+        let changed = self.viewport != before;
+        if changed {
+            self.dirty = true;
+        }
+        changed
     }
 
     pub fn strip_position(&self) -> StripPosition {
@@ -1756,7 +1867,9 @@ impl ShellState {
             | Command::WorkspaceSimple
             | Command::WorkspaceBrowse
             | Command::WorkspaceWall
-            | Command::ToggleSourceTree => return false,
+            | Command::ToggleSourceTree
+            | Command::ToggleMagnifier
+            | Command::ToggleMinimap => return false,
             Command::ToggleSidebar => {
                 self.toggle_sidebar();
                 return true;
@@ -1793,6 +1906,7 @@ impl ShellState {
                 }
                 return self.toggle_grayscale();
             }
+            Command::CycleChannel => return self.cycle_channel(),
             Command::CycleMosaicLevel => {
                 self.mosaic_level = self.mosaic_level.next();
                 return true;
@@ -1915,6 +2029,9 @@ impl ShellState {
             | Command::WorkspaceBrowse
             | Command::WorkspaceWall
             | Command::ToggleSourceTree
+            | Command::ToggleMagnifier
+            | Command::ToggleMinimap
+            | Command::CycleChannel
             | Command::Dismiss
             | Command::Quit => unreachable!("handled above"),
         }
@@ -1954,6 +2071,16 @@ impl ShellState {
             self.framebuffer.clear(peekaboo_core::BACKGROUND_RGB);
         }
         self.apply_preview_edits();
+        // VIEW-02: isolate the active channel in place over the freshly rendered pixels.
+        // Only the dirty rectangle is touched; switching channels marks the whole
+        // framebuffer dirty first, so every pixel is re-isolated from tile output.
+        if self.channel.is_isolated()
+            && self.image.is_some()
+            && let Some(rect) = self.framebuffer.dirty_rect()
+        {
+            let width = self.framebuffer.width() as usize;
+            isolate_rect_in_place(self.framebuffer.rgba_mut(), width, rect, self.channel);
+        }
         self.dirty = false;
         if self.image.is_some() {
             self.framebuffer.take_dirty_rect()
@@ -2695,6 +2822,9 @@ mod tests {
             Command::WorkspaceBrowse,
             Command::WorkspaceWall,
             Command::ToggleSourceTree,
+            Command::ToggleMagnifier,
+            Command::ToggleMinimap,
+            Command::CycleChannel,
             Command::Dismiss,
         ] {
             assert!(
@@ -2717,6 +2847,9 @@ mod tests {
         assert_eq!(Command::from_key("["), Some(Command::PrevThumbnail));
         assert_eq!(Command::from_key("]"), Some(Command::NextThumbnail));
         assert_eq!(Command::from_key("tab"), Some(Command::ToggleSidebar));
+        assert_eq!(Command::from_key("l"), Some(Command::ToggleMagnifier));
+        assert_eq!(Command::from_key("o"), Some(Command::ToggleMinimap));
+        assert_eq!(Command::from_key("v"), Some(Command::CycleChannel));
         assert_eq!(Command::from_key(","), Some(Command::OpenSettings));
         assert_eq!(Command::from_key("escape"), Some(Command::Dismiss));
         assert_eq!(Command::from_key("q"), None);
@@ -4322,5 +4455,72 @@ mod tests {
             strip_scan_summary(StripScanStats::default(), ScanScope::Folder),
             "没有支持的图片"
         );
+    }
+
+    #[test]
+    fn channel_cycle_isolates_framebuffer_pixels_and_restores_rgb() {
+        let dir = temp_dir("inspect-channel");
+        let cache_root = temp_dir("inspect-channel-cache");
+        let source = dir.join("photo.jpg");
+        write_test_jpeg(&source, 64, 48, image::Rgb([200, 100, 50]));
+        let cache = IngestCache::new(&cache_root);
+
+        let mut state = ShellState::new(Profile::Default);
+        // Without an image the channel cycle is a no-op.
+        assert_eq!(state.channel(), Channel::Rgb);
+        assert!(!state.apply(Command::CycleChannel));
+        assert_eq!(state.channel(), Channel::Rgb);
+
+        state.set_canvas(320, 240, 1.0);
+        state.open_image_sync(&source, &cache).unwrap();
+        assert!(state.render_frame().is_some());
+        let raw = state.framebuffer.pixel(160, 120).unwrap();
+        assert!(raw[0] > 150 && raw[1] > 60 && raw[2] < 100, "{raw:?}");
+
+        let expected = [
+            (Channel::Red, [200, 200, 200, 255]),
+            (Channel::Green, [100, 100, 100, 255]),
+            (Channel::Blue, [50, 50, 50, 255]),
+            (Channel::Alpha, [255, 255, 255, 255]),
+            (Channel::Luma, [124, 124, 124, 255]),
+        ];
+        for (channel, pixel) in expected {
+            assert!(state.apply(Command::CycleChannel));
+            assert_eq!(state.channel(), channel);
+            assert!(state.render_frame().is_some());
+            assert_eq!(state.framebuffer.pixel(160, 120), Some(pixel));
+        }
+        // One more step returns to the unmodified RGB frame.
+        assert!(state.apply(Command::CycleChannel));
+        assert_eq!(state.channel(), Channel::Rgb);
+        assert!(state.render_frame().is_some());
+        assert_eq!(state.framebuffer.pixel(160, 120), Some(raw));
+
+        // Minimap raster and magnifier sampling read the installed image.
+        let (rgba, w, h) = state.minimap_raster(64).expect("overview raster");
+        assert!(w <= 64 && h <= 64 && rgba.len() == (w * h * 4) as usize);
+        let grid = state
+            .sample_pixels(32, 24, 5, None)
+            .expect("magnifier grid");
+        assert_eq!((grid.width, grid.height), (5, 5));
+        assert_eq!(grid.pixel_at(32, 24), Some([200, 100, 50, 255]));
+
+        // Click-to-jump centres the viewport and clamps to the pannable range.
+        state.viewport.zoom = 8.0;
+        state.viewport.center_x = 32.0;
+        state.viewport.center_y = 24.0;
+        assert!(state.jump_to_image_point(1.0, 1.0));
+        assert_eq!(
+            (state.viewport.center_x, state.viewport.center_y),
+            (20.0, 15.0)
+        );
+        assert!(state.jump_to_image_point(63.0, 47.0));
+        assert_eq!(
+            (state.viewport.center_x, state.viewport.center_y),
+            (44.0, 33.0)
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&cache_root).unwrap();
     }
 }

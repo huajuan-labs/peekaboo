@@ -170,6 +170,34 @@ Samples one pixel by streaming forward through `RowStream` up to the band contai
 
 `--color-space raw` (default) keeps the decoded values and numeric outputs unchanged; `srgb` normalises matrix + TRC ICC profiles (sRGB, Display P3, Adobe RGB at 8 and 16 bit) to sRGB before reporting `r`/`g`/`b`/`hex`, and sets `color_space` to `srgb`, `display-p3`, `adobe-rgb` or `rgb-icc`. Unsupported profiles (HDR/PQ/HLG, CMYK/grey, non-matrix TRC) return the raw values with `color_unmanaged: true` and `color_space: "unmanaged"` instead of wrong numbers. An unknown value returns `invalid_argument`.
 
+### `peekaboo inspect <PATH> --at X,Y [--size N] [--channel rgb|r|g|b|a|luma] [--region X,Y,W,H] [--profile lean|default|roomy] [--pretty]`
+
+Samples the source-pixel grid the GUI magnifier shows (`L`) around display-oriented source pixel `--at X,Y`, and reports the centre pixel plus the channel-isolated grid — the CLI/JSON equivalent of the GUI magnifier, pixel grid and channel view (`VIEW-02`).
+
+- `--size N` — odd grid edge in source pixels, default `15`, range `1..=33` (an even value is rounded down to the nearest odd edge)
+- `--channel` — `rgb` (default, unmodified), `r`, `g`, `b`, `a` (alpha), `luma` (Rec.601, same integer formula as `histogram`); aliases `red` / `green` / `blue` / `alpha` / `luminance` are accepted case-insensitively
+- `--region X,Y,W,H` — constrains the sampled window to this source rectangle; `--at` must lie inside it. Out-of-image or out-of-region coordinates, an unknown channel and a size outside `1..=33` return a structured `invalid_argument` error and are never clamped
+- The grid is centred on `--at` and clipped to the image / region bounds, so `grid` reports the window actually read; only the grid window is decoded through the bounded region reader (streaming bands for PNG / baseline JPEG), never a full frame. `pixel.rgba` / `pixel.hex` are the raw centre pixel; `pixel.isolated` and every entry of `pixels` (row-major, `grid.width * grid.height`) have the channel applied.
+
+```json
+{
+  "path": "photo.png",
+  "image": { "width": 8, "height": 8 },
+  "at": { "x": 3, "y": 4 },
+  "grid": { "x": 2, "y": 3, "width": 3, "height": 3 },
+  "channel": "g",
+  "pixel": {
+    "x": 3,
+    "y": 4,
+    "rgba": [200, 100, 50, 255],
+    "hex": "#c86432",
+    "isolated": [100, 100, 100, 255]
+  },
+  "pixels": [[100, 100, 100, 255], "… 9 entries total"],
+  "schema_version": 1
+}
+```
+
 ### `peekaboo thumb <PATH> [--size N] [--out PATH] [--region X,Y,W,H] [--profile lean|default|roomy] --allow-writes`
 
 Writes a downscaled PNG thumbnail and prints its path as JSON.
