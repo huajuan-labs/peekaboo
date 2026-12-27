@@ -445,6 +445,17 @@ Historical M1-14 baseline reference (pre-M1-23, retained for comparison; not re-
 
 **100k thumbnail scroll target:** met for the strip subsystem — the headless harness peaks at 23.59 MB RSS / 21.55 MiB footprint while sweeping 100k entries (cache bounded at 12.0 MiB, 202 entries). The full GPUI shell baseline is tracked separately in the version baselines; with a 100k folder the shell adds +7.5 MB RSS / +19 MB footprint over its idle baseline (measured with the display locked, see note above).
 
+### M3-10 opt-in PQ/HLG tone-map tile pass (2026-12-28, macOS 27.0.0 Apple M4, commit `63b8d0a`)
+
+Command (`cargo run --release -p peekaboo-core --example tone_map_bench --locked`): walks all 204 tiles of the 8688×5792 50 MP baseline geometry under the default 48 MiB tile-cache cap, with the tone map off and then on for a PQ HDR source.
+
+| Scenario | Wall time (204 tiles) | Per tile | Peak resident raw + derived | Derived tiles |
+| --- | --- | --- | --- | --- |
+| Tone map off (no-op pass) | **225.8 ms** | 1.11 ms | **49,502,208 B** (47.2 MiB) | 0 |
+| Tone map on (PQ → SDR, LUTs) | **409.2 ms** | 2.01 ms | **49,819,648 B** (47.5 MiB) | 31 |
+
+Both stay inside the 50,331,648 B (48 MiB) tile-cache cap and the 16 ms per-tile frame gate; the 256-entry EOTF and 4096-entry ACES+sRGB LUTs are built once per pass (an earlier per-pixel `powf` version measured 3350.9 ms / 16.4 ms per tile and was replaced). The GUI 50 MP `phys_footprint` baseline above is unchanged by this feature: no full-frame allocation is added, and a display profile or tone-map change only drops derived entries. Unsupported HDR transfer functions stay untransformed with `color_unmanaged: true`.
+
 ## Publishing numbers
 
 1. Record platform, commit, build profile and the exact command.
