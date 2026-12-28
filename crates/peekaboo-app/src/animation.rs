@@ -107,6 +107,7 @@ impl AnimationState {
 pub struct FrameCache {
     entries: HashMap<usize, PathBuf>,
     order: VecDeque<usize>,
+    #[cfg(target_os = "macos")]
     cap: usize,
 }
 
@@ -115,10 +116,12 @@ impl FrameCache {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
+            #[cfg(target_os = "macos")]
             cap: cap.max(1),
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub fn get(&mut self, index: usize) -> Option<PathBuf> {
         let path = self.entries.get(&index)?.clone();
         if let Some(pos) = self.order.iter().position(|entry| *entry == index)
@@ -130,6 +133,7 @@ impl FrameCache {
     }
 
     /// Inserts `index -> path` and returns paths evicted to stay within `cap`.
+    #[cfg(target_os = "macos")]
     pub fn insert(&mut self, index: usize, path: PathBuf) -> Vec<PathBuf> {
         if let Some(old) = self.entries.insert(index, path) {
             if old.exists() {
@@ -169,6 +173,7 @@ mod tests {
     use super::*;
 
     /// Builds a deterministic N-frame GIF89a fixture with 1×1 LZW pixels.
+    #[cfg(target_os = "macos")]
     fn multi_frame_gif(frames: usize) -> Vec<u8> {
         let mut bytes = b"GIF89a\x40\x00\x30\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec();
         for _ in 0..frames {
@@ -215,6 +220,7 @@ mod tests {
         assert_eq!(state.advance_playback(), None);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn frame_cache_evicts_oldest_proxies_and_never_grows_past_cap() {
         let dir = std::env::temp_dir().join(format!("peekaboo-anim-cache-{}", std::process::id()));
