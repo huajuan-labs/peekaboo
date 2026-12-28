@@ -1,0 +1,11 @@
+# Windows PE executables reserve a 1 MiB main-thread stack by default. Debug
+# builds of `peekaboo` on rustc 1.101 / clap 4.6 overflow that stack while
+# constructing the derived CLI command tree (all 27 CLI integration tests
+# failed with `thread 'main' has overflowed its stack` before dispatch).
+# Raise the link-time stack reservation for Windows targets so debug and
+# release binaries share the same CLI startup behaviour.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:4194304"]
+
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-Wl,--stack,4194304"]
