@@ -6,13 +6,14 @@
 //! neighbour ring resident under the tile-cache quota.
 
 use std::error::Error;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use image::{ImageDecoder, ImageReader};
 use serde::Deserialize;
 
 use crate::Profile;
-use crate::cache::{RawTileDecoder, TileGrid};
+use crate::cache::{RawTileDecoder, TileData, TileDecoder, TileGrid};
 use crate::decode::DecodeLimits;
 use crate::display_color::DisplayColorPass;
 use crate::histogram::{Histogram, histogram_tiles};
@@ -164,7 +165,8 @@ impl PreparedImage {
             grid,
             quota_bytes,
             overview,
-            renderer: StreamRenderer::new(grid, RawTileDecoder::new(dir), quota_bytes),
+            renderer: StreamRenderer::new(grid, RawTileDecoder::new(dir), quota_bytes)
+                .with_background_prefetch(true),
             source_file,
             fingerprint,
             preview_only: false,
@@ -288,6 +290,37 @@ impl PreparedImage {
             .map(|o| (o.rgba.as_slice(), (o.width, o.height)));
         self.renderer
             .render_dirty(fb, viewport, scale_factor, overview)
+    }
+
+    /// Neighbour-ring tiles to decode off the UI thread for the given view (M1-30).
+    pub fn prefetch_plan(
+        &self,
+        viewport: &Viewport,
+        fb_w: u32,
+        fb_h: u32,
+        scale_factor: f32,
+    ) -> Vec<(u32, u32)> {
+        let overview_used = (self.renderer.force_overview()
+            || viewport.zoom < crate::stream::OVERVIEW_ZOOM_THRESHOLD)
+            && self.overview.is_some();
+        self.renderer
+            .prefetch_plan(viewport, fb_w, fb_h, scale_factor, overview_used)
+    }
+
+    pub fn background_prefetch(&self) -> bool {
+        self.renderer.background_prefetch()
+    }
+
+    /// Decodes one tile from the prepared directory on the calling (background) thread.
+    /// Only `PathBuf` + `TileGrid` are needed, so the shell can run this on its executor.
+    pub fn decode_tile_for_prefetch(&self, tx: u32, ty: u32) -> io::Result<TileData> {
+        RawTileDecoder::new(&self.dir).decode_tile(&self.grid, tx, ty)
+    }
+
+    /// Backfills a background-decoded tile into the bounded cache without repainting.
+    /// Returns `false` when the tile is stale or invalid.
+    pub fn backfill_prefetched_tile(&mut self, tx: u32, ty: u32, tile: TileData) -> bool {
+        self.renderer.backfill_tile(tx, ty, tile)
     }
 
     /// Statistics of the last [`PreparedImage::render`] call.
@@ -457,12 +490,12 @@ mod tests {
         assert_eq!(stats.drawn_tiles, 0);
         assert_eq!(fb.dirty_rect(), None);
 
-        // Pan: only the union of the old and new image rects is repainted; the letterbox
-        // columns stay untouched.
+        // Pan: the framebuffer scrolls in place; the newly exposed 10 px letterbox strip
+        // is cleared without blitting any tile (M1-30), and the columns stay untouched.
         let mut moved = viewport;
         moved.center_x += 10.0;
         let stats = image.render_dirty(&mut fb, &moved, 1.0);
-        assert!(stats.drawn_tiles > 0);
+        assert_eq!(stats.drawn_tiles, 0);
         let dirty = fb.take_dirty_rect().expect("pan dirties a region");
         assert!(dirty.width() < fb_w, "letterbox columns stay clean");
         assert_eq!((dirty.y0, dirty.y1), (0, fb_h));

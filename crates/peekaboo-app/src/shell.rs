@@ -56,6 +56,7 @@ use crate::theme;
 use crate::thumb_pipeline::{
     InsertOutcome, MAX_INFLIGHT_THUMB_DECODES, ThumbKey, ThumbPipeline, render_image_from_rgba,
 };
+use crate::tile_prefetch::TilePrefetch;
 use crate::welcome;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
@@ -474,6 +475,8 @@ struct ShellView {
     sidebar_scroll: ScrollHandle,
     /// Bounded decode queue, keyed failure state and single-copy BGRA strip textures.
     thumb_pipeline: ThumbPipeline,
+    /// Bounded off-UI-thread neighbour-ring tile prefetch (M1-30).
+    tile_prefetch: TilePrefetch,
     /// Folder and scan scope for which a scan is already in flight (prevents duplicates).
     strip_requested: Option<(PathBuf, ScanScope)>,
     /// Bumped for every new folder scan so stale async results are ignored.
@@ -672,6 +675,7 @@ impl ShellView {
                 8 * 1024 * 1024,
                 MAX_INFLIGHT_THUMB_DECODES,
             ),
+            tile_prefetch: TilePrefetch::new(),
             strip_requested: None,
             strip_epoch: 0,
             scan_cache: ScanCache::default(),
@@ -810,6 +814,7 @@ impl ShellView {
             return;
         };
         self.open_epoch = self.open_epoch.wrapping_add(1);
+        self.tile_prefetch.reset();
         let epoch = self.open_epoch;
         let quota_bytes = self.state.budget.tile_cache_mb as usize * 1024 * 1024;
         let task = cx.spawn(async move |this, cx| {
@@ -1997,6 +2002,7 @@ impl ShellView {
         self.state.begin_edit_session(Some(&path));
         self.record_recent_path(&path);
         self.open_epoch = self.open_epoch.wrapping_add(1);
+        self.tile_prefetch.reset();
         let epoch = self.open_epoch;
         self.frame_count = None;
         // A new primary image invalidates the cached core diff summary; if it is
@@ -2253,6 +2259,41 @@ impl ShellView {
             .ok();
         });
         task.detach();
+    }
+
+    /// Schedules bounded neighbour-ring tile decodes on GPUI's background executor.
+    /// `render_dirty` never decodes neighbour tiles synchronously; results are backfilled
+    /// into the bounded core cache on the UI thread and stale epochs are discarded (M1-30).
+    fn schedule_tile_prefetch(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.state.prefetch_tile_plan() else {
+            return;
+        };
+        let crate::tile_prefetch::TilePrefetchRequest {
+            epoch,
+            plan,
+            dir,
+            grid,
+        } = request;
+        for (tx, ty) in self.tile_prefetch.take_batch(&plan) {
+            let dir = dir.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        crate::tile_prefetch::decode_prefetch_tile(&dir, &grid, tx, ty)
+                    })
+                    .await;
+                this.update(cx, |view, _cx| {
+                    view.tile_prefetch.finish((tx, ty));
+                    if let Ok(tile) = decoded {
+                        view.state.backfill_prefetched_tile(epoch, tx, ty, tile);
+                    }
+                    view.schedule_tile_prefetch(_cx);
+                })
+                .ok();
+            });
+            task.detach();
+        }
     }
 
     /// Renders and uploads the dirty frame, coalescing rapid pan/zoom updates (M1-22).
@@ -8141,6 +8182,7 @@ impl ShellView {
         self.canvas_fb_h = fb_h;
         self.state.set_canvas(fb_w, fb_h, layout.scale);
         self.paint_dirty(window, cx);
+        self.schedule_tile_prefetch(cx);
         self.refresh_magnifier();
         self.ensure_magnifier_image();
         self.ensure_minimap_image();

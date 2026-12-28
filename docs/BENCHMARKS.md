@@ -344,6 +344,36 @@ What changed and what it costs (recorded honestly, gates not moved):
   `ThumbnailStrip::cached` / `store_thumbnail`, eliminating the duplicated RGBA copy and the
   clone on the render path.
 
+### M1-30 tile-level dirty repaint and background prefetch check (2026-12-28, macOS M4, macOS 27.0.1)
+
+Release build of `wb/m1-30` on a heavily loaded shared host. Raw data:
+[benchmarks/m1-30-dirty-prefetch.json](benchmarks/m1-30-dirty-prefetch.json).
+
+| Metric | Measured | Gate / stretch | Verdict |
+| --- | --- | --- | --- |
+| GUI idle `phys_footprint` | **70 MB** steady (121 MB kernel peak, 2 runs) | ≤ 150 MB idle gate | PASS (shared host, not isolated) |
+| GUI 4096×3072 prepared `phys_footprint` | **70 MB** steady at 3 s settle (121 MB kernel peak, 2 runs) | ≤ 160 MB 50 MP gate | not comparable (12.6 MP fixture; 3 s settle may precede prepared tile install under host load) |
+| Pan 300 % frame p95 | not captured | ≤ 16 ms ADR gate | **not measured** — `benches/frame.py` reported `no rendered frames captured` twice (macOS display locked / window not visible); last measured pan on this host class is [M1-31](#m1-31-olog-n-tile-cache-eviction-and-bounded-mmap-reuse-check-2026-12-28-macos-m4-macos-2701) at 3.99 ms |
+| Release binaries (`peekaboo` / `peekaboo-mcp` / `peekaboo-gui`) | 3.77 / 3.43 / 5.53 MiB | ≤ 3.2 / ≤ 3.2 / ≤ 4.0 MiB | MISS (tracked by M1-33; gates not moved) |
+
+What changed and what it costs (recorded honestly, gates not moved):
+
+- **Tile-level dirty repaint.** A pure integer-pixel pan (same zoom, no rotation, no external
+  damage) scrolls existing framebuffer rows in place via `shift_rgba_rows` (`copy_within`, no
+  temporary allocation) and restricts tile blits to the newly exposed strips from
+  `subtract_rect`. Zoom, rotation, fractional pan and external damage keep the previous
+  dirty-union path. Unit tests assert `drawn_tiles` for a sub-tile pan and byte-identical
+  parity against a full render.
+- **Off-UI-thread neighbour-ring prefetch.** `with_background_prefetch(true)` removes
+  synchronous neighbour-ring decoding from `render_dirty` / `render`; the shell schedules up
+  to `MAX_TILE_PREFETCH_INFLIGHT` (4) decodes on GPUI's background executor from a pure plan
+  capped at `MAX_PREFETCH_PER_PASS` (8) closest-first tiles. Results are backfilled on the UI
+  thread through `TileCache::insert_decoded` under the same validation and quota rules, with
+  stale epochs and out-of-ring tiles dropped.
+- **Overview retention.** Resident tiles are kept across the overview zoom threshold while
+  quota eviction still bounds memory (asserted by `dirty_sequence_matches_full_render_across_zoom_pan_rotate_and_overview`
+  and `render_dirty_keeps_resident_tiles_across_overview_transition`).
+
 ### Regression gates (ceilings)
 
 These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. On the macOS GUI 50 MP `phys_footprint` ceiling, the M3-03 histogram regression (189.0 MB vs ≤ 160 MB) is removed by M1-21: steady `phys_footprint` now measures 123.0 MB with the sidebar open and 133.0 MB hidden ([M1-21 check](#m1-21-lazy-sampled-gui-histogram-check-2026-12-25-macos-m4-macos-2701)); kernel lifetime `phys_footprint_peak` (162.0 MB sidebar open) and the remaining non-histogram canvas-buffer overhead over empty idle are still recorded honestly there. The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.
