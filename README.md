@@ -8,7 +8,7 @@
 
 **A tiny, clean, agent-native image viewer written in Rust.**
 
-> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS and Windows (Linux is still a stub, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. Open work is tracked in [ROADMAP.md](ROADMAP.md); the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All measured numbers, regression gates, framework floors and recorded target misses live in [BENCHMARKS.md](docs/BENCHMARKS.md) and the frozen JSON baselines under `docs/benchmarks/`.
+> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS, Windows and Linux (X11/Wayland, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. Open work is tracked in [ROADMAP.md](ROADMAP.md); the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All measured numbers, regression gates, framework floors and recorded target misses live in [BENCHMARKS.md](docs/BENCHMARKS.md) and the frozen JSON baselines under `docs/benchmarks/`.
 
 <details>
 <summary>Measurement history and gate results (macOS M4 and Windows, December 2026)</summary>
@@ -56,7 +56,7 @@ Or build with stable Rust (edition 2024):
 ```bash
 cargo build --release
 ./target/release/peekaboo info photo.jpg --pretty
-./target/release/peekaboo-gui photo.jpg   # macOS and Windows; Linux GUI is still a stub
+./target/release/peekaboo-gui photo.jpg   # macOS, Windows and Linux (X11/Wayland)
 ./target/release/peekaboo view photo.jpg  # or launch the GUI through the CLI
 ```
 
@@ -109,7 +109,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md).
 
 ## How it's built
 
-- **UI shell: GPUI (Zed)** — chosen after the CPUI spike failed the macOS Retina gate; macOS and Windows shells are built (M1-16), Linux is still a stub (M1-17)
+- **UI shell: GPUI (Zed)** — chosen after the CPUI spike failed the macOS Retina gate; macOS, Windows and Linux shells are built (M1-16, M1-17)
 - **Image canvas:** our own software renderer inside `core`, so the shell stays replaceable (frame-time results in [BENCHMARKS.md](docs/BENCHMARKS.md))
 - **CLI / MCP:** pure Rust, JSON, no UI dependency
 - **AI is opt-in sidecars:** separate processes, never linked into the core binary
@@ -119,7 +119,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 ## Known limitations
 
 - **GUI ingest status:** arbitrary JPEG/PNG files open directly through a bounded ingest pipeline (M1-18), with EXIF orientation normalisation and a reduced preview before full tiles; HEIC/HEIF, AVIF, JPEG XL and RAW still require an explicitly installed local `codec` pack or remain unsupported, and prepared tile directories remain available via `--cache-dir`. See [docs/CLI.md](docs/CLI.md), [docs/CODECS.md](docs/CODECS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ingest-pipeline).
-- **Platform coverage:** the Linux GUI is still a stub (M1-17); the Windows and macOS GPUI shells are built, but per-platform footprint and startup target misses are recorded honestly in [BENCHMARKS.md](docs/BENCHMARKS.md). Windows Precision Touchpad pinch uses the Ctrl+wheel subclass path and has not been confirmed on physical hardware.
+- **Platform coverage:** the Windows, macOS and Linux (X11/Wayland) GPUI shells are built (M1-16, M1-17), but per-platform footprint and startup target misses are recorded honestly in [BENCHMARKS.md](docs/BENCHMARKS.md). Windows Precision Touchpad pinch uses the Ctrl+wheel subclass path and has not been confirmed on physical hardware; Linux has no native magnify event and uses Ctrl+wheel zoom.
 - **Colour management:** header-only ICC metadata, sRGB normalisation and a display colour pass for matrix + TRC profiles (sRGB, Display P3, Adobe RGB) are implemented (M3-04, M3-09); the pass is derived-cached per display generation and keeps raw tiles and the disk cache colour-neutral. Unsupported profiles report `color_unmanaged: true` and skip the pass; an opt-in PQ/HLG → SDR tone map (default off, derived-cached) compresses HDR highlights, while unsupported HDR transfer functions stay untransformed and rendering-intent handling remains open.
 - **Browsing and editing:** the GUI is a viewer with bounded non-destructive edits (export writes a copy); the 2D thumbnail wall, magnifier/minimap, A/B comparison and global virtual collections UI are still open in [ROADMAP.md](ROADMAP.md) and [docs/VIEWING.md](docs/VIEWING.md).
 
@@ -150,7 +150,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 | M0 | Repo, CLI skeleton, benchmarks, CI | **done** (public Apache-2.0 [`v0.1.0` release](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) published; manifests refreshed with real release checksums) |
 | M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switched to GPUI** |
 | M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame-time and image-working-set gates passed, window-visible gate failed; see [BENCHMARKS.md](docs/BENCHMARKS.md)) |
-| M1 | GPUI shell + software tile renderer, quota manager, file association | **in progress** — macOS and Windows shells (M1-16), gestures, file associations, theme generation, arbitrary-image ingest (M1-18) and streaming pixel commands + quota reservations (M1-19) landed, and EXIF orientation is normalised (M1-20); Linux GUI is a stub (M1-17) |
+| M1 | GPUI shell + software tile renderer, quota manager, file association | **in progress** — macOS and Windows shells (M1-16), gestures, file associations, theme generation, arbitrary-image ingest (M1-18) and streaming pixel commands + quota reservations (M1-19) landed, and EXIF orientation is normalised (M1-20); Linux GUI uses x11/wayland GPUI backend (M1-17) |
 | M2 | CLI + MCP server and agent-native tooling | **in progress** — JSON CLI (including `view`, `exif`, `formats`, `index`, `cache`, `collection`), MCP stdio server (11 read-only + 8 opt-in write tools) and streaming JPEG decode landed |
 | M3 | Batch convert/rename, EXIF, histogram, format support | **in progress** — batch dry-run/journal/resume, EXIF viewer, histogram, optional-format sniffing (`formats`), codec sidecar pack and logical grouping / virtual collections (IDX-04) landed; colour management and remaining packs open |
 | M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | **in progress** — pack lifecycle (M4-04), local macOS Vision and Windows OCR sidecars (M4-01/M4-05) and codec pack (M3-07) landed; upscale/cutout packs open |

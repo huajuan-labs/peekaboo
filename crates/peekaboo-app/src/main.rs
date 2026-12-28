@@ -1,9 +1,12 @@
 //! Peekaboo GUI shell.
 //!
-//! The GPUI shell is built on macOS and Windows. Other targets (Linux for now, see M1-17)
-//! compile the state/viewport model and tests but ship a stub binary.
+//! The GPUI shell is built on macOS, Windows and Linux (x11/wayland, M1-17). Other
+//! targets compile the state/viewport model and tests but ship a stub binary.
 
-#![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#![cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", target_os = "linux")),
+    allow(dead_code)
+)]
 // M1-23: release GUI launches on Windows without a console flash; debug builds stay
 // console-attached for logs. Piped stderr from `peekaboo view` still inherits handles.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -19,6 +22,22 @@ mod frame_coalesce;
 mod macos_imageio;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod pinch;
+
+// Linux GPUI 0.2.2 has no native magnify event; zoom uses Ctrl+wheel (UX-08).
+#[cfg(target_os = "linux")]
+mod pinch {
+    use gpui::{AsyncApp, Window};
+
+    pub fn install(_app: AsyncApp, _window: &Window) -> bool {
+        true
+    }
+
+    pub fn uninstall() {}
+
+    pub fn take_pending() -> Vec<f32> {
+        Vec::new()
+    }
+}
 mod plugins;
 mod prefs;
 mod scan_cache;
@@ -29,7 +48,7 @@ mod state;
 mod theme;
 mod welcome;
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod shell;
 
 use std::path::{Path, PathBuf};
@@ -341,14 +360,14 @@ fn main() {
     };
     args.bench.started_at = Some(started_at);
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         if let Err(err) = shell::run(args) {
             eprintln!("peekaboo-gui: {err}");
             std::process::exit(1);
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = args;
         eprintln!("peekaboo-gui: the GPUI shell is not available on this platform yet (M1-17)");

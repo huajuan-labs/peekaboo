@@ -22,6 +22,11 @@ smol = "2.0.2"
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders", "windows-manifest"] }
 
+# Linux GUI (M1-17): explicit x11 + wayland windowing backends with runtime shader
+# compilation (blade/Vulkan), never gpui's headless fallback.
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "runtime_shaders", "x11", "wayland"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # Reads the HWND from `gpui::Window` to install the Precision Touchpad pinch
 # subclass. Already in the dependency graph via gpui; declared directly because

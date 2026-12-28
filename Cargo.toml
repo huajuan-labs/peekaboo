@@ -16,6 +16,13 @@ default-members = [
 ]
 exclude = ["spikes/*"]
 
+# gpui 0.2.2 -> gpui_http_client -> zed-async-tar pins `xattr = "0.2"`, whose
+# 0.2.3 expects `libc::ENOATTR` on Linux. libc >= 0.2.190 removed that alias in
+# favour of `ENODATA`, breaking the Linux GUI build. Vendored MIT/Apache-2.0
+# patch ONLY maps ENOATTR to ENODATA on Linux (M1-17).
+[patch.crates-io]
+xattr = { path = "packaging/patches/xattr" }
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
