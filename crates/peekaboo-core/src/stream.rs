@@ -27,6 +27,9 @@ pub const OVERVIEW_ZOOM_THRESHOLD: f32 = 0.6;
 /// Tiles kept around the visible range: one-tile ring.
 pub const NEIGHBOUR_RADIUS: u32 = 1;
 
+/// Maximum neighbour-ring tiles returned by [`StreamRenderer::prefetch_plan`] per pass.
+pub const MAX_PREFETCH_PER_PASS: usize = 8;
+
 /// Colour of the placeholder drawn where an individual tile failed to decode.
 /// Distinct from [`BACKGROUND_RGB`] so a missing tile is never mistaken for letterboxing.
 pub const PLACEHOLDER_RGB: [u8; 3] = [140, 42, 42];
@@ -109,6 +112,69 @@ fn union_rects(a: Option<PixelRect>, b: Option<PixelRect>) -> Option<PixelRect> 
     }
 }
 
+/// Returns up to four disjoint rectangles covering `outer \ inner`.
+fn subtract_rect(outer: PixelRect, inner: PixelRect) -> Vec<PixelRect> {
+    let Some(overlap) = outer.intersect(inner) else {
+        return vec![outer];
+    };
+    let mut out = Vec::with_capacity(4);
+    if overlap.y0 > outer.y0 {
+        out.push(PixelRect {
+            x0: outer.x0,
+            y0: outer.y0,
+            x1: outer.x1,
+            y1: overlap.y0,
+        });
+    }
+    if overlap.y1 < outer.y1 {
+        out.push(PixelRect {
+            x0: outer.x0,
+            y0: overlap.y1,
+            x1: outer.x1,
+            y1: outer.y1,
+        });
+    }
+    if overlap.x0 > outer.x0 {
+        out.push(PixelRect {
+            x0: outer.x0,
+            y0: overlap.y0,
+            x1: overlap.x0,
+            y1: overlap.y1,
+        });
+    }
+    if overlap.x1 < outer.x1 {
+        out.push(PixelRect {
+            x0: overlap.x1,
+            y0: overlap.y0,
+            x1: outer.x1,
+            y1: overlap.y1,
+        });
+    }
+    out
+}
+
+/// Shifts the RGBA pixels of `dst` by `(dx, dy)` in place, copying from `src`
+/// (already offset by `-dx, -dy`). Rows are visited in the order dictated by the
+/// sign of `dy` so a source row is never overwritten before it is read; `copy_within`
+/// handles the horizontal overlap within each row. No temporary allocation.
+fn shift_rgba_rows(rgba: &mut [u8], fb_w: u32, dst: PixelRect, dx: i32, dy: i32) {
+    let stride = fb_w as usize * 4;
+    let row_bytes = dst.width() as usize * 4;
+    let src_x0 = dst.x0 as i64 - dx as i64;
+    let ys: Vec<u32> = if dy > 0 {
+        (dst.y0..dst.y1).rev().collect()
+    } else {
+        (dst.y0..dst.y1).collect()
+    };
+    for y in ys {
+        let src_y = y as i64 - dy as i64;
+        let src_start = (src_y as usize * stride) + src_x0 as usize * 4;
+        let src_end = src_start + row_bytes;
+        let dst_start = y as usize * stride + dst.x0 as usize * 4;
+        rgba.copy_within(src_start..src_end, dst_start);
+    }
+}
+
 /// Identifies the last rendered frame for dirty-rect decisions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct FrameKey {
@@ -128,6 +194,12 @@ pub struct StreamRenderer<D: TileDecoder> {
     base_quota_bytes: usize,
     neighbour_radius: u32,
     startup_prefetch: bool,
+    /// When true the neighbour ring is decoded off the UI thread via
+    /// [`StreamRenderer::prefetch_plan`] + [`StreamRenderer::backfill_tile`] instead of
+    /// synchronously inside `render_dirty` / `render` (M1-30).
+    background_prefetch: bool,
+    /// Keep set of the last rendered frame; stale background backfills outside it are dropped.
+    keep_range: Option<(u32, u32, u32, u32)>,
     warmed_up: bool,
     /// Draw the overview regardless of zoom (used while tiles are still being prepared).
     force_overview: bool,
@@ -150,6 +222,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
             base_quota_bytes: quota_bytes,
             neighbour_radius: NEIGHBOUR_RADIUS,
             startup_prefetch: false,
+            background_prefetch: false,
+            keep_range: None,
             warmed_up: false,
             force_overview: false,
             color_pass: DisplayColorPass::noop(),
@@ -303,7 +377,171 @@ impl<D: TileDecoder> StreamRenderer<D> {
     }
 
     fn prefetch_ring(&self) -> bool {
-        self.startup_prefetch || self.warmed_up
+        (self.startup_prefetch || self.warmed_up) && !self.background_prefetch
+    }
+
+    /// Fast path for a pure integer-pixel translation of an unchanged view: scroll the
+    /// existing framebuffer pixels in place and return only the newly exposed strips
+    /// that still need tile blits (M1-30). Returns `None` when the transform is not a
+    /// verifiable integer shift (zoom, rotation, fractional or drifting pan).
+    fn scroll_pan(
+        &self,
+        fb: &mut Framebuffer,
+        prev: &Viewport,
+        next: &Viewport,
+        scale_factor: f32,
+    ) -> Option<(PixelRect, Vec<PixelRect>)> {
+        use crate::viewport::Rotation;
+        if prev.zoom != next.zoom
+            || prev.rotation != Rotation::None
+            || next.rotation != Rotation::None
+        {
+            return None;
+        }
+        let (fb_w, fb_h) = (fb.width(), fb.height());
+        let (ox, oy) = prev.image_to_fb(0.0, 0.0, fb_w, fb_h, scale_factor);
+        let (nx, ny) = next.image_to_fb(0.0, 0.0, fb_w, fb_h, scale_factor);
+        let dx = (nx - ox).round() as i32;
+        let dy = (ny - oy).round() as i32;
+        if (nx - ox - dx as f32).abs() > 0.01
+            || (ny - oy - dy as f32).abs() > 0.01
+            || (dx == 0 && dy == 0)
+        {
+            return None;
+        }
+        let old_dest = self.image_dest_rect(prev, (fb_w, fb_h), scale_factor)?;
+        let new_dest = self.image_dest_rect(next, (fb_w, fb_h), scale_factor)?;
+        let full = PixelRect::full(fb_w, fb_h)?;
+        let shifted_old = PixelRect {
+            x0: (old_dest.x0 as i64 + dx as i64).clamp(0, fb_w as i64) as u32,
+            y0: (old_dest.y0 as i64 + dy as i64).clamp(0, fb_h as i64) as u32,
+            x1: (old_dest.x1 as i64 + dx as i64).clamp(0, fb_w as i64) as u32,
+            y1: (old_dest.y1 as i64 + dy as i64).clamp(0, fb_h as i64) as u32,
+        };
+        let copy_dst = new_dest.intersect(shifted_old)?.intersect(full)?;
+        if copy_dst.is_empty() {
+            return None;
+        }
+        // Guard against f32 rounding flips at source-pixel boundaries on a coarse grid.
+        for y in (copy_dst.y0..copy_dst.y1)
+            .step_by(16)
+            .chain(std::iter::once(copy_dst.y1 - 1))
+        {
+            for x in (copy_dst.x0..copy_dst.x1)
+                .step_by(16)
+                .chain(std::iter::once(copy_dst.x1 - 1))
+            {
+                let (ax, ay) =
+                    prev.fb_to_image(x as f32 + 0.5, y as f32 + 0.5, fb_w, fb_h, scale_factor);
+                let (bx, by) = next.fb_to_image(
+                    (x as i64 + dx as i64) as f32 + 0.5,
+                    (y as i64 + dy as i64) as f32 + 0.5,
+                    fb_w,
+                    fb_h,
+                    scale_factor,
+                );
+                if ax.floor() != bx.floor() || ay.floor() != by.floor() {
+                    return None;
+                }
+            }
+        }
+        let rgba = fb.rgba_mut();
+        shift_rgba_rows(rgba, fb_w, copy_dst, dx, dy);
+        fb.mark_dirty(copy_dst);
+        let dirty = union_rects(Some(old_dest), Some(new_dest))?.intersect(full)?;
+        let exposed = subtract_rect(dirty, copy_dst);
+        Some((dirty, exposed))
+    }
+
+    /// Enables off-UI-thread neighbour-ring prefetch: `render_dirty` and `render` stop
+    /// decoding neighbour tiles synchronously, and the shell schedules
+    /// [`StreamRenderer::prefetch_plan`] on a background executor and backfills results
+    /// through [`StreamRenderer::backfill_tile`] (M1-30).
+    pub fn with_background_prefetch(mut self, enabled: bool) -> Self {
+        self.background_prefetch = enabled;
+        self
+    }
+
+    pub fn background_prefetch(&self) -> bool {
+        self.background_prefetch
+    }
+
+    /// Neighbour-ring tiles around `viewport` that are not resident yet, closest first.
+    ///
+    /// Pure geometry plus a cache lookup: no decoding, no framebuffer access. The shell
+    /// decodes these tiles off the UI thread and backfills them via `backfill_tile`.
+    pub fn prefetch_plan(
+        &self,
+        viewport: &Viewport,
+        fb_w: u32,
+        fb_h: u32,
+        scale_factor: f32,
+        overview_used: bool,
+    ) -> Vec<(u32, u32)> {
+        if overview_used {
+            return Vec::new();
+        }
+        let Some(visible) = viewport.visible_tile_range(
+            self.grid.tile_size,
+            self.grid.image_w,
+            self.grid.image_h,
+            fb_w,
+            fb_h,
+            scale_factor,
+        ) else {
+            return Vec::new();
+        };
+        let keep = expand_tile_range(visible, &self.grid, self.neighbour_radius);
+        let hash = self.color_pass.pass_hash();
+        let mut plan = Vec::new();
+        for ty in keep.1..=keep.3 {
+            for tx in keep.0..=keep.2 {
+                let is_visible =
+                    tx >= visible.0 && tx <= visible.2 && ty >= visible.1 && ty <= visible.3;
+                if is_visible {
+                    continue;
+                }
+                let resident = if self.color_pass.is_noop() {
+                    self.cache.contains(tx, ty)
+                } else {
+                    self.derived.contains(tx, ty, hash)
+                };
+                if !resident {
+                    let dx = if tx < visible.0 {
+                        visible.0 - tx
+                    } else {
+                        tx.saturating_sub(visible.2)
+                    };
+                    let dy = if ty < visible.1 {
+                        visible.1 - ty
+                    } else {
+                        ty.saturating_sub(visible.3)
+                    };
+                    plan.push((dx + dy, tx, ty));
+                }
+            }
+        }
+        plan.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        plan.into_iter()
+            .take(MAX_PREFETCH_PER_PASS)
+            .map(|(_, tx, ty)| (tx, ty))
+            .collect()
+    }
+
+    /// Backfills a tile decoded off the UI thread into the bounded cache without touching
+    /// the framebuffer. Returns `false` when the tile is stale (outside the last keep set),
+    /// invalid, or does not fit the quota.
+    pub fn backfill_tile(&mut self, tx: u32, ty: u32, tile: TileData) -> bool {
+        if !self.background_prefetch {
+            return false;
+        }
+        if self
+            .keep_range
+            .is_none_or(|keep| tx < keep.0 || tx > keep.2 || ty < keep.1 || ty > keep.3)
+        {
+            return false;
+        }
+        self.cache.insert_decoded(tx, ty, tile).is_ok()
     }
 
     /// Axis-aligned pixel footprint of the whole image, expanded to be a superset of every
@@ -392,11 +630,28 @@ impl<D: TileDecoder> StreamRenderer<D> {
             return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         }
 
-        let dirty = if self.last_frame == Some(key) {
+        // Tile-level dirty repaint (M1-30): a pure integer-pixel pan scrolls the existing
+        // framebuffer in place and restricts tile blits to the newly exposed strips.
+        // Anything else (zoom, rotation, external damage, first frame) falls back to the
+        // union of the old and new image rectangles.
+        let (dirty, repaint_rects) = if self.last_frame == Some(key) {
             // Same view, but the framebuffer was damaged externally: repair only that region.
-            pending
+            (pending, pending.into_iter().collect::<Vec<_>>())
+        } else if let Some(prev) = self.last_frame
+            && pending.is_none()
+            && prev.fb_w == fb_w
+            && prev.fb_h == fb_h
+            && prev.scale_factor == scale_factor
+            && prev.overview_used == overview_used
+            && prev.pass_hash == self.color_pass.pass_hash()
+            && !overview_used
+            && self.last_tile_errors.is_empty()
+            && let Some((dirty, exposed)) =
+                self.scroll_pan(fb, &prev.viewport, viewport, scale_factor)
+        {
+            (Some(dirty), exposed)
         } else {
-            match self.last_frame {
+            let dirty = match self.last_frame {
                 Some(prev)
                     if prev.fb_w == fb_w
                         && prev.fb_h == fb_h
@@ -413,7 +668,8 @@ impl<D: TileDecoder> StreamRenderer<D> {
                     union_rects(moved, pending)
                 }
                 _ => union_rects(PixelRect::full(fb_w, fb_h), pending),
-            }
+            };
+            (dirty, dirty.into_iter().collect::<Vec<_>>())
         };
 
         let Some(dirty) = dirty else {
@@ -444,6 +700,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
             // Keep resident tiles across the overview threshold (M1-30 / ZOOM-01):
             // zooming out to fit and back in must not re-decode the visible level.
             // Quota eviction in `TileCache::with_tile` still bounds memory.
+            self.keep_range = None;
             self.last_frame = Some(key);
             self.stats = StreamStats {
                 visible_tiles: 0,
@@ -455,15 +712,23 @@ impl<D: TileDecoder> StreamRenderer<D> {
             return RenderReport::with_errors(self.stats, &self.last_tile_errors);
         }
 
-        // When the image covers the whole dirty region every pixel is overwritten by a
-        // tile below (or its placeholder), so the full-canvas background clear is skipped
-        // on the panning hot path (M1-22).
+        // When the image covers the whole dirty region every pixel is overwritten by a tile
+        // below (or its placeholder), so the background clear is skipped on the panning
+        // hot path (M1-22 / M1-30). With exposed strips only uncovered strips are cleared.
         let image_dest = self.image_dest_rect(viewport, (fb_w, fb_h), scale_factor);
         let covers_dirty = image_dest
             .and_then(|dest| dest.intersect(dirty))
             .is_some_and(|overlap| overlap == dirty);
         if !covers_dirty {
-            fb.clear_region(BACKGROUND_RGB, dirty);
+            for rect in &repaint_rects {
+                if image_dest
+                    .and_then(|dest| dest.intersect(*rect))
+                    .is_some_and(|overlap| overlap == *rect)
+                {
+                    continue;
+                }
+                fb.clear_region(BACKGROUND_RGB, *rect);
+            }
         }
         let Some(visible) = viewport.visible_tile_range(
             self.grid.tile_size,
@@ -474,6 +739,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
             scale_factor,
         ) else {
             self.cache.retain_tiles(|_, _| false);
+            self.keep_range = None;
             self.last_frame = Some(key);
             self.stats = StreamStats::default();
             self.last_tile_errors.clear();
@@ -481,6 +747,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
         };
 
         let keep = expand_tile_range(visible, &self.grid, self.neighbour_radius);
+        self.keep_range = Some(keep);
         if self.prefetch_ring() {
             for ty in keep.1..=keep.3 {
                 for tx in keep.0..=keep.2 {
@@ -499,24 +766,34 @@ impl<D: TileDecoder> StreamRenderer<D> {
             for tx in visible.0..=visible.2 {
                 let (x, y) = self.grid.tile_origin(tx, ty);
                 let (w, h) = self.grid.tile_dims(tx, ty);
-                let Some(dest) = viewport
-                    .tile_dest_rect(ImageRect::new(x, y, w, h), (fb_w, fb_h), scale_factor)
-                    .and_then(|dest| dest.intersect(dirty))
+                let Some(dest) =
+                    viewport.tile_dest_rect(ImageRect::new(x, y, w, h), (fb_w, fb_h), scale_factor)
                 else {
                     continue;
                 };
+                let clips: Vec<PixelRect> = repaint_rects
+                    .iter()
+                    .filter_map(|rect| dest.intersect(*rect))
+                    .collect();
+                if clips.is_empty() {
+                    continue;
+                }
                 let blitted = self.with_color_tile(tx, ty, |tile| {
                     let expected = tile.width as usize * tile.height as usize * 4;
                     if tile.rgba.len() != expected {
                         return false;
                     }
-                    blit_tile_clipped(fb, viewport, tile.as_ref(), scale_factor, Some(dirty))
-                        .is_some()
+                    for clip in &clips {
+                        blit_tile_clipped(fb, viewport, tile.as_ref(), scale_factor, Some(*clip));
+                    }
+                    true
                 });
                 match blitted {
                     Ok(true) => drawn += 1,
                     Ok(false) => {
-                        fb.clear_region(PLACEHOLDER_RGB, dest);
+                        for clip in &clips {
+                            fb.clear_region(PLACEHOLDER_RGB, *clip);
+                        }
                         tile_errors.push(TileRenderError {
                             tx,
                             ty,
@@ -524,7 +801,9 @@ impl<D: TileDecoder> StreamRenderer<D> {
                         });
                     }
                     Err(err) => {
-                        fb.clear_region(PLACEHOLDER_RGB, dest);
+                        for clip in &clips {
+                            fb.clear_region(PLACEHOLDER_RGB, *clip);
+                        }
                         tile_errors.push(TileRenderError {
                             tx,
                             ty,
@@ -597,6 +876,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
             // Keep resident tiles across the overview threshold (M1-30 / ZOOM-01):
             // zooming out to fit and back in must not re-decode the visible level.
             // Quota eviction in `TileCache::with_tile` still bounds memory.
+            self.keep_range = None;
             self.last_frame = Some(key);
             self.stats = StreamStats {
                 visible_tiles: 0,
@@ -617,6 +897,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
             scale_factor,
         ) else {
             self.cache.retain_tiles(|_, _| false);
+            self.keep_range = None;
             self.last_frame = Some(key);
             self.stats = StreamStats::default();
             self.last_tile_errors.clear();
@@ -624,6 +905,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
         };
 
         let keep = expand_tile_range(visible, &self.grid, self.neighbour_radius);
+        self.keep_range = Some(keep);
 
         // Prefetch the neighbour ring first (best effort): decoding errors on tiles that
         // are not visible must not fail the frame, and drawing the visible tiles
@@ -790,11 +1072,15 @@ mod tests {
         assert_eq!(stats.drawn_tiles, 0);
         assert_eq!(fb.dirty_rect(), None);
 
-        // Pan: only the union of the old and new image rectangles is repainted.
+        // Pan: the existing framebuffer scrolls in place and only the newly exposed
+        // right-hand strip's tiles are blitted (M1-30).
         let mut moved = vp;
         moved.center_x += 10.0;
         let stats = renderer.render_dirty(&mut fb, &moved, scale, None);
-        assert!(stats.drawn_tiles > 0);
+        assert_eq!(
+            stats.drawn_tiles, 0,
+            "the exposed 10 px strip is letterbox background; no tiles are blitted"
+        );
         let dirty = fb.take_dirty_rect().expect("pan marks the changed region");
         assert!(dirty.width() < fb_w, "letterbox columns stay untouched");
         assert_eq!((dirty.y0, dirty.y1), (88, 1112));
@@ -1426,12 +1712,107 @@ mod tests {
 
         vp.pan_by(20.0, 0.0);
         let pan = renderer.render_dirty(&mut fb, &vp, 1.0, None);
-        assert_eq!(pan.drawn_tiles, initial_drawn);
+        assert_eq!(
+            pan.drawn_tiles, 2,
+            "only tiles touching the newly exposed strips are blitted"
+        );
+        assert!(
+            pan.drawn_tiles < initial_drawn,
+            "pan blits fewer than all visible tiles"
+        );
         assert_eq!(
             renderer.cache.misses, initial_misses,
             "a 20 px pan inside the same tiles must not decode anything new"
         );
-        assert!(fb.take_dirty_rect().is_some());
+        assert!(
+            fb.take_dirty_rect().is_some(),
+            "scrolled pixels are uploaded"
+        );
+
+        // Pixel-for-pixel equivalence with a full render after the scroll.
+        let (grid2, decoder2) = solid_2x2_image();
+        let mut fresh = StreamRenderer::new(grid2, decoder2, 16 * 1024 * 1024);
+        let mut full_fb = Framebuffer::new(fb_w, fb_h);
+        fresh.render(&mut full_fb, &vp, 1.0, None);
+        assert_eq!(fb.rgba(), full_fb.rgba());
+    }
+
+    /// M1-30: neighbour-ring prefetch is a pure plan plus bounded backfill; no decoding
+    /// happens inside `render_dirty` when background prefetch is enabled.
+    #[test]
+    fn background_prefetch_plan_and_backfill_respect_keep_ring_and_quota() {
+        let grid = TileGrid::new(8688, 5792, 512);
+        let decoder = CountingDecoder::new();
+        let decoded_log = decoder.log();
+        let mut renderer =
+            StreamRenderer::new(grid, decoder, 16 * 1024 * 1024).with_background_prefetch(true);
+        let (fb_w, fb_h) = (3024_u32, 1964_u32);
+        let scale = 2.0_f32;
+        let mut vp = Viewport::new(8688, 5792);
+        vp.zoom = 3.0;
+        let mut fb = Framebuffer::new(fb_w, fb_h);
+
+        let first = renderer.render_dirty(&mut fb, &vp, scale, None);
+        assert_eq!(first.visible_tiles, 2);
+        assert_eq!(first.drawn_tiles, 2);
+        assert_eq!(first.resident_tiles, 2, "no synchronous ring decode");
+        assert_eq!(decoded_log.borrow().len(), 2);
+        let _ = fb.take_dirty_rect();
+
+        let plan = renderer.prefetch_plan(&vp, fb_w, fb_h, scale, false);
+        assert_eq!(
+            plan.len(),
+            MAX_PREFETCH_PER_PASS,
+            "bounded per pass even though the ring has 10 uncached tiles"
+        );
+        assert_eq!(plan[0], (6, 5), "closest neighbour comes first");
+        assert_eq!(
+            renderer.prefetch_plan(&vp, fb_w, fb_h, scale, true).len(),
+            0,
+            "overview path requests no background tiles"
+        );
+
+        // Backfill a planned tile: no framebuffer dirty mark and no synchronous decode.
+        let (tx, ty) = plan[0];
+        assert!(renderer.backfill_tile(tx, ty, test_tile(&grid, tx, ty)));
+        assert!(renderer.cache.contains(tx, ty));
+        assert_eq!(fb.dirty_rect(), None, "backfill never repaints");
+        assert_eq!(
+            decoded_log.borrow().len(),
+            2,
+            "no decode inside render_dirty"
+        );
+
+        // A tile outside the last keep ring is dropped as stale.
+        assert!(!renderer.backfill_tile(0, 0, test_tile(&grid, 0, 0)));
+
+        // A very small quota still bounds resident tiles after backfill.
+        let mut tight = StreamRenderer::new(grid, CountingDecoder::new(), 4 * 1024 * 1024)
+            .with_background_prefetch(true);
+        tight.render_dirty(&mut fb, &vp, scale, None);
+        for &(tx, ty) in &plan {
+            tight.backfill_tile(tx, ty, test_tile(&grid, tx, ty));
+        }
+        assert!(tight.cache.used_bytes() <= tight.cache.quota_bytes());
+    }
+
+    fn test_tile(grid: &TileGrid, tx: u32, ty: u32) -> TileData {
+        let (x, y) = grid.tile_origin(tx, ty);
+        let (width, height) = grid.tile_dims(tx, ty);
+        let mut rgba = vec![0_u8; width as usize * height as usize * 4];
+        for px in rgba.as_chunks_mut::<4>().0 {
+            px[0] = (tx as u8).wrapping_mul(13).wrapping_add(20);
+            px[1] = (ty as u8).wrapping_mul(7).wrapping_add(30);
+            px[2] = 180;
+            px[3] = 255;
+        }
+        TileData {
+            x,
+            y,
+            width,
+            height,
+            rgba: rgba.into(),
+        }
     }
 
     // --- M3-09: display colour pass and generation-tagged derived tiles ---

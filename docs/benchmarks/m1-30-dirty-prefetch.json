@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "requirement": "M1-30",
+  "measured_at": "2026-12-28T16:28:12+00:00",
+  "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+  "scope": "Release build of wb/m1-30 on a heavily loaded shared host. Footprint uses footprint -p after 3 s (and 6 s, which did not finish before the sandbox broker expired) with isolated PEEKABOO_CONFIG_DIR. Pan gate not captured: frame.py reported 'no rendered frames captured' twice (macOS display locked / GUI window not visible). No pan timing is claimed for this commit.",
+  "binary_bytes": {
+    "peekaboo": 3950160,
+    "peekaboo-gui": 5800512,
+    "peekaboo-mcp": 3599648
+  },
+  "footprint_mb": {
+    "idle": [
+      [
+        70.0,
+        121.0
+      ],
+      [
+        70.0,
+        121.0
+      ]
+    ],
+    "prepared_4096x3072_3s": [
+      [
+        70.0,
+        121.0
+      ],
+      [
+        70.0,
+        121.0
+      ]
+    ],
+    "note": "[steady, kernel_peak] per run; loaded shared host, not isolated. 3 s settle may precede prepared tile install under host load, so no 12.6 MP steady-state claim is made."
+  },
+  "pan": {
+    "captured": false,
+    "reason": "benches/frame.py reported 'no rendered frames captured' on 2 attempts (display locked / GUI window not visible)"
+  },
+  "renderer": {
+    "scroll_pan": "in-place RGBA row shift; tile blits restricted to newly exposed strips",
+    "max_prefetch_per_pass": 8,
+    "max_tile_prefetch_inflight": 4,
+    "overview_tiles_kept": true
+  }
+}

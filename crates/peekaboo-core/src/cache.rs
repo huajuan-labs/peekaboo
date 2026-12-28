@@ -577,6 +577,21 @@ impl<D: TileDecoder> TileCache<D> {
         }
         self.misses += 1;
         let data = self.decoder.decode_tile(&self.grid, tx, ty)?;
+        self.insert_decoded(tx, ty, data)?;
+        let cached = self.map.get(&(tx, ty)).expect("tile was just inserted");
+        Ok(f(&cached.data))
+    }
+
+    /// Inserts an already-decoded tile under the same validation and LRU quota rules as
+    /// [`TileCache::with_tile`], without calling the decoder. Used to backfill the cache
+    /// from a background prefetch on the UI thread (M1-30).
+    pub fn insert_decoded(&mut self, tx: u32, ty: u32, data: TileData) -> io::Result<()> {
+        if !self.grid.contains(tx, ty) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("tile ({tx}, {ty}) is outside the tile grid"),
+            ));
+        }
         let (ew, eh) = self.grid.tile_dims(tx, ty);
         let expected = ew as usize * eh as usize * 4;
         if data.rgba.len() != expected {
@@ -600,6 +615,12 @@ impl<D: TileDecoder> TileCache<D> {
                 ),
             ));
         }
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some(existing) = self.map.remove(&(tx, ty)) {
+            self.lru.remove(&existing.last_used);
+            self.used_bytes = self.used_bytes.saturating_sub(existing.data.byte_len());
+        }
         while self.used_bytes + bytes > self.quota_bytes {
             let Some((&old_tick, &oldest)) = self.lru.iter().next() else {
                 break;
@@ -622,8 +643,7 @@ impl<D: TileDecoder> TileCache<D> {
         );
         debug_assert!(self.used_bytes <= self.quota_bytes);
         debug_assert_eq!(self.lru.len(), self.map.len());
-        let cached = self.map.get(&(tx, ty)).expect("tile was just inserted");
-        Ok(f(&cached.data))
+        Ok(())
     }
 
     /// Drops every cached tile for which `keep` returns `false` (releasing quota without

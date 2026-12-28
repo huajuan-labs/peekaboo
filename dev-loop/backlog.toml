@@ -1714,7 +1714,12 @@ title = "Streaming renderer: tile-level dirty repaint, background prefetch, keep
 milestone = "M1"
 area = "app"
 priority = "P2"
-status = "open"
+status = "done"
+session = "workbuddy-m130"
+claimed_at = "2026-12-28"
+verified_at = "2026-12-29"
+verified_head = "69e587a"
+done_at = "2026-12-29"
 source = "docs/CODE-REVIEW-2026-12-24.md §2.1; crates/peekaboo-core/src/stream.rs:173"
 acceptance = [
   "Panning repaints only newly exposed or invalidated tiles instead of clearing and re-blitting the union of old and new image rectangles",
