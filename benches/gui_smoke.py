@@ -188,6 +188,7 @@ def run_unix(binary: Path, cache_dir: Path, system: str, settle_ms: int,
         "steady_mb": steady_mb,
         "peak_mb": peak_mb,
         "metric": "phys_footprint_peak" if system == "Darwin" else "VmHWM",
+        "stderr_tail": stderr_buf.decode("utf-8", errors="replace")[-2000:],
         "raw": None,
     }
     if out is not None:
@@ -260,8 +261,11 @@ def main() -> int:
         "ceiling_mb": ceilings[system],
         "gate": gate,
         "pass": measurement["milestone_complete"] and gate["pass"],
+        "stderr_tail": measurement.get("stderr_tail"),
         "raw": measurement["raw"],
     }
+    if not report["pass"] and report["stderr_tail"]:
+        print("GUI stderr tail:\n" + report["stderr_tail"].strip(), file=sys.stderr)
     if args.out is not None and system != "Windows":
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
