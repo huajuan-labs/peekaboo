@@ -14,7 +14,7 @@ Meanwhile multimodal models can look at an image and describe it. That is a diff
 
 | Dimension | For a human (GUI) | For an agent (CLI / MCP) | Today | Main gaps |
 | --- | --- | --- | --- | --- |
-| **Fast** | window visible fast, first frame before metadata, directional prefetch, strip that scrolls without stalls | header-only triage (`info` ≈ 3 MB / 6 ms) before any pixel is decoded | partly: lazy first frame, dirty-rect repaint, virtualised strip | window-before-load (M1-23), background prefetch (M1-30) |
+| **Fast** | window visible fast, first frame before metadata, directional prefetch, strip that scrolls without stalls | header-only triage (`info` ≈ 3 MB / 6 ms) before any pixel is decoded | partly: lazy first frame, dirty-rect repaint, virtualised strip, layered neighbour prefetch with a dedicated quota bucket (M1-34) | window-before-load (M1-23) |
 | **Clear** | true 1:1, magnifier with pixel grid, correct HiDPI mapping, ICC / HDR | ROI handed over at native resolution, no silent downscaling | no: PNG/JPEG only, no colour management | M3-04 (ICC/HDR), M3-05 (HEIC/AVIF/JXL/RAW), `VIEW-02` |
 | **Exact** | colour picker, ruler, channel view, histogram, A/B and slider comparison | the same numbers as assertable JSON with `schema_version` | partly: `pick-color`, `histogram`, `compare`, `exif` exist on the CLI; GUI has histogram and EXIF rows only | `VIEW-02`, `VIEW-03`, `VIEW-06` |
 | **Complete** | every common format, huge / panoramic / tall images, folder-level browsing | directory listing, region reads, batch operations | partly: folder strip exists; region reads landed (VIEW-04); extra formats via packs only | M3-05 |

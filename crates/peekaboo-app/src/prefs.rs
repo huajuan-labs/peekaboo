@@ -135,6 +135,8 @@ pub struct Preferences {
     pub always_apply_color: Option<bool>,
     /// Opt-in PQ/HLG → SDR tone map in the derived tile pass (M3-10).
     pub hdr_tone_map: Option<bool>,
+    /// One-click low-data preset: disables layered neighbour prefetch (M1-34).
+    pub low_data: Option<bool>,
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
     /// Stored locally only; never uploaded or shared.
     pub recent: Vec<PathBuf>,
@@ -415,6 +417,9 @@ impl Preferences {
         }
         if let Some(value) = self.hdr_tone_map {
             fields.push(format!("\"hdr_tone_map\": {value}"));
+        }
+        if let Some(value) = self.low_data {
+            fields.push(format!("\"low_data\": {value}"));
         }
         if let Some(bounds) = self.window_bounds.filter(WindowBounds::is_valid) {
             fields.push(format!(
@@ -706,6 +711,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "hdr_tone_map" => reader
                     .parse_bool()
                     .map(|value| prefs.hdr_tone_map = Some(value)),
+                "low_data" => reader
+                    .parse_bool()
+                    .map(|value| prefs.low_data = Some(value)),
                 "recent" => reader
                     .parse_string_array()
                     .map(|values| prefs.recent = normalise_recent(values)),
@@ -778,6 +786,7 @@ fn is_known_key(key: &str) -> bool {
             | "clear_tiles_on_exit"
             | "always_apply_color"
             | "hdr_tone_map"
+            | "low_data"
             | "recent"
             | "recent_opened"
     )
@@ -1220,6 +1229,7 @@ mod tests {
             clear_tiles_on_exit: Some(true),
             always_apply_color: Some(true),
             hdr_tone_map: Some(true),
+            low_data: Some(true),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
                 y: 48.0,
@@ -1356,6 +1366,7 @@ mod tests {
         assert_eq!(loaded.prefs.scan_scope(), Some(ScanScope::Recursive));
         assert_eq!(loaded.prefs.grouping(), Some(Grouping::ByFolder));
         assert_eq!(loaded.prefs.window_bounds, prefs.window_bounds);
+        assert_eq!(loaded.prefs.low_data, Some(true));
     }
 
     #[test]

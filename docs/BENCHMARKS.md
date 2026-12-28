@@ -374,6 +374,29 @@ What changed and what it costs (recorded honestly, gates not moved):
   quota eviction still bounds memory (asserted by `dirty_sequence_matches_full_render_across_zoom_pan_rotate_and_overview`
   and `render_dirty_keeps_resident_tiles_across_overview_transition`).
 
+### M1-34 layered neighbour prefetch check (2026-12-29, macOS M4, macOS 27.0.1)
+
+Release build of `wb/m1-34` on a dedicated worktree target (the shared target caused cargo
+fingerprint collisions between worktrees). Raw data:
+[benchmarks/m1-34-prefetch.json](benchmarks/m1-34-prefetch.json). The 50 MP baseline is a
+deterministic 8688×5792 JPEG (`magick -size 8688x5792 plasma:fractal -quality 88`, 7.3 MB).
+
+| Metric | Measured | Gate / stretch | Verdict |
+| --- | --- | --- | --- |
+| Press-next first frame into a prefetched 50 MP neighbour (headless core prepare) | **25.98 ms** median (25.79–27.08 ms, 5 runs; cold no-prefetch 2708.08 ms median) | < 80 ms | PASS (core-level; GUI key-press-to-pixel timing not captured on this locked-display host) |
+| L1 preview bucket occupancy | 5,595,136 B of 12,582,912 B cap (2 × 1024 px previews, `default` profile) | ≤ 12 MiB bucket | PASS |
+| Release binaries (`peekaboo` / `peekaboo-mcp` / `peekaboo-gui`) | 3.77 / 3.43 / 5.55 MiB | ≤ 3.2 / ≤ 3.2 / ≤ 4.0 MiB product target | MISS (tracked by M1-33; CI ceilings 5.0 / 4.5 / 6.5 MiB pass; gates not moved) |
+| GUI idle / 50 MP `phys_footprint` | not remeasured | ≤ 150 / ≤ 160 MB | **not measured** on this branch; previous M1-30 check on this host class recorded 70 MB steady / 121 MB kernel peak |
+
+Measured with `cargo run --release -p peekaboo-core --example prefetch_first_frame --
+target/fixtures/synthetic50mp.jpg --runs 5 --out docs/benchmarks/m1-34-prefetch.json`:
+after dwelling on image A, Tier L1 decodes reduced previews for the two neighbours ahead
+into `PrefetchBucket` and Tier L2 warms the ingest disk cache for the immediate ±1 neighbours
+(and drops the `PreparedImage`); the timed step is `ingest_first_frame_with_preview` plus
+`IngestCache::prepare` for the next neighbour, i.e. the whole first-frame preparation path
+excluding GUI presentation. The cold path prepares the same 50 MP neighbour without any
+prefetch (2708 ms median), so the prefetched path is ~104× faster and clears the 80 ms gate.
+
 ### Regression gates (ceilings)
 
 These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. On the macOS GUI 50 MP `phys_footprint` ceiling, the M3-03 histogram regression (189.0 MB vs ≤ 160 MB) is removed by M1-21: steady `phys_footprint` now measures 123.0 MB with the sidebar open and 133.0 MB hidden ([M1-21 check](#m1-21-lazy-sampled-gui-histogram-check-2026-12-25-macos-m4-macos-2701)); kernel lifetime `phys_footprint_peak` (162.0 MB sidebar open) and the remaining non-histogram canvas-buffer overhead over empty idle are still recorded honestly there. The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.

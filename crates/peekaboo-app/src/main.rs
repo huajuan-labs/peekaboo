@@ -20,6 +20,7 @@ mod display_color;
 mod edit_export;
 mod frame_coalesce;
 mod macos_imageio;
+mod neighbour_prefetch;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod pinch;
 

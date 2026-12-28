@@ -1,0 +1,31 @@
+{
+  "cold_press_next_ms": {
+    "median": 2708.076,
+    "runs": [
+      3052.701,
+      3342.936,
+      2708.076,
+      2558.318,
+      2610.667
+    ]
+  },
+  "gate_ms": 80.0,
+  "l1_bucket_bytes": 5595136,
+  "l1_bucket_cap_bytes": 12582912,
+  "prefetched_press_next_ms": {
+    "gate_pass": true,
+    "median": 25.981,
+    "runs": [
+      25.981,
+      25.845,
+      25.789,
+      27.081,
+      26.122
+    ]
+  },
+  "profile": "default",
+  "requirement": "M1-34",
+  "runs": 5,
+  "source": "/Users/wu/my_code/Peekaboo/target/fixtures/synthetic50mp.jpg",
+  "source_bytes": 7703522
+}

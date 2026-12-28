@@ -23,9 +23,10 @@ use peekaboo_core::compare_view::{CompareConfig, CompareMode, split_fraction_fro
 use peekaboo_core::{
     BrowseContext, BrowseFilter, BrowseView, Channel, DEFAULT_INDEX_FILE, DecodeLimits, EditRect,
     GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, Histogram, ImageInfoV1, Index, IngestCache,
-    IngestFirstFrame, MAGNIFIER_CELL_LOGICAL, MAGNIFIER_DEFAULT_SIZE, MINIMAP_MAX_EDGE, PixelGrid,
-    PixelRect, PreparedImage, RedactColor, SortMode, StripScan, StripScanStats, ThumbnailStrip,
-    default_cache_root, histogram_tiles_sampled, ingest_first_frame, magnifier_patch,
+    IngestFirstFrame, L1_DWELL, L2_DWELL, MAGNIFIER_CELL_LOGICAL, MAGNIFIER_DEFAULT_SIZE,
+    MINIMAP_MAX_EDGE, PREFETCH_PREVIEW_MAX_EDGE, PixelGrid, PixelRect, PreparedImage, RedactColor,
+    SortMode, StripScan, StripScanStats, ThumbnailStrip, TravelDirection, default_cache_root,
+    histogram_tiles_sampled, ingest_first_frame, ingest_first_frame_with_preview, magnifier_patch,
     minimap_layout, read_exif,
 };
 
@@ -39,6 +40,7 @@ use crate::edit_export;
 use crate::frame_coalesce::{FrameCoalescer, FrameDecision, average_per_sec};
 #[cfg(target_os = "macos")]
 use crate::macos_imageio;
+use crate::neighbour_prefetch::NeighbourPrefetch;
 use crate::parent_dir;
 use crate::pinch;
 use crate::plugins;
@@ -289,6 +291,7 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
     let initial_prefs = loaded_prefs.prefs;
     state.always_apply_color = initial_prefs.always_apply_color.unwrap_or(false);
     state.hdr_tone_map = initial_prefs.hdr_tone_map.unwrap_or(false);
+    state.low_data = initial_prefs.low_data.unwrap_or(false);
     let saved_bounds = resolved.window_bounds;
     let open_settings = view.open_settings;
     // M1-23: no prepared/EXIF/histogram work before the window exists. `--cache-dir`
@@ -476,6 +479,11 @@ struct ShellView {
     thumb_pipeline: ThumbPipeline,
     /// Bounded off-UI-thread neighbour-ring tile prefetch (M1-30).
     tile_prefetch: TilePrefetch,
+    /// Layered neighbour-image prefetch state and dedicated quota bucket (M1-34).
+    neighbour_prefetch: NeighbourPrefetch,
+    /// Lazily opened index for zero-decode L0 neighbour metadata probes (M1-34).
+    prefetch_index: Option<Arc<Index>>,
+    prefetch_index_attempted: bool,
     /// Folder and scan scope for which a scan is already in flight (prevents duplicates).
     strip_requested: Option<(PathBuf, ScanScope)>,
     /// Bumped for every new folder scan so stale async results are ignored.
@@ -643,6 +651,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> Self {
         let window_created_at = Instant::now();
+        let (profile, low_data) = (state.profile, state.low_data);
         let mut view = Self {
             state,
             cache,
@@ -671,6 +680,9 @@ impl ShellView {
                 MAX_INFLIGHT_THUMB_DECODES,
             ),
             tile_prefetch: TilePrefetch::new(),
+            neighbour_prefetch: NeighbourPrefetch::new(profile, low_data),
+            prefetch_index: None,
+            prefetch_index_attempted: false,
             strip_requested: None,
             strip_epoch: 0,
             scan_cache: ScanCache::default(),
@@ -1919,8 +1931,14 @@ impl ShellView {
             } else if matches!(command, Command::ToggleSidebar | Command::CycleScrollMode) {
                 self.sync_prefs(window);
             }
-            if matches!(command, Command::PrevThumbnail | Command::NextThumbnail) {
+            if let Some(direction) = match command {
+                Command::PrevThumbnail => Some(TravelDirection::Backward),
+                Command::NextThumbnail => Some(TravelDirection::Forward),
+                _ => None,
+            } {
                 self.reveal_selection = true;
+                self.neighbour_prefetch.note_navigation(Some(direction));
+                self.arm_neighbour_prefetch_timers(cx);
                 if let Some(path) = self.state.selected_thumbnail_path() {
                     self.request_open(path, cx);
                 }
@@ -1996,6 +2014,8 @@ impl ShellView {
         self.record_recent_path(&path);
         self.open_epoch = self.open_epoch.wrapping_add(1);
         self.tile_prefetch.reset();
+        self.neighbour_prefetch.note_navigation(None);
+        let cached_preview = self.neighbour_prefetch.preview(&path).cloned();
         let epoch = self.open_epoch;
         self.frame_count = None;
         // A new primary image invalidates the cached core diff summary; if it is
@@ -2039,8 +2059,20 @@ impl ShellView {
                     let source =
                         codec_bridge::prepare_ingest_source(&first_path, &first_cache, &limits)?;
                     let ingest_path = source.ingest_path.clone();
-                    let mut frame = ingest_first_frame(&ingest_path, &first_cache, profile)
-                        .map_err(|err| err.to_string())?;
+                    // Reuse a prefetched L1 preview (M1-34) when the ingest cache misses and
+                    // the source was not transcoded to an OS codec proxy.
+                    let preview = if ingest_path == first_path {
+                        cached_preview
+                    } else {
+                        None
+                    };
+                    let mut frame = ingest_first_frame_with_preview(
+                        &ingest_path,
+                        &first_cache,
+                        profile,
+                        preview,
+                    )
+                    .map_err(|err| err.to_string())?;
                     apply_os_codec_display(&mut frame, &source);
                     Ok::<_, String>((ingest_path, frame))
                 })
@@ -2282,6 +2314,140 @@ impl ShellView {
                         view.state.backfill_prefetched_tile(epoch, tx, ty, tile);
                     }
                     view.schedule_tile_prefetch(_cx);
+                })
+                .ok();
+            });
+            task.detach();
+        }
+    }
+
+    /// Arms the L1 (150 ms) and L2 (400 ms) dwell timers after navigation. Continuous
+    /// navigation resets the clock and bumps the epoch, cancelling in-flight work (M1-34).
+    fn arm_neighbour_prefetch_timers(&mut self, cx: &mut Context<Self>) {
+        if !self.neighbour_prefetch.policy().enabled {
+            return;
+        }
+        let epoch = self.neighbour_prefetch.epoch();
+        for wait in [L1_DWELL, L2_DWELL] {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |view, cx| {
+                    if view.neighbour_prefetch.epoch() == epoch
+                        && view.neighbour_prefetch.policy().enabled
+                    {
+                        view.schedule_neighbour_prefetch(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// Schedules L1 reduced-preview decodes and L2 ingest-cache warming on the background
+    /// executor from the pure `NeighbourPrefetch::plan` (M1-34).
+    fn schedule_neighbour_prefetch(&mut self, cx: &mut Context<Self>) {
+        if !self.neighbour_prefetch.policy().enabled {
+            return;
+        }
+        let ordered: Vec<PathBuf> = self
+            .state
+            .strip()
+            .map(|strip| {
+                (0..strip.len())
+                    .filter_map(|index| strip.path(index))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if ordered.is_empty() {
+            return;
+        }
+        let current = self
+            .state
+            .info
+            .as_ref()
+            .map(|info| PathBuf::from(&info.path))
+            .or_else(|| self.state.selected_thumbnail_path());
+        // Tier L0: read neighbour metadata from the index at zero decode cost.
+        if !self.prefetch_index_attempted {
+            self.prefetch_index_attempted = true;
+            self.prefetch_index = Index::open(DEFAULT_INDEX_FILE).ok().map(Arc::new);
+        }
+        if let Some(index) = self
+            .prefetch_index
+            .as_deref()
+            .or(self.wall_index.as_deref())
+        {
+            self.neighbour_prefetch.l0_probe_neighbours(
+                index,
+                &ordered,
+                current.as_deref(),
+                self.neighbour_prefetch.direction(),
+            );
+        }
+        let plan = self
+            .neighbour_prefetch
+            .plan(&ordered, current.as_deref(), Instant::now());
+        if plan.is_empty() {
+            return;
+        }
+        let epoch = plan.epoch;
+        let profile = self.state.profile;
+        let limits = DecodeLimits::for_profile(profile);
+
+        for path in plan.l1 {
+            if !self.neighbour_prefetch.mark_inflight(&path) {
+                continue;
+            }
+            let decode_path = path.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        codec_bridge::thumbnail_rgba(
+                            &decode_path,
+                            PREFETCH_PREVIEW_MAX_EDGE,
+                            limits,
+                        )
+                    })
+                    .await;
+                this.update(cx, |view, _cx| match decoded {
+                    Ok(image) => {
+                        view.neighbour_prefetch
+                            .insert_preview(epoch, path.clone(), image);
+                    }
+                    Err(_) => view.neighbour_prefetch.finish_inflight(epoch, &path),
+                })
+                .ok();
+            });
+            task.detach();
+        }
+
+        let cache = self.cache.clone();
+        for path in plan.l2 {
+            if !self.neighbour_prefetch.mark_inflight(&path) {
+                continue;
+            }
+            let warm_path = path.clone();
+            let cache = cache.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let warmed = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let source =
+                            codec_bridge::prepare_ingest_source(&warm_path, &cache, &limits)?;
+                        // PreparedImage is dropped immediately: only the ingest disk cache
+                        // keeps the entry, no decoded image is held in memory.
+                        let _ = peekaboo_core::ingest_image(&source.ingest_path, &cache, profile)
+                            .map_err(|err| err.to_string())?;
+                        Ok::<_, String>(())
+                    })
+                    .await;
+                this.update(cx, |view, _cx| {
+                    view.neighbour_prefetch.finish_inflight(epoch, &path);
+                    if warmed.is_ok() {
+                        view.neighbour_prefetch.record_l2_warm(epoch, &path);
+                    }
                 })
                 .ok();
             });
@@ -5057,6 +5223,23 @@ impl ShellView {
                             this.state.refresh_display_color(None, Some(next));
                             if let Err(err) = this.prefs.save() {
                                 eprintln!("peekaboo-gui: could not save HDR preference: {err}");
+                            }
+                            cx.notify();
+                        },
+                    ),
+                    self.settings_toggle_row(
+                        "settings-low-data",
+                        "低流量模式（关闭预取）",
+                        "一键关闭相邻图片的预解码与磁盘缓存预热，并立即释放预取配额",
+                        self.prefs.low_data.unwrap_or(false),
+                        cx,
+                        |this, _window, cx| {
+                            let next = !this.prefs.low_data.unwrap_or(false);
+                            this.prefs.low_data = Some(next);
+                            this.state.low_data = next;
+                            this.neighbour_prefetch.set_low_data(next);
+                            if let Err(err) = this.prefs.save() {
+                                eprintln!("peekaboo-gui: could not save low-data preference: {err}");
                             }
                             cx.notify();
                         },
@@ -8107,6 +8290,7 @@ impl Render for ShellView {
         self.state.set_canvas(fb_w, fb_h, scale);
         self.paint_dirty(window, cx);
         self.schedule_tile_prefetch(cx);
+        self.schedule_neighbour_prefetch(cx);
         self.refresh_magnifier();
         self.ensure_magnifier_image();
         self.ensure_minimap_image();

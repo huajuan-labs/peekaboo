@@ -84,6 +84,7 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     assert_eq!(budget_json["schema_version"], 1);
     assert_eq!(budget_json["profile"], "default");
     assert_eq!(budget_json["total_mb"], 140);
+    assert_eq!(budget_json["prefetch_bucket_mb"], 12);
     assert!(
         budget_json["note"]
             .as_str()
@@ -100,6 +101,7 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     let lean_json: Value = serde_json::from_slice(&lean.stdout).unwrap();
     assert_eq!(lean_json["profile"], "lean");
     assert_eq!(lean_json["total_mb"], 96);
+    assert_eq!(lean_json["prefetch_bucket_mb"], 4);
 
     let roomy = Command::new(bin)
         .args(["budget", "--profile", "roomy"])
@@ -109,6 +111,7 @@ fn cli_contract_info_thumb_budget_and_missing_file() {
     let roomy_json: Value = serde_json::from_slice(&roomy.stdout).unwrap();
     assert_eq!(roomy_json["profile"], "roomy");
     assert_eq!(roomy_json["total_mb"], 256);
+    assert_eq!(roomy_json["prefetch_bucket_mb"], 24);
 
     assert_error_json(
         &Command::new(bin)

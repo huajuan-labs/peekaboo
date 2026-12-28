@@ -437,7 +437,7 @@ Result: `{"dry_run": true|false, "results": [{"op": ..., "status": "planned"|"ok
 
 ### `peekaboo budget [--profile lean|default|roomy]`
 
-Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::QuotaManager` for tracked allocations: quota-aware constructors and streaming decode hold RAII reservations against their category cap and the profile total, and exceeding a cap triggers LRU eviction or refusal (never swapping). Profiles: `lean` 96 MB (default profile shown below: `default` 140 MB, `roomy` 256 MB). An unknown profile exits 1 with an `invalid_argument` structured error.
+Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::QuotaManager` for tracked allocations: quota-aware constructors and streaming decode hold RAII reservations against their category cap and the profile total, and exceeding a cap triggers LRU eviction or refusal (never swapping). Neighbour prefetch (M1-34) spends only its separate `prefetch_bucket_mb` reservation (`lean` 4 / `default` 12 / `roomy` 24 MB), which never evicts the tracked categories and can be reclaimed in one step by the low-data preset. Profiles: `lean` 96 MB (default profile shown below: `default` 140 MB, `roomy` 256 MB). An unknown profile exits 1 with an `invalid_argument` structured error.
 
 ```json
 {
@@ -449,7 +449,8 @@ Prints the memory policy as JSON. The caps are enforced by `peekaboo_core::Quota
   "thumbnail_cache_mb": 12,
   "misc_mb": 12,
   "total_mb": 140,
-  "note": "Enforced by peekaboo_core::QuotaManager for tracked allocations via RAII reservations: quota-constructed Framebuffer (new_with_quota), StagingFrame (ui_shell category), TileCache::new_with_quota, ThumbnailCache::new_with_quota and streaming decode scratch for profile pixel commands. Reservations check category caps and the profile total; caches evict (LRU) or refuse with a profile-named QuotaError, never swapping. Untracked legacy constructors remain bounded per allocation by DecodeLimits.",
+  "prefetch_bucket_mb": 12,
+  "note": "Enforced by peekaboo_core::QuotaManager for tracked allocations via RAII reservations: quota-constructed Framebuffer (new_with_quota), StagingFrame (ui_shell category), TileCache::new_with_quota, ThumbnailCache::new_with_quota and streaming decode scratch for profile pixel commands. Reservations check category caps and the profile total; caches evict (LRU) or refuse with a profile-named QuotaError, never swapping. Neighbour prefetch (M1-34) spends only its separate prefetch_bucket_mb reservation and can be reclaimed in one step. Untracked legacy constructors remain bounded per allocation by DecodeLimits.",
   "schema_version": 1
 }
 ```

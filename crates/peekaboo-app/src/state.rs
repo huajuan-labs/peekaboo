@@ -946,6 +946,8 @@ pub struct ShellState {
     pub zoom_initialized: bool,
     pub scale_factor: f32,
     pub profile: Profile,
+    /// One-click low-data preset: disables layered neighbour prefetch (M1-34).
+    pub low_data: bool,
     image: Option<PreparedImage>,
     folder: Option<PathBuf>,
     /// Image path passed by the OS file association or selected in the strip.
@@ -1074,6 +1076,7 @@ impl ShellState {
             zoom_initialized: false,
             scale_factor: 1.0,
             profile,
+            low_data: false,
             image: None,
             folder: None,
             selected_path: None,

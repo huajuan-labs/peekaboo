@@ -352,6 +352,18 @@ pub fn ingest_first_frame(
     cache: &IngestCache,
     profile: Profile,
 ) -> Result<IngestFirstFrame, Box<dyn Error>> {
+    ingest_first_frame_with_preview(path, cache, profile, None)
+}
+
+/// Same as [`ingest_first_frame`], but reuses a prefetched L1 reduced preview when the
+/// ingest disk cache misses, skipping the preview decode entirely (M1-34). The caller
+/// must have decoded `cached_preview` for the same path at `PREVIEW_MAX_EDGE`.
+pub fn ingest_first_frame_with_preview(
+    path: &Path,
+    cache: &IngestCache,
+    profile: Profile,
+    cached_preview: Option<ThumbnailImage>,
+) -> Result<IngestFirstFrame, Box<dyn Error>> {
     let limits = DecodeLimits::for_profile(profile);
     let info = inspect_limited(path, limits)?;
     let fingerprint = SourceFingerprint::of(path)?;
@@ -363,7 +375,10 @@ pub fn ingest_first_frame(
             prepared: Box::new(prepared),
         });
     }
-    let preview = thumbnail_rgba(path, PREVIEW_MAX_EDGE, limits)?;
+    let preview = match cached_preview {
+        Some(preview) => preview,
+        None => thumbnail_rgba(path, PREVIEW_MAX_EDGE, limits)?,
+    };
     Ok(IngestFirstFrame::Preview {
         info,
         fingerprint,

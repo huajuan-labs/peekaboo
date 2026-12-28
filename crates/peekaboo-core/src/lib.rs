@@ -19,6 +19,7 @@ pub mod ingest;
 pub mod inspect;
 pub mod measure;
 pub mod ops;
+pub mod prefetch;
 pub mod prepared;
 pub mod quota;
 pub mod region;
@@ -95,7 +96,8 @@ pub use info_schema::{
 };
 pub use ingest::{
     CacheEviction, DEFAULT_CACHE_MAX_BYTES, INGEST_TILE_SIZE, IngestCache, IngestFirstFrame,
-    PREVIEW_MAX_EDGE, SourceFingerprint, default_cache_root, ingest_first_frame, ingest_image,
+    PREVIEW_MAX_EDGE, SourceFingerprint, default_cache_root, ingest_first_frame,
+    ingest_first_frame_with_preview, ingest_image,
 };
 pub use inspect::{
     Channel, InspectPixel, InspectPoint, InspectRect, InspectReport, InspectSize,
@@ -114,6 +116,10 @@ pub use measure::{
     region_stats_with_profile,
 };
 pub use ops::{convert_image, convert_image_with_profile, convert_image_with_quota, rename_image};
+pub use prefetch::{
+    BucketInsert, L1_DWELL, L1_MAX_NEIGHBOURS, L2_DWELL, PREFETCH_PREVIEW_MAX_EDGE, PrefetchBucket,
+    PrefetchPlan, PrefetchPolicy, PrefetchTier, TravelDirection, l0_metadata, plan_prefetch,
+};
 pub use prepared::PreparedImage;
 pub use quota::{Category, QuotaError, QuotaManager, Reservation};
 pub use region::{
@@ -220,11 +226,16 @@ pub struct Budget {
     pub thumbnail_cache_mb: u32,
     pub misc_mb: u32,
     pub total_mb: u32,
+    /// Dedicated L1 neighbour-prefetch bucket cap (lean 4 / default 12 / roomy 24 MB).
+    /// Accounted separately from `QuotaManager` categories so prefetch never evicts
+    /// tile-cache, framebuffer or thumbnail reservations and can be reclaimed in one step.
+    pub prefetch_bucket_mb: u32,
     pub note: &'static str,
 }
 
 impl Budget {
-    /// Caps for one profile. Components always sum to `total_mb`.
+    /// Caps for one profile. QuotaManager components always sum to `total_mb`; the
+    /// dedicated `prefetch_bucket_mb` is accounted separately (M1-34).
     pub fn for_profile(profile: Profile) -> Self {
         let (
             ui_shell_mb,
@@ -248,7 +259,8 @@ impl Budget {
             thumbnail_cache_mb,
             misc_mb,
             total_mb,
-            note: "Enforced by peekaboo_core::QuotaManager for tracked allocations via RAII reservations: quota-constructed Framebuffer (new_with_quota), StagingFrame (ui_shell category), TileCache::new_with_quota, ThumbnailCache::new_with_quota and streaming decode scratch for profile pixel commands. Reservations check category caps and the profile total; caches evict (LRU) or refuse with a profile-named QuotaError, never swapping. Untracked legacy constructors remain bounded per allocation by DecodeLimits.",
+            prefetch_bucket_mb: PrefetchPolicy::for_profile(profile).bucket_mb,
+            note: "Enforced by peekaboo_core::QuotaManager for tracked allocations via RAII reservations: quota-constructed Framebuffer (new_with_quota), StagingFrame (ui_shell category), TileCache::new_with_quota, ThumbnailCache::new_with_quota and streaming decode scratch for profile pixel commands. Reservations check category caps and the profile total; caches evict (LRU) or refuse with a profile-named QuotaError, never swapping. Neighbour prefetch (M1-34) spends only its separate prefetch_bucket_mb reservation and can be reclaimed in one step. Untracked legacy constructors remain bounded per allocation by DecodeLimits.",
         }
     }
 }
