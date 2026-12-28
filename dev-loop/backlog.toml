@@ -923,7 +923,14 @@ title = "Linux GPUI shell: enable x11/wayland backend and CI system dependencies
 milestone = "M1"
 area = "app"
 priority = "P2"
-status = "open"
+status = "done"
+session = "main"
+claimed_at = "2026-12-28"
+verified_at = "2026-12-28"
+verified_head = "455d742"
+done_at = "2026-12-28"
+commit = "455d742"
+notes = "Linux gpui 0.2.2 uses explicit 'x11', 'wayland' and 'runtime_shaders' features (never headless); Ubuntu CI (ci.yml) and the Debian 10 release container (release.yml) install X11/Wayland/xkbcommon-x11/fontconfig/Vulkan + xvfb/xauth. gpui -> zed-async-tar -> xattr 0.2.3 expected libc::ENOATTR removed in libc >= 0.2.190, so packaging/patches/xattr (MIT/Apache-2.0) maps ENOATTR = ENODATA on Linux via [patch.crates-io]. Verified natively in an Ubuntu 24.04 Linux container: fmt, clippy -D warnings, workspace tests, release build, audit all green; Xvfb --bench-pan 1 reported peekaboo-startup milestone_complete: true (window_created_ms 260.6 / first_render_ms 262.6), while pan frames remained 0 because headless Xvfb has no display-link ticks — documented honestly in docs/BENCHMARKS.md. macOS native gates green; Linux-only cfg/deps leave Windows behaviour unchanged (Windows CI validates its own target). On macOS, cross-target clippy for x86_64-unknown-linux-gnu needs a Linux cross C toolchain for ring, documented in AGENTS.md."
 depends_on = ["M1-16"]
 source = "docs/DEVELOPMENT.md §Toolchain; ROADMAP.md §M1"
 acceptance = ["gpui is enabled for Linux with an explicit windowing backend feature (x11 or wayland), not the headless fallback", "Ubuntu CI installs the needed system libraries so fmt/clippy/test/release stay green", "peekaboo-gui opens a visible window on the Linux reference machine or Xvfb and benches/gui parity is documented", "No macOS or Windows behaviour regresses"]
