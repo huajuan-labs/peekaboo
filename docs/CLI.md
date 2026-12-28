@@ -595,7 +595,7 @@ With `--control stdio` the CLI instead **inherits the child's stdio handles** an
 
 Result: `{"gui": "<gui path>", "path": "<requested path>", "exit_code": 0, "schema_version": 1}`.
 
-Exit codes: `0` the GUI exited cleanly; `1` runtime error — `io_error` if `<PATH>` or the GUI binary does not exist, `invalid_argument` for an unknown `--profile`, `error` if the GUI exited non-zero (its stderr text is included in the error message); `2` usage/argument error from clap. The GUI runs on macOS and Windows; on Linux `peekaboo-gui` is still a stub (M1-17) that prints a diagnostic and exits 1.
+Exit codes: `0` the GUI exited cleanly; `1` runtime error — `io_error` if `<PATH>` or the GUI binary does not exist, `invalid_argument` for an unknown `--profile`, `error` if the GUI exited non-zero (its stderr text is included in the error message); `2` usage/argument error from clap. The GUI runs on macOS, Windows and Linux (X11/Wayland with Xvfb support, M1-17); on Linux the native trackpad pinch bridge is unavailable and zoom falls back to Ctrl+wheel.
 
 ## Viewer shell (`peekaboo-gui`)
 

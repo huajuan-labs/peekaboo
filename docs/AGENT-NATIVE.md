@@ -17,7 +17,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 | --- | --- |
 | CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `inspect`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / groups / collections), `cache`, `measure`; see [CLI.md](CLI.md) |
 | MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 16 read-only + 6 opt-in write tools; see below |
-| GUI (`peekaboo-gui`) | M1/M3 — macOS and Windows GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows, tile-based histogram sidebar, inspection toolkit (VIEW-02) and A/B split/side-by-side comparison (VIEW-03; `peekaboo view --compare`, Linux stub M1-17) |
+| GUI (`peekaboo-gui`) | M1/M3 — macOS, Windows and Linux (x11/wayland, M1-17) GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows, tile-based histogram sidebar, inspection toolkit (VIEW-02), measurement tools (VIEW-06) and A/B split/side-by-side comparison (VIEW-03; `peekaboo view --compare`) |
 
 ## MCP tools (M2)
 

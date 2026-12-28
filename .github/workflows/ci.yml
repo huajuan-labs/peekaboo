@@ -32,6 +32,14 @@ jobs:
         run: python3 dev-loop/audit.py
       - name: Assert theme.rs is in sync with design tokens
         run: python3 design/gen_theme.py --check
+      - name: Install Linux GUI system libraries (M1-17)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libx11-dev libxcb1-dev libx11-xcb-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev \
+            libvulkan-dev libwayland-dev libvulkan1 mesa-vulkan-drivers xvfb xauth
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
@@ -40,6 +48,9 @@ jobs:
         run: cargo build --release
       - name: Assert release binary size ceilings (M1-33)
         run: python3 benches/check_ceilings.py --binary-sizes-only
+      - name: Smoke-test Linux GUI window under Xvfb (M1-17)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a target/release/peekaboo-gui --bench-pan 1
 
   memory-ceiling:
     name: Assert CLI peak-RSS ceilings

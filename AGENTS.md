@@ -53,6 +53,8 @@ python3 design/gen_theme.py --check
 python3 benches/check_ceilings.py --self-test
 ```
 
+On macOS, the `x86_64-unknown-linux-gnu` clippy invocation requires a Linux cross C toolchain (`x86_64-linux-gnu-gcc`) because gpui's Linux x11/wayland backend pulls in `ring`'s C/asm build script; alternatively run the Linux clippy/test/build natively in an Ubuntu container or let the Ubuntu CI job check it.
+
 `dev-loop/audit.py` enforces section and link parity between `README.md` (English, primary) and `README.zh-CN.md` (Simplified Chinese mirror); update both in the same commit. `packaging/validate.py` checks the four package-manager manifests against `packaging/releases.json`.
 
 ## Releasing

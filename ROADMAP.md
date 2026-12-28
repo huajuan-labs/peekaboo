@@ -38,14 +38,14 @@
 - [x] Tile decoder and LRU tile cache under a hard quota (`peekaboo-core::cache`)
 - [x] Streaming display: viewport + neighbour tiles only (`peekaboo-core::stream`)
 - [x] Quota manager enforcing the lean / default / roomy profiles (`peekaboo-core::quota`, `peekaboo budget --profile`)
-- [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS + Windows; Linux stub tracked as M1-17)
+- [x] `peekaboo-gui` shell: window, toolbar, info sidebar, shortcuts (`crates/peekaboo-app`, GPUI, macOS + Windows + Linux x11/wayland)
 - [x] Dirty-rect repaint in the renderer
 - [x] Thumbnail strip with scaled decoding for JPEG
 - [x] Keyboard and trackpad gestures
 - [x] File association on macOS, Windows and Linux
 - [x] Publish GUI benchmark numbers (idle, cold start, 50 MP peak) on macOS and Windows (M1-14; macOS + Windows published, misses recorded)
 - [x] Windows GPUI shell: remove the macOS-only stub and embed the gpui manifest (M1-16)
-- [ ] Linux GPUI shell: enable x11/wayland backend and CI system dependencies (M1-17; `peekaboo-gui` is currently a stub on Linux)
+- [x] Linux GPUI shell: enable x11/wayland backend and CI system dependencies (M1-17; visible window verified under Xvfb, continuous pan frame ticks require a desktop display link)
 - [x] Folder browsing: recursive-by-default open with explainable scan feedback (OPEN-04), one-click workspace presets (UX-03), left source-navigation folder tree (BRW-02) and bounded cached scope switching so toggling folder / recursive / library does not rescan from scratch (UX-07). Grid overview, metadata filtering and offline indexing remain scoped under BRW-01 / IDX-01 / IDX-02 for lightweight implementation — low footprint constrains implementation, not capability
 - [x] Product-grade welcome/empty state (UX-04): clear primary CTA and drop target, thumbnail recents with readable labels, and no CLI/edit-tool hints in the GUI
 - [x] Unobstructed viewing (UX-06): remove permanent canvas overlays and duplicate controls, and make immersive mode hide every floating element

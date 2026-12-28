@@ -469,6 +469,14 @@ bash benches/mem.sh --runs 5 target/release/peekaboo budget
 
 Raw `mem.sh` JSON is saved in [benchmarks/linux-ci-4253d38.json](benchmarks/linux-ci-4253d38.json). Both peak-RSS medians (3.32 MB and 3.28 MB) are well below the Linux CI ceiling (≤ 12 MB); wall times include `/usr/bin/time -v` spawn overhead and are ~1.4–1.5 ms on the Xeon 6975P-C runner. Local Linux hardware numbers may be added separately when measured.
 
+**Linux GUI parity (M1-17, commit `455d742`)** was measured natively in a Linux container (Ubuntu 24.04, rustc 1.94.1, gpui 0.2.2 with explicit `x11` + `wayland` + `runtime_shaders` features, Xvfb). `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace --locked`, `cargo build --release -p peekaboo-app --locked` and `python3 dev-loop/audit.py` all pass on Linux. The GUI smoke run:
+
+```bash
+xvfb-run -a target/release/peekaboo-gui --bench-pan 1
+```
+
+reported `peekaboo-startup` `window_created_ms` 260.6, `first_render_ms` 262.6, `first_pixel_ms` 262.6, `milestone_complete: true` — a visible Linux window opens and paints under Xvfb. The same run's `peekaboo-bench-pan` reported `frames: 0` / `uploads: 0`: headless Xvfb provides no desktop display-link/vsync ticks, so continuous pan frame timing is not collectible there and **no Linux GUI pan p95 is claimed**. macOS and Windows GUI numbers above are unchanged; Windows remains validated by its own CI job.
+
 **Windows measurement caveat (applies only to the Windows rows marked † above):** Huorong (`HipsDaemon`) on the Windows reference machine machine intermittently holds process execution for ~4.0 s on random launches — reproduced on a 3-line `println!` hello-world binary too. Peak working set is unaffected (8.41–8.54 MB across runs), but wall-time medians and maxima on this machine include security-software scheduling stalls and must not be read as pure startup cost. GUI window-visible times can absorb the same stall; the M1-14 sample recorded 249–331 ms across 10 runs with no ~4 s stall. The Linux CI numbers above were collected on GitHub-hosted Ubuntu runners without Huorong and do not carry this caveat; neither Windows nor these Linux CLI numbers satisfy the macOS Retina GUI gate.
 
 **50 MP JPEG thumbnail numbers** use the synthetic fixture `target/fixtures/synthetic50mp.jpg` (8688×5792, 22,565,318 bytes), generated with `spikes/m05b-gpui/target/release/gpui_viewer --gen-jpeg target/fixtures/synthetic50mp.jpg --width 8688 --height 5792`, and measured with `bash benches/mem.sh --runs 5 --out target/fixtures/thumb.json target/release/peekaboo thumb target/fixtures/synthetic50mp.jpg --size 128 --out target/fixtures/synthetic50mp_thumb.png`. The 39babd6 row is the same command on the previous full-decode implementation; 97ac4a1 decodes at 1/8 IDCT scale.

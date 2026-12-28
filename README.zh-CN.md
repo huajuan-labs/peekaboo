@@ -8,7 +8,7 @@
 
 **极省资源、零广告零弹窗、为 AI agent 时代而生的 Rust 看图工具。**
 
-> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS 与 Windows 上构建运行（Linux 仍为占位 stub，M1-17），可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。待办进展见[路线图](ROADMAP.md)；带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。所有实测数字、回归门槛、框架基线与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md) 及 `docs/benchmarks/` 下的冻结 JSON。
+> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS、Windows 与 Linux（X11/Wayland，M1-17）上构建运行，可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。待办进展见[路线图](ROADMAP.md)；带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。所有实测数字、回归门槛、框架基线与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md) 及 `docs/benchmarks/` 下的冻结 JSON。
 
 <details>
 <summary>测量历史与门槛结果（macOS M4 与 Windows，2026 年 12 月）</summary>
@@ -56,7 +56,7 @@
 ```bash
 cargo build --release
 ./target/release/peekaboo info photo.jpg --pretty
-./target/release/peekaboo-gui photo.jpg   # macOS 与 Windows；Linux GUI 仍为占位 stub
+./target/release/peekaboo-gui photo.jpg   # macOS、Windows 与 Linux（X11/Wayland）
 ./target/release/peekaboo view photo.jpg  # 也可通过 CLI 启动 GUI
 ```
 
@@ -109,7 +109,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 
 ## 构建方式
 
-- **UI 外壳：GPUI（Zed）** —— 在 CPUI spike 未通过 macOS Retina 门槛后选定；macOS 与 Windows 外壳已可用（M1-16），Linux 仍是占位 stub（M1-17）
+- **UI 外壳：GPUI（Zed）** —— 在 CPUI spike 未通过 macOS Retina 门槛后选定；macOS、Windows 与 Linux 外壳已可用（M1-16、M1-17）
 - **图像画布：** 在 `core` 内自研软件渲染器，让 UI 外壳保持可替换（帧时间结果见 [BENCHMARKS.md](docs/BENCHMARKS.md)）
 - **CLI / MCP：** 纯 Rust、JSON 输出，不依赖任何 UI 库
 - **AI 是可选 sidecar：** 独立进程，绝不链接进核心二进制
@@ -119,7 +119,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 ## 已知限制
 
 - **GUI 原图导入状态：** 任意 JPEG/PNG 文件已通过有界导入管线直接打开（M1-18），包含 EXIF 方向归一化与先预览后瓦片；HEIC/HEIF、AVIF、JPEG XL 与 RAW 仍需显式安装本地 `codec` 扩展包或暂不支持，`--cache-dir` 预切瓦片目录仍然可用。详见 [docs/CLI.md](docs/CLI.md)、[docs/CODECS.md](docs/CODECS.md) 与 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ingest-pipeline)。
-- **平台覆盖：** Linux GUI 仍是占位 stub（M1-17）；macOS 与 Windows 的 GPUI 外壳已可用，但各平台内存与启动未达标项均如实列于 [BENCHMARKS.md](docs/BENCHMARKS.md)。Windows 精确式触控板捏合走 Ctrl+滚轮子类路径，尚未在实体硬件上确认。
+- **平台覆盖：** macOS、Windows 与 Linux（X11/Wayland）的 GPUI 外壳均已可用（M1-16、M1-17），但各平台内存与启动未达标项均如实列于 [BENCHMARKS.md](docs/BENCHMARKS.md)。Windows 精确式触控板捏合走 Ctrl+滚轮子类路径，尚未在实体硬件上确认；Linux 无原生捏合事件，缩放使用 Ctrl+滚轮。
 - **色彩管理：** 已实现仅读文件头的 ICC 元数据解析、矩阵 + TRC 配置（sRGB、Display P3、Adobe RGB）的 sRGB 归一化与显示色彩变换（M3-04、M3-09）；变换按显示器代次写入派生缓存，原始图块与磁盘缓存保持色彩中性。不支持的配置返回 `color_unmanaged: true` 并跳过变换；可选的 PQ/HLG → SDR 色调映射（默认关闭、写入派生缓存）可压缩 HDR 高光，不支持的 HDR 传递函数保持原样，渲染意图仍未完成。
 - **浏览与编辑：** GUI 定位为查看器，编辑为非破坏性并导出副本；二维缩略图墙、放大镜/小地图、A/B 对比与全局虚拟集合界面仍在 [ROADMAP.md](ROADMAP.md) 与 [docs/VIEWING.md](docs/VIEWING.md) 中开放。
 
@@ -152,7 +152,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 | M0 | 仓库、CLI 骨架、基准、CI | **已完成**（首个公开 Apache-2.0 正式版 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) 已发布；包管理清单已填入真实 Release 校验和） |
 | M0.5 | CPUI 外壳 spike：50 MP 图像、平移缩放、内存与帧时间门槛 | **已完成 —— Retina 上未过门槛，外壳切换到 GPUI** |
 | M0.5b | GPUI 基线 + 画布移植，重跑门槛 | **已完成 —— 确认 GPUI**（帧时间与图像工作集门槛通过，窗口可见时间门槛未通过；见 [BENCHMARKS.md](docs/BENCHMARKS.md)） |
-| M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联、主题生成、任意原图导入（M1-18）以及流式像素命令与配额预留（M1-19）已落地，EXIF 方向归一化已完成（M1-20）；Linux GUI 仍为占位 stub（M1-17） |
+| M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联、主题生成、任意原图导入（M1-18）以及流式像素命令与配额预留（M1-19）已落地，EXIF 方向归一化已完成（M1-20）；Linux GUI 使用 x11/wayland GPUI 后端（M1-17） |
 | M2 | CLI + MCP 服务与 agent 原生工具 | **进行中** —— JSON CLI（含 `view`、`exif`、`formats`、`index`、`cache`、`collection`）、MCP stdio 服务（11 个只读 + 8 个需显式开启的写入工具）与流式 JPEG 解码已落地 |
 | M3 | 批量转换/重命名、EXIF、直方图、格式支持 | **进行中** —— 批量 dry-run/日志/续跑、EXIF 查看器、直方图、可选格式嗅探（`formats`）、编解码扩展包与逻辑分组/虚拟集合（IDX-04）已落地；色彩管理与剩余扩展包待完成 |
 | M4 | 可选 AI 扩展包（OCR、超分、抠图）以独立 sidecar 运行 | **进行中** —— 扩展包生命周期（M4-04）、本地 macOS Vision 与 Windows OCR sidecar（M4-01/M4-05）及编解码扩展包（M3-07）已落地；超分/抠图扩展包待完成 |
