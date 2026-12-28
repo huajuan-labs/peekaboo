@@ -39,7 +39,7 @@ fn passthrough(path: &Path) -> IngestSource {
 
 /// Human-facing format label for an OS-codec file.
 #[cfg(target_os = "macos")]
-fn format_label(path: &Path) -> String {
+pub fn format_label(path: &Path) -> String {
     let ext = path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -72,12 +72,23 @@ pub fn prepare_ingest_source(
     cache: &IngestCache,
     limits: &DecodeLimits,
 ) -> Result<IngestSource, String> {
+    prepare_ingest_source_at(path, cache, limits, 0)
+}
+
+/// Prepares a specific animation frame (`frame_index > 0`) of an OS-codec source
+/// as a separate bounded proxy PNG, leaving frame 0's cached proxy untouched.
+pub fn prepare_ingest_source_at(
+    path: &Path,
+    cache: &IngestCache,
+    limits: &DecodeLimits,
+    frame_index: usize,
+) -> Result<IngestSource, String> {
     #[cfg(target_os = "macos")]
     {
         if !is_os_codec_path(path) {
             return Ok(passthrough(path));
         }
-        let proxy = proxy_png_path(path, cache, limits)?;
+        let proxy = proxy_png_path(path, cache, limits, frame_index)?;
         Ok(IngestSource {
             ingest_path: proxy,
             original_path: path.to_path_buf(),
@@ -86,13 +97,13 @@ pub fn prepare_ingest_source(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (cache, limits);
+        let _ = (cache, limits, frame_index);
         Ok(passthrough(path))
     }
 }
 
 #[cfg(target_os = "macos")]
-fn proxy_key(path: &Path, limits: &DecodeLimits) -> Result<String, String> {
+fn proxy_key(path: &Path, limits: &DecodeLimits, frame_index: usize) -> Result<String, String> {
     let metadata = std::fs::metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
     let mtime_ns = metadata
         .modified()
@@ -107,6 +118,9 @@ fn proxy_key(path: &Path, limits: &DecodeLimits) -> Result<String, String> {
     metadata.len().hash(&mut hasher);
     mtime_ns.hash(&mut hasher);
     limits.max_alloc_bytes.hash(&mut hasher);
+    if frame_index > 0 {
+        frame_index.hash(&mut hasher);
+    }
     Ok(format!("{:016x}", hasher.finish()))
 }
 
@@ -115,16 +129,17 @@ fn proxy_png_path(
     path: &Path,
     cache: &IngestCache,
     limits: &DecodeLimits,
+    frame_index: usize,
 ) -> Result<PathBuf, String> {
     let dir = cache.root().join(".codec");
-    let key = proxy_key(path, limits)?;
+    let key = proxy_key(path, limits, frame_index)?;
     let out = dir.join(format!("{key}.png"));
     if out.metadata().is_ok_and(|meta| meta.len() > 0) {
         return Ok(out);
     }
     std::fs::create_dir_all(&dir)
         .map_err(|err| format!("cannot create codec cache '{}': {err}", dir.display()))?;
-    let proxy = macos_imageio::decode_proxy_png(path, limits)?;
+    let proxy = macos_imageio::decode_proxy_png_at(path, frame_index, limits)?;
     let tmp = dir.join(format!(".tmp-{key}-{}.png", std::process::id()));
     std::fs::write(&tmp, &proxy.png)
         .map_err(|err| format!("cannot write codec proxy '{}': {err}", tmp.display()))?;
@@ -203,6 +218,35 @@ mod tests {
                 panic!("proxy PNG must ingest: {err}");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn animated_gif_frames_get_distinct_bounded_proxies() {
+        let dir = std::env::temp_dir().join(format!("peekaboo-bridge-gif-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = IngestCache::new(dir.join("cache"));
+        let limits = DecodeLimits::for_profile(Profile::Default);
+        let mut bytes = b"GIF89a\x40\x00\x30\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff".to_vec();
+        for _ in 0..2 {
+            bytes.push(0x21);
+            bytes.extend_from_slice(&[0xf9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
+            bytes.push(0x2c);
+            bytes.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0, 0]);
+            bytes.extend_from_slice(&[0x02, 0x02, 0x44, 0x01, 0x00]);
+        }
+        bytes.push(0x3b);
+        let gif = dir.join("two-frames.gif");
+        std::fs::write(&gif, &bytes).unwrap();
+        let first = prepare_ingest_source_at(&gif, &cache, &limits, 0).unwrap();
+        let second = prepare_ingest_source_at(&gif, &cache, &limits, 1).unwrap();
+        assert_ne!(first.ingest_path, second.ingest_path);
+        assert_eq!(first.original_path, gif);
+        assert_eq!(second.original_path, gif);
+        assert_eq!(second.format, "GIF");
+        assert!(peekaboo_core::ingest_image(&second.ingest_path, &cache, Profile::Default).is_ok());
+        assert_eq!(std::fs::read(&gif).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

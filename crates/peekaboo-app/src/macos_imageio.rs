@@ -273,8 +273,8 @@ fn open_source(path: &Path) -> Result<CfGuard, String> {
     Ok(CfGuard(source))
 }
 
-fn source_dimensions(source: CGImageSourceRef) -> Option<(u32, u32)> {
-    let props = unsafe { CGImageSourceCopyPropertiesAtIndex(source, 0, ptr::null()) };
+fn source_dimensions_at(source: CGImageSourceRef, index: usize) -> Option<(u32, u32)> {
+    let props = unsafe { CGImageSourceCopyPropertiesAtIndex(source, index, ptr::null()) };
     if props.is_null() {
         return None;
     }
@@ -286,8 +286,13 @@ fn source_dimensions(source: CGImageSourceRef) -> Option<(u32, u32)> {
     (width > 0 && height > 0).then_some((width, height))
 }
 
-/// Creates a downscaled (and EXIF-oriented) CGImage whose longest edge is at most `max_edge`.
-fn make_thumbnail(source: CGImageSourceRef, max_edge: u32) -> Result<CgImageGuard, String> {
+/// Creates a downscaled (and EXIF-oriented) CGImage for `index` whose longest
+/// edge is at most `max_edge`.
+fn make_thumbnail_at(
+    source: CGImageSourceRef,
+    index: usize,
+    max_edge: u32,
+) -> Result<CgImageGuard, String> {
     let max_edge_value =
         cf_number_i32(i32::try_from(max_edge).unwrap_or(i32::MAX)).ok_or("ImageIO: max edge")?;
     let keys = [
@@ -314,7 +319,7 @@ fn make_thumbnail(source: CGImageSourceRef, max_edge: u32) -> Result<CgImageGuar
         return Err("ImageIO: could not create thumbnail options".into());
     }
     let _options_guard = CfGuard(options);
-    let image = unsafe { CGImageSourceCreateThumbnailAtIndex(source, 0, options) };
+    let image = unsafe { CGImageSourceCreateThumbnailAtIndex(source, index, options) };
     if image.is_null() {
         return Err("ImageIO: failed to decode image frame".into());
     }
@@ -417,11 +422,23 @@ fn proxy_max_edge(width: u32, height: u32, limits: &DecodeLimits) -> u32 {
     edge.min(u64::from(MAX_PROXY_EDGE)) as u32
 }
 
-/// Decodes one bounded proxy frame through ImageIO, oriented and encoded as RGBA8 PNG.
-pub fn decode_proxy_png(path: &Path, limits: &DecodeLimits) -> Result<ProxyPng, String> {
+/// Decodes one bounded animation frame through ImageIO, oriented and encoded as
+/// RGBA8 PNG. Animated GIF/WebP/APNG sources use this one frame at a time so no
+/// full animation is ever held resident.
+pub fn decode_proxy_png_at(
+    path: &Path,
+    index: usize,
+    limits: &DecodeLimits,
+) -> Result<ProxyPng, String> {
     let source = open_source(path)?;
+    let count = unsafe { CGImageSourceGetCount(source.0) }.max(1);
+    if index >= count {
+        return Err(format!(
+            "ImageIO: frame {index} out of range (total {count})"
+        ));
+    }
     let (src_w, src_h) =
-        source_dimensions(source.0).ok_or("ImageIO: could not read image dimensions")?;
+        source_dimensions_at(source.0, index).ok_or("ImageIO: could not read image dimensions")?;
     if src_w > limits.max_width || src_h > limits.max_height {
         return Err(format!(
             "ImageIO: dimensions {src_w}x{src_h} exceed limit {}x{}",
@@ -429,7 +446,7 @@ pub fn decode_proxy_png(path: &Path, limits: &DecodeLimits) -> Result<ProxyPng, 
         ));
     }
     let max_edge = proxy_max_edge(src_w, src_h, limits);
-    let image = make_thumbnail(source.0, max_edge)?;
+    let image = make_thumbnail_at(source.0, index, max_edge)?;
     let (width, height) = image_dimensions(image.0)?;
     let bytes = check_frame(width, height, limits)?;
     let rgba = draw_rgba(image.0, width, height)?;
@@ -448,7 +465,7 @@ pub fn thumbnail_rgba(
     limits: &DecodeLimits,
 ) -> Result<ThumbnailImage, String> {
     let source = open_source(path)?;
-    let image = make_thumbnail(source.0, size.max(1))?;
+    let image = make_thumbnail_at(source.0, 0, size.max(1))?;
     let (width, height) = image_dimensions(image.0)?;
     check_frame(width, height, limits)?;
     let rgba = draw_rgba(image.0, width, height)?;
@@ -523,7 +540,7 @@ mod tests {
             return;
         }
         let limits = DecodeLimits::for_profile(peekaboo_core::Profile::Default);
-        let proxy = decode_proxy_png(&heic_path, &limits).expect("HEIC proxy decode");
+        let proxy = decode_proxy_png_at(&heic_path, 0, &limits).expect("HEIC proxy decode");
         let decoded = image::load_from_memory(&proxy.png).expect("proxy PNG decodes");
         assert_eq!((decoded.width(), decoded.height()), (64, 48));
         let thumb = thumbnail_rgba(&heic_path, 32, &limits).expect("HEIC thumbnail");
@@ -560,7 +577,7 @@ mod tests {
             if !converted.is_ok_and(|o| o.status.success()) || !out.exists() {
                 continue;
             }
-            let proxy = decode_proxy_png(&out, &limits)
+            let proxy = decode_proxy_png_at(&out, 0, &limits)
                 .unwrap_or_else(|err| panic!("{format} proxy failed: {err}"));
             let decoded = image::load_from_memory(&proxy.png).expect("proxy PNG decodes");
             assert_eq!((decoded.width(), decoded.height()), (64, 48), "{format}");
@@ -584,6 +601,10 @@ mod tests {
         bytes.extend_from_slice(&[0x02, 0x02, 0x44, 0x01, 0x00, 0x3b]);
         std::fs::write(&gif, bytes).unwrap();
         assert_eq!(frame_count(&gif), Some(2));
+        let first = decode_proxy_png_at(&gif, 0, &limits).expect("first GIF frame");
+        let second = decode_proxy_png_at(&gif, 1, &limits).expect("second GIF frame");
+        assert!(!first.png.is_empty() && !second.png.is_empty());
+        assert!(decode_proxy_png_at(&gif, 2, &limits).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

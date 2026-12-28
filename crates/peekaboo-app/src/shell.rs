@@ -30,6 +30,7 @@ use peekaboo_core::{
     minimap_layout, read_exif,
 };
 
+use crate::animation::{AnimationState, FrameCache, MAX_CACHED_FRAMES, PLAYBACK_INTERVAL_MS};
 use crate::browse_wall::{
     BrowseWall, WALL_CELL_H, WALL_CELL_W, WALL_PREVIEW_PX, WALL_THUMB_BUDGET, WALL_THUMB_PX,
     WallRelease, enrich_paths,
@@ -110,17 +111,21 @@ mod menu_actions {
             MenuWorkspaceSimple,
             MenuWorkspaceBrowse,
             MenuWorkspaceWall,
-            MenuToggleSourceTree
+            MenuToggleSourceTree,
+            MenuAnimationToggle,
+            MenuAnimationPrev,
+            MenuAnimationNext
         ]
     );
 }
 
 pub use menu_actions::{
-    MenuActualSize, MenuClearEdits, MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit,
-    MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
-    MenuOpenSettings, MenuPrevImage, MenuPrint, MenuPrintActualSize, MenuQuit, MenuRedact,
-    MenuRedo, MenuRotate, MenuToggleInfo, MenuToggleSourceTree, MenuToggleStrip, MenuUndo,
-    MenuWorkspaceBrowse, MenuWorkspaceSimple, MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
+    MenuActualSize, MenuAnimationNext, MenuAnimationPrev, MenuAnimationToggle, MenuClearEdits,
+    MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit, MenuFullscreen, MenuHide, MenuMinimize,
+    MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder, MenuOpenSettings, MenuPrevImage,
+    MenuPrint, MenuPrintActualSize, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo,
+    MenuToggleSourceTree, MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple,
+    MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -153,6 +158,9 @@ fn menu_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-2", MenuWorkspaceBrowse, None),
         KeyBinding::new("alt-3", MenuWorkspaceWall, None),
         KeyBinding::new("alt-t", MenuToggleSourceTree, None),
+        KeyBinding::new("alt-space", MenuAnimationToggle, None),
+        KeyBinding::new("alt-left", MenuAnimationPrev, None),
+        KeyBinding::new("alt-right", MenuAnimationNext, None),
     ]
 }
 
@@ -205,6 +213,10 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action("适应窗口", MenuFit),
                 MenuItem::action("实际大小 (1:1)", MenuActualSize),
                 MenuItem::action("顺时针旋转", MenuRotate),
+                MenuItem::separator(),
+                MenuItem::action("播放 / 暂停动画", MenuAnimationToggle),
+                MenuItem::action("上一帧", MenuAnimationPrev),
+                MenuItem::action("下一帧", MenuAnimationNext),
                 MenuItem::separator(),
                 MenuItem::action("上一张图片", MenuPrevImage),
                 MenuItem::action("下一张图片", MenuNextImage),
@@ -630,8 +642,10 @@ struct ShellView {
     last_drop_move: Instant,
     /// Explicit confirmation before erasing the recent list (UX-04).
     confirm_clear_recent: bool,
-    /// Frame count for animated sources (GIF/WebP/APNG), `None` when static.
-    frame_count: Option<usize>,
+    /// Playback state for animated sources (GIF/WebP/APNG); static sources have total 0.
+    animation: AnimationState,
+    /// Bounded LRU of decoded animation frame proxies (FMT-04).
+    animation_cache: FrameCache,
     /// Last bounds reported by the laid-out canvas element (M1-28).
     canvas_layout: Option<CanvasLayout>,
     /// Shared with the layout probe so identical bounds do not re-notify.
@@ -783,7 +797,8 @@ impl ShellView {
             drop_active: false,
             last_drop_move: Instant::now(),
             confirm_clear_recent: false,
-            frame_count: None,
+            animation: AnimationState::new(0),
+            animation_cache: FrameCache::new(MAX_CACHED_FRAMES),
             canvas_layout: None,
             canvas_layout_seen: Arc::new(std::sync::Mutex::new(None)),
             canvas_origin_x: 0.0,
@@ -2067,7 +2082,7 @@ impl ShellView {
         self.neighbour_prefetch.note_navigation(None);
         let cached_preview = self.neighbour_prefetch.preview(&path).cloned();
         let epoch = self.open_epoch;
-        self.frame_count = None;
+        self.reset_animation();
         // A new primary image invalidates the cached core diff summary; if it is
         // the same file as B, drop the comparison rather than comparing a file to itself.
         self.compare_diff_summary = None;
@@ -2240,6 +2255,12 @@ impl ShellView {
         task.detach();
     }
 
+    /// Resets animation playback and drops cached frame proxies on image switch.
+    fn reset_animation(&mut self) {
+        self.animation = AnimationState::new(0);
+        let _ = self.animation_cache.clear();
+    }
+
     /// Reports the frame count of animated sources (GIF/WebP/APNG) via ImageIO.
     #[cfg(target_os = "macos")]
     fn spawn_frame_count(&mut self, path: PathBuf, epoch: u64, cx: &mut Context<Self>) {
@@ -2250,13 +2271,196 @@ impl ShellView {
                 .await;
             this.update(cx, |view, cx| {
                 if view.open_epoch == epoch {
-                    view.frame_count = count.filter(|frames| *frames > 1);
+                    view.animation =
+                        AnimationState::new(count.filter(|frames| *frames > 1).unwrap_or(0));
                     cx.notify();
                 }
             })
             .ok();
         });
         task.detach();
+    }
+
+    /// Shows one bounded animation frame without modifying the source file or
+    /// resetting the current viewport (FMT-04).
+    #[cfg(target_os = "macos")]
+    fn show_animation_frame(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.animation.is_animated() {
+            return;
+        }
+        let index = index.min(self.animation.total() - 1);
+        let Some(original) = self
+            .state
+            .info
+            .as_ref()
+            .map(|info| PathBuf::from(&info.path))
+        else {
+            return;
+        };
+        let cache = self.cache.clone();
+        let profile = self.state.profile;
+        let epoch = self.open_epoch;
+        let display_original = original.clone();
+        let known = self.animation_cache.get(index);
+        let task = cx.spawn(async move |this, cx| {
+            let decode_cache = cache.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let limits = DecodeLimits::for_profile(profile);
+                    let source = if let Some(path) = known {
+                        codec_bridge::IngestSource {
+                            ingest_path: path,
+                            original_path: original.clone(),
+                            format: codec_bridge::format_label(&original),
+                        }
+                    } else {
+                        codec_bridge::prepare_ingest_source_at(
+                            &original,
+                            &decode_cache,
+                            &limits,
+                            index,
+                        )?
+                    };
+                    let first = ingest_first_frame(&source.ingest_path, &decode_cache, profile)
+                        .map_err(|err| err.to_string())?;
+                    Ok::<_, String>((source, first))
+                })
+                .await;
+            match result {
+                Ok((source, IngestFirstFrame::Cached { info, prepared })) => {
+                    this.update(cx, |view, cx| {
+                        if view.open_epoch != epoch || !view.animation.is_animated() {
+                            return;
+                        }
+                        let _ = view
+                            .animation_cache
+                            .insert(index, source.ingest_path.clone());
+                        let mut info = info;
+                        apply_os_codec_display_info(&mut info, &source);
+                        view.state.install_prepared(*prepared, info);
+                        view.animation.set_index(index);
+                        view.invalidate_inspection_caches();
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Ok((
+                    source,
+                    IngestFirstFrame::Preview {
+                        info,
+                        fingerprint,
+                        preview,
+                    },
+                )) => {
+                    let mut info = info;
+                    apply_os_codec_display_info(&mut info, &source);
+                    let ingest_path = source.ingest_path.clone();
+                    let prep_cache = cache.clone();
+                    let installed = this
+                        .update(cx, |view, cx| {
+                            if view.open_epoch != epoch || !view.animation.is_animated() {
+                                return false;
+                            }
+                            let _ = view.animation_cache.insert(index, ingest_path.clone());
+                            view.state
+                                .show_preview(info.clone(), &preview, &display_original);
+                            view.animation.set_index(index);
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !installed {
+                        return;
+                    }
+                    let prep_info = info.clone();
+                    let prepared = cx
+                        .background_executor()
+                        .spawn(async move {
+                            prep_cache
+                                .prepare(
+                                    &ingest_path,
+                                    &prep_info,
+                                    &fingerprint,
+                                    Some(&preview),
+                                    profile,
+                                )
+                                .map_err(|err| err.to_string())
+                        })
+                        .await;
+                    this.update(cx, |view, cx| {
+                        if view.open_epoch != epoch || !view.animation.is_animated() {
+                            return;
+                        }
+                        match prepared {
+                            Ok(prepared) => {
+                                view.state.install_prepared(prepared, info);
+                                view.invalidate_inspection_caches();
+                            }
+                            Err(err) => view.state.set_open_error(Some(err)),
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Err(err) => {
+                    this.update(cx, |view, cx| {
+                        if view.open_epoch != epoch || !view.animation.is_animated() {
+                            return;
+                        }
+                        view.state.set_open_error(Some(err));
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        });
+        task.detach();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn show_animation_frame(&mut self, _index: usize, _cx: &mut Context<Self>) {}
+
+    /// Toggles playback and spawns a bounded 100 ms timer task that stops on
+    /// pause, image switch or view drop.
+    fn toggle_animation(&mut self, cx: &mut Context<Self>) {
+        let playing = self.animation.toggle_playing();
+        if playing {
+            let epoch = self.open_epoch;
+            let task = cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(PLAYBACK_INTERVAL_MS))
+                        .await;
+                    let next = this
+                        .update(cx, |view, cx| {
+                            if view.open_epoch != epoch || !view.animation.playing() {
+                                return None;
+                            }
+                            let next = view.animation.advance_playback();
+                            if next.is_some() {
+                                view.show_animation_frame(next.unwrap_or(0), cx);
+                                cx.notify();
+                            }
+                            next
+                        })
+                        .ok()
+                        .flatten();
+                    if next.is_none() {
+                        break;
+                    }
+                }
+            });
+            task.detach();
+        }
+        cx.notify();
+    }
+
+    fn step_animation(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(index) = self.animation.step(delta) {
+            self.show_animation_frame(index, cx);
+            cx.notify();
+        }
     }
 
     /// Clears the OCR panel and cancels any in-flight run when the image changes.
@@ -4621,7 +4825,9 @@ impl ShellView {
                             info.height,
                             info.format.as_str(),
                             size.as_str(),
-                            self.frame_count,
+                            self.animation
+                                .is_animated()
+                                .then_some(self.animation.total()),
                         )),
                         position,
                     ),
@@ -5011,6 +5217,40 @@ impl ShellView {
             .child(backdrop)
             .child(panel)
             .into_any_element()
+    }
+
+    fn animation_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        action: fn(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let button = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_LG))
+            .min_w(px(theme::CONTROL_LG))
+            .px(px(theme::SPACE_2))
+            .rounded_md()
+            .bg(rgb(self.palette.bg_control))
+            .border_1()
+            .border_color(rgb(self.palette.border_subtle))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_CAPTION))
+            .text_color(rgb(self.palette.text_secondary))
+            .hover(|style| style.bg(rgb(self.palette.state_hover)))
+            .active(|style| style.bg(rgb(self.palette.state_pressed)))
+            .child(label);
+        focusable_action(
+            button,
+            !self.settings_open,
+            self.palette.accent,
+            cx,
+            move |this, _window, cx| action(this, cx),
+        )
     }
 
     fn toolbar_button(
@@ -5411,6 +5651,8 @@ impl ShellView {
                         .into_any_element(),
                     self.info_row("平移", "拖拽画布，或按方向键".to_string()).into_any_element(),
                     self.info_row("适应 / 1:1", "空格 / 1".to_string()).into_any_element(),
+                    self.info_row("动画帧", "⌥空格 播放/暂停，⌥← / ⌥→ 逐帧".to_string())
+                        .into_any_element(),
                 ],
             ),
         ]
@@ -7302,6 +7544,62 @@ impl ShellView {
             );
         }
 
+        if overlay_plan.zoom_pill && self.animation.is_animated() {
+            canvas = canvas.child(
+                div()
+                    .id("canvas-animation-pill")
+                    .absolute()
+                    .bottom(px(theme::CANVAS_OVERLAY_INSET
+                        + theme::CONTROL_LG
+                        + theme::SPACE_2))
+                    .right(px(theme::CANVAS_OVERLAY_INSET))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(theme::SPACE_1))
+                    .p(px(theme::SPACE_1))
+                    .rounded_md()
+                    .bg(rgb(self.palette.bg_control_active))
+                    .border_1()
+                    .border_color(rgb(self.palette.border_strong))
+                    .child(self.animation_button(
+                        "anim-prev",
+                        "◀",
+                        |this, cx| this.step_animation(-1, cx),
+                        cx,
+                    ))
+                    .child(self.animation_button(
+                        "anim-toggle",
+                        if self.animation.playing() {
+                            "⏸"
+                        } else {
+                            "▶"
+                        },
+                        |this, cx| this.toggle_animation(cx),
+                        cx,
+                    ))
+                    .child(self.animation_button(
+                        "anim-next",
+                        "▶",
+                        |this, cx| this.step_animation(1, cx),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .min_w(px(theme::ZOOM_VALUE_WIDTH))
+                            .text_center()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .font_family(theme::FONT_MONO)
+                            .text_color(rgb(self.palette.text_primary))
+                            .child(format!(
+                                "{} / {}",
+                                self.animation.frame_number(),
+                                self.animation.total()
+                            )),
+                    ),
+            );
+        }
+
         if overlay_plan.zoom_pill {
             canvas = canvas.child(
                 div()
@@ -7694,8 +7992,15 @@ impl ShellView {
                         body = body.child(self.info_row("方向", format!("EXIF {orientation}")));
                     }
                 }
-                if let Some(frames) = self.frame_count {
-                    body = body.child(self.info_row("动画", format!("{frames} 帧（显示首帧）")));
+                if self.animation.is_animated() {
+                    body = body.child(self.info_row(
+                        "动画",
+                        format!(
+                            "{} / {} 帧（⌥空格 播放/暂停，⌥←/→ 逐帧）",
+                            self.animation.frame_number(),
+                            self.animation.total()
+                        ),
+                    ));
                 }
                 body.into_any_element()
             }
@@ -8249,13 +8554,20 @@ fn first_image_in_dir(dir: &Path, scan: StripScan) -> Option<PathBuf> {
 /// Keeps the original path and format label when an OS-codec proxy was ingested, so the
 /// title, sidebar, EXIF and strip selection all refer to the user's file, not the proxy.
 fn apply_os_codec_display(frame: &mut IngestFirstFrame, source: &codec_bridge::IngestSource) {
-    if source.format.is_empty() {
-        return;
-    }
     let info = match frame {
         IngestFirstFrame::Cached { info, .. } => info,
         IngestFirstFrame::Preview { info, .. } => info,
     };
+    apply_os_codec_display_info(info, source);
+}
+
+fn apply_os_codec_display_info(
+    info: &mut peekaboo_core::ImageInfo,
+    source: &codec_bridge::IngestSource,
+) {
+    if source.format.is_empty() {
+        return;
+    }
     info.path = source.original_path.display().to_string();
     info.format = source.format.clone();
 }
@@ -8820,6 +9132,15 @@ impl Render for ShellView {
             }))
             .on_action::<MenuToggleSourceTree>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ToggleSourceTree, window, cx);
+            }))
+            .on_action::<MenuAnimationToggle>(cx.listener(|this, _, _, cx| {
+                this.toggle_animation(cx);
+            }))
+            .on_action::<MenuAnimationPrev>(cx.listener(|this, _, _, cx| {
+                this.step_animation(-1, cx);
+            }))
+            .on_action::<MenuAnimationNext>(cx.listener(|this, _, _, cx| {
+                this.step_animation(1, cx);
             }))
             .on_action::<MenuMinimize>(cx.listener(|_, _, window, _| window.minimize_window()))
             .on_action::<MenuFullscreen>(cx.listener(|this, _, window, cx| {

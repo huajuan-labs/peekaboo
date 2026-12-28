@@ -288,10 +288,15 @@ no network, core stays framework-free per INF-01):
 - **Original identity preserved.** The title, sidebar, EXIF lookup and strip selection
   keep the user's original path and format label (`HEIC`, `AVIF`, `WebP`, `JPEG XL`,
   `RAW`, `GIF`, `TIFF`, `BMP`, `ICO`, `PSD`, `SVG`); only the decoded pixel source is the proxy.
-- **Animated sources.** `CGImageSourceGetCount` reports the frame count in the canvas
-  overlay and sidebar (`· N 帧（首帧）` / `动画: N 帧（显示首帧）`). Animated GIF (and
-  other multi-frame containers) currently show the **first frame**; frame playback is
-  deferred and tracked separately.
+- **Animated sources (FMT-04).** `CGImageSourceGetCount` reports the frame count in the
+  titlebar subtitle and sidebar. Animated GIF/WebP/APNG default to the **first frame,
+  paused** (no autoplay surprises). `⌥空格` toggles play/pause (100 ms interval, 10 fps),
+  `⌥←` / `⌥→` step frames with wrap-around, and the bottom-right canvas bar shows
+  `▶ / ⏸`, step buttons and `当前 / 总帧数`; the same actions live in the 图像 menu.
+  `macos_imageio::decode_proxy_png_at` decodes one frame at a time under the same
+  `DecodeLimits` budget into `<cache>/.codec/<fingerprint + frame>.png`; `FrameCache`
+  keeps at most 8 frame proxies and removes evicted files. Switching frames preserves the
+  current viewport and never writes to the source file.
 - **Thumbnail strip.** `peekaboo-core::strip` now lists these extensions, and the shell
   decodes their strip thumbnails through ImageIO's downscaling thumbnail API
   (`codec_bridge::thumbnail_rgba`); JPEG/PNG still use the core decoders.
@@ -299,8 +304,10 @@ no network, core stays framework-free per INF-01):
   core reports its structured `unsupported_format` error, unchanged.
 - **Tests.** `macos_imageio` round-trips a `sips`-encoded HEIC (proxy + thumbnail) and
   checks the proxy budget, decodes GIF / TIFF / BMP proxies and verifies the frame count
-  of a minimal 2-frame GIF; `codec_bridge` verifies the `.codec` proxy cache and that core
-  ingests the proxy end to end; `strip` checks the extended extension list.
+  and per-frame proxy decode of a minimal multi-frame GIF; `codec_bridge` verifies the
+  `.codec` proxy cache, distinct frame proxies and that core ingests the proxy end to end;
+  `animation` unit-tests playback bounds, frame stepping and bounded LRU eviction; `strip`
+  checks the extended extension list.
 
 Not yet covered: CLI/MCP commands (`peekaboo info`, `compare`, `convert`, …) still report
 `unsupported_format` for these families; only the GUI has the ImageIO route.
