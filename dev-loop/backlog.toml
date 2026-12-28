@@ -1867,7 +1867,10 @@ title = "Windows CLI ceilings and cross-platform pan frame-time benchmark (bench
 milestone = "INF"
 area = "bench"
 priority = "P2"
-status = "open"
+status = "in_progress"
+session = "workbuddy-inf-08"
+claimed_at = "2026-12-29"
+notes = "CI memory-ceiling extended to windows-latest; cross-platform benches/frame.py documented and Windows pan measurement added to ci.yml; macOS pan p95/interval recorded, Windows CI numbers and Linux Xvfb limitation documented in docs/BENCHMARKS.md"
 source = "docs/CODE-REVIEW-2026-12-24.md §3.3; docs/BENCHMARKS.md; benches/README.md"
 acceptance = [
   "The memory-ceiling CI job also runs on windows-latest for the CLI commands with published ceilings",

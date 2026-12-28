@@ -63,6 +63,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: python3 benches/gui_smoke.py --binary target/release/peekaboo-gui.exe --cache-dir target/fixtures/gui-smoke-prepared --out target/fixtures/gui-smoke-windows.json
+      - name: Measure Windows GUI pan p95 and frame interval (INF-08)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python3 benches/frame.py --binary target/release/peekaboo-gui.exe --cache-dir target/fixtures/gui-smoke-prepared --runs 3 --secs 3 --out target/fixtures/frame-pan-windows.json
 
   memory-ceiling:
     name: Assert CLI peak-RSS ceilings
@@ -71,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -81,7 +85,7 @@ jobs:
       - name: Build release CLI
         run: cargo build --release --bin peekaboo
       - name: Assert CLI peak-RSS ceilings
-        run: python3 benches/check_ceilings.py --binary target/release/peekaboo --runs 5
+        run: python3 benches/check_ceilings.py --binary target/release/peekaboo${{ runner.os == 'Windows' && '.exe' || '' }} --runs 5
       - name: Print Linux CLI mem.sh sample for BENCHMARKS.md
         if: runner.os == 'Linux'
         run: |
@@ -93,3 +97,13 @@ jobs:
           bash benches/mem.sh --runs 5 target/release/peekaboo info target/fixtures/1024.png
           echo "=== mem.sh budget ==="
           bash benches/mem.sh --runs 5 target/release/peekaboo budget
+      - name: Print Windows CLI mem.ps1 sample for BENCHMARKS.md (INF-08)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python3 benches/gen_fixture.py --width 1024 --height 1024 --out target/fixtures/1024.png
+          Write-Output "OS=$([Environment]::OSVersion.VersionString) ARCH=$([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture)"
+          Write-Output "=== mem.ps1 info ==="
+          pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 5 -ProgramArgs info,target/fixtures/1024.png
+          Write-Output "=== mem.ps1 budget ==="
+          pwsh benches/mem.ps1 -Binary target/release/peekaboo.exe -Runs 5 -ProgramArgs budget
