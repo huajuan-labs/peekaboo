@@ -6453,29 +6453,28 @@ impl ShellView {
     /// JPEG/PNG and OS-codec proxy PNGs are printed directly by path; when edits
     /// are active a bounded temporary PNG is composed and removed on return.
     fn print_current(&mut self, fit: bool, cx: &mut Context<Self>) {
-        let source = match crate::print_source::prepare_print_source(&self.state, &self.cache) {
-            Ok(source) => source,
-            Err(err) => {
-                self.edit_message = Some(err);
-                cx.notify();
-                return;
-            }
-        };
-        let (title, width, height) = match self.state.info.as_ref() {
-            Some(info) => (file_name(&info.path), info.width, info.height),
-            None => {
-                self.edit_message = Some("未打开图片".to_string());
-                cx.notify();
-                return;
-            }
-        };
+        if self.state.info.is_none() {
+            self.edit_message = Some("未打开图片".to_string());
+            cx.notify();
+            return;
+        }
         #[cfg(target_os = "macos")]
         {
+            let source = match crate::print_source::prepare_print_source(&self.state, &self.cache) {
+                Ok(source) => source,
+                Err(err) => {
+                    self.edit_message = Some(err);
+                    cx.notify();
+                    return;
+                }
+            };
+            let info = self.state.info.as_ref().expect("checked above");
+            let title = file_name(&info.path);
             let request = crate::macos_print::PrintRequest {
                 path: &source.path,
                 title: &title,
-                width,
-                height,
+                width: info.width,
+                height: info.height,
                 fit,
             };
             match crate::macos_print::run_print_panel(&request) {
@@ -6486,7 +6485,7 @@ impl ShellView {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (fit, width, height);
+            let _ = fit;
             self.edit_message = Some("打印面板目前仅在 macOS 可用".to_string());
         }
         cx.notify();

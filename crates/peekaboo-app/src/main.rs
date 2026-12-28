@@ -27,6 +27,7 @@ mod neighbour_prefetch;
 mod objc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod pinch;
+#[cfg(target_os = "macos")]
 mod print_source;
 
 // Linux GPUI 0.2.2 has no native magnify event; zoom uses Ctrl+wheel (UX-08).
