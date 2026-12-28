@@ -60,14 +60,24 @@ def fail(message: str) -> None:
     sys.exit(1)
 
 
+def windows_program_args(args: list[str]) -> str:
+    """Format argv for `mem.ps1 -ProgramArgs` as a PowerShell array literal."""
+    if any("," in arg or '"' in arg for arg in args):
+        fail(f"arguments containing commas or quotes are not supported on Windows: {args}")
+    return ",".join(args)
+
+
 def run_bench(binary: Path, args: list[str], runs: int, system: str) -> dict:
     """Invoke the platform bench script and return its parsed JSON summary."""
     if system in ("Darwin", "Linux"):
         cmd = ["bash", str(BENCHES / "mem.sh"), "--runs", str(runs), str(binary), *args]
     elif system == "Windows":
+        # pwsh parses `-ProgramArgs info,C:\path` as a PowerShell array literal;
+        # passing separate argv tokens binds only the first to the [string[]] parameter.
         cmd = [
             "pwsh", str(BENCHES / "mem.ps1"),
-            "-Binary", str(binary), "-Runs", str(runs), "-ProgramArgs", *args,
+            "-Binary", str(binary), "-Runs", str(runs),
+            "-ProgramArgs", windows_program_args(args),
         ]
     else:
         fail(f"unsupported platform for benchmark: {system}")
@@ -153,6 +163,8 @@ def main() -> int:
                 assert cfg["binary_sizes_mib"][name][platform_key] > 0
         for platform_key in ("Darwin", "Linux", "Windows"):
             assert cfg["gui_footprint_mb"][platform_key] > 0
+        assert windows_program_args(["info", "C:\\temp\\1024.png"]) == "info,C:\\temp\\1024.png"
+        assert windows_program_args(["budget"]) == "budget"
         print("ok  self-test: ceilings reject RSS, binary-size and GUI-footprint violations")
         return 0
 
