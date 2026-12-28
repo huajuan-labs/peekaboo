@@ -344,6 +344,36 @@ What changed and what it costs (recorded honestly, gates not moved):
   `ThumbnailStrip::cached` / `store_thumbnail`, eliminating the duplicated RGBA copy and the
   clone on the render path.
 
+### M1-30 tile-level dirty repaint and background prefetch check (2026-12-28, macOS M4, macOS 27.0.1)
+
+Release build of `wb/m1-30` on a heavily loaded shared host. Raw data:
+[benchmarks/m1-30-dirty-prefetch.json](benchmarks/m1-30-dirty-prefetch.json).
+
+| Metric | Measured | Gate / stretch | Verdict |
+| --- | --- | --- | --- |
+| GUI idle `phys_footprint` | **70 MB** steady (121 MB kernel peak, 2 runs) | ≤ 150 MB idle gate | PASS (shared host, not isolated) |
+| GUI 4096×3072 prepared `phys_footprint` | **70 MB** steady at 3 s settle (121 MB kernel peak, 2 runs) | ≤ 160 MB 50 MP gate | not comparable (12.6 MP fixture; 3 s settle may precede prepared tile install under host load) |
+| Pan 300 % frame p95 | not captured | ≤ 16 ms ADR gate | **not measured** — `benches/frame.py` reported `no rendered frames captured` twice (macOS display locked / window not visible); last measured pan on this host class is [M1-31](#m1-31-olog-n-tile-cache-eviction-and-bounded-mmap-reuse-check-2026-12-28-macos-m4-macos-2701) at 3.99 ms |
+| Release binaries (`peekaboo` / `peekaboo-mcp` / `peekaboo-gui`) | 3.77 / 3.43 / 5.53 MiB | ≤ 3.2 / ≤ 3.2 / ≤ 4.0 MiB | MISS (tracked by M1-33; gates not moved) |
+
+What changed and what it costs (recorded honestly, gates not moved):
+
+- **Tile-level dirty repaint.** A pure integer-pixel pan (same zoom, no rotation, no external
+  damage) scrolls existing framebuffer rows in place via `shift_rgba_rows` (`copy_within`, no
+  temporary allocation) and restricts tile blits to the newly exposed strips from
+  `subtract_rect`. Zoom, rotation, fractional pan and external damage keep the previous
+  dirty-union path. Unit tests assert `drawn_tiles` for a sub-tile pan and byte-identical
+  parity against a full render.
+- **Off-UI-thread neighbour-ring prefetch.** `with_background_prefetch(true)` removes
+  synchronous neighbour-ring decoding from `render_dirty` / `render`; the shell schedules up
+  to `MAX_TILE_PREFETCH_INFLIGHT` (4) decodes on GPUI's background executor from a pure plan
+  capped at `MAX_PREFETCH_PER_PASS` (8) closest-first tiles. Results are backfilled on the UI
+  thread through `TileCache::insert_decoded` under the same validation and quota rules, with
+  stale epochs and out-of-ring tiles dropped.
+- **Overview retention.** Resident tiles are kept across the overview zoom threshold while
+  quota eviction still bounds memory (asserted by `dirty_sequence_matches_full_render_across_zoom_pan_rotate_and_overview`
+  and `render_dirty_keeps_resident_tiles_across_overview_transition`).
+
 ### Regression gates (ceilings)
 
 These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. On the macOS GUI 50 MP `phys_footprint` ceiling, the M3-03 histogram regression (189.0 MB vs ≤ 160 MB) is removed by M1-21: steady `phys_footprint` now measures 123.0 MB with the sidebar open and 133.0 MB hidden ([M1-21 check](#m1-21-lazy-sampled-gui-histogram-check-2026-12-25-macos-m4-macos-2701)); kernel lifetime `phys_footprint_peak` (162.0 MB sidebar open) and the remaining non-histogram canvas-buffer overhead over empty idle are still recorded honestly there. The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.
@@ -385,6 +415,14 @@ The `memory-ceiling` job in `.github/workflows/ci.yml` builds the release CLI an
 | `budget` | — | ≤ 6 MB | ≤ 12 MB | ≤ 24 MB |
 
 Windows uses `benches/mem.ps1` when `check_ceilings.py` is run locally; it is not yet in the CI matrix because the runner's peak working set is noisier than the macOS/Linux RSS gate. Local verification on the reference Mac measured `info` 3.00 MB and `budget` 2.61 MB against the 6 MB ceilings (commit `4ad0284`); on GitHub's Ubuntu runner commit `4253d38` measured `info` 3.32 MB and `budget` 3.28 MB against the 12 MB ceilings; `--self-test` verifies that a violation is rejected.
+
+The `check` job (Ubuntu, macOS, Windows) also runs `python3 benches/check_ceilings.py --binary-sizes-only` after `cargo build --release`, asserting all three release binaries against per-platform ceilings in `benches/ceilings.json` (`binary_sizes_mib`). These are CI regression ceilings with runner/allocator headroom, **not** a lowering of the product-target sizes in the table above:
+
+| Binary | macOS CI (`Darwin`) | Linux CI (`Linux`) | Windows CI (`Windows`) |
+| --- | --- | --- | --- |
+| `peekaboo` | ≤ 5.0 MiB | ≤ 7.0 MiB | ≤ 8.0 MiB |
+| `peekaboo-mcp` | ≤ 4.5 MiB | ≤ 7.0 MiB | ≤ 8.0 MiB |
+| `peekaboo-gui` | ≤ 6.5 MiB | ≤ 8.0 MiB | ≤ 8.0 MiB |
 
 ### Stretch targets (超预期标准)
 
@@ -579,6 +617,20 @@ For the tool commands that produce these numbers (Instruments, samply, WPS/ETW, 
 | Strided census, stride 4 | **24.0 ms** (24.7 / 23.7 / 24.0) | **19.1 ms** (19.3 / 19.1 / 19.0) | **−20.4 %** | `6764902508033264` (identical) |
 
 `blit_tile_clipped` now uses one separable row plan for all four quarter-turn rotations (M1-22 covered `Rotation::None`; M1-32 extends the same hoisted per-column/per-row transform to `Cw90`/`Cw180`/`Cw270`), verified byte-identical to the generic `fb_to_image` + `put` reference by `rotated_row_plan_matches_the_per_pixel_reference`. GUI pan 300 % gate (`python3 benches/frame.py --binary target/release/peekaboo-gui --cache-dir target/fixtures/prepared-pan --runs 3 --secs 3 --gate`): frame p95 **5.09 ms** ≤ 16 ms PASS, render p95 **2.02 ms** ≤ 3 ms, upload p95 **3.10 ms**, 490.2 MB/s, 72.11 % coalesced; this is a gate check on a shared host, not a controlled isolated-host A/B against earlier pan numbers.
+
+### M1-33 GUI dependency bloat and binary-size gate (2026-12-28, macOS 27.0.1 Apple M4)
+
+`peekaboo-core` requests `image` with only `png` + `jpeg`, but `gpui 0.2.2` declares `image = "0.25.1"` with default features. Cargo feature unification therefore enables `image/default-formats` (including `avif` → `ravif` → `rav1e` / `avif-serialize`) for `peekaboo-gui`. To measure the real cost rather than guess, a **controlled local patch** copied `image 0.25.10` to `/tmp`, removed the single `"avif"` entry from `default-formats`, and built the release GUI with `[patch.crates-io]`; `Cargo.toml` and `Cargo.lock` were restored immediately afterwards and the baseline binary was rebuilt.
+
+| Release binary | macOS measured (commit `1988fc5`) | Windows historical (`67b6946`) | Linux |
+| --- | --- | --- | --- |
+| `peekaboo` | **3.77 MiB** (3,950,144 B) | not measured here | not measured here (CI gate active) |
+| `peekaboo-mcp` | **3.43 MiB** (3,599,632 B) | not measured here | not measured here (CI gate active) |
+| `peekaboo-gui` | **5.53 MiB** (5,800,384 B) | **4.58 MiB** (4,797,440 B) | not measured here (CI gate active) |
+
+`cargo tree -p peekaboo-app` diff (baseline minus AVIF-free patch): **30 external crates** disappear, including `ravif`, `rav1e`, `avif-serialize`, `av-scenechange`, `av1-grain`, `y4m`, `rgb`, `v_frame` and their numeric/simd helpers. `peekaboo-gui` shrinks from **5,800,384 B to 5,018,352 B** — **782,032 B / 0.75 MiB (−13.5 %)**.
+
+**Decision:** keep upstream `gpui 0.2.2` unpatched. Maintaining a forked windowing crate to drop one default feature costs more than 0.75 MiB, and Peekaboo's own AVIF decoding is already deliberately an opt-in sidecar ([CODECS.md](CODECS.md), M3-07). The exception is documented with its measured cost here and in [`benchmarks/m1-33-binary-sizes.json`](benchmarks/m1-33-binary-sizes.json), and the resulting GUI size is gated in CI so any further bloat fails loudly. The original **≤ 4.0 MiB GUI product target remains a recorded miss** (5.53 MiB on macOS, +1.53 MiB); it is not lowered to match the measurement.
 
 ## Publishing numbers
 

@@ -17,8 +17,8 @@ pub const ARROW_PAN_STEP: f32 = 40.0;
 use peekaboo_core::{
     Adjust, AdjustLut, Budget, Channel, EditOp, EditRect, ExifData, Framebuffer, Histogram,
     ImageInfo, IngestCache, IngestFirstFrame, PixelGrid, PreparedImage, Profile, RedactColor,
-    StripScanStats, ThumbnailCacheStats, ThumbnailImage, ThumbnailStrip, TileGrid, TileRenderError,
-    Viewport, ingest_first_frame, inspect, isolate_rect_in_place, read_exif,
+    StripScanStats, ThumbnailCacheStats, ThumbnailImage, ThumbnailStrip, TileData, TileGrid,
+    TileRenderError, Viewport, ingest_first_frame, inspect, isolate_rect_in_place, read_exif,
 };
 
 /// Neutral edit parameters (no brightness/contrast change, colour kept).
@@ -957,6 +957,8 @@ pub struct ShellState {
     strip_error: Option<String>,
     /// Per-tile decode failures from the last render pass (M1-24).
     render_errors: Vec<TileRenderError>,
+    /// Bumped on image install so stale background prefetches are discarded (M1-30).
+    prefetch_epoch: u64,
     /// Last background histogram failure; cleared on success or explicit retry (M1-24).
     histogram_error: Option<String>,
     /// Whether the info sidebar is shown; toggled by `Tab` / the toolbar button.
@@ -1080,6 +1082,7 @@ impl ShellState {
             strip: None,
             strip_error: None,
             render_errors: Vec::new(),
+            prefetch_epoch: 0,
             histogram_error: None,
             sidebar_visible: false,
             show_debug: std::env::var("PEEKABOO_DEBUG")
@@ -1579,6 +1582,7 @@ impl ShellState {
         self.histogram = None;
         self.histogram_error = None;
         self.render_errors.clear();
+        self.prefetch_epoch = self.prefetch_epoch.wrapping_add(1);
         self.begin_edit_session(source_file);
         self.reset_viewport(width, height);
         self.image = Some(prepared);
@@ -1703,6 +1707,7 @@ impl ShellState {
     /// Replaces the preview with the fully prepared tile image, keeping the current view
     /// when the dimensions did not change.
     pub fn install_prepared(&mut self, prepared: PreparedImage, info: ImageInfo) {
+        self.prefetch_epoch = self.prefetch_epoch.wrapping_add(1);
         let dims_changed = self
             .info
             .as_ref()
@@ -2356,6 +2361,49 @@ impl ShellState {
             self.dirty = true;
         }
         changed
+    }
+
+    /// Neighbour-ring tiles to decode off the UI thread, plus the epoch and tile source
+    /// needed to backfill them safely (M1-30). Returns `None` when no prepared image is
+    /// open or background prefetch is disabled.
+    pub fn prefetch_tile_plan(&self) -> Option<crate::tile_prefetch::TilePrefetchRequest> {
+        let image = self.image.as_ref()?;
+        if !image.background_prefetch() {
+            return None;
+        }
+        let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+        let plan = image.prefetch_plan(
+            &self.primary_render_viewport(),
+            fb_w,
+            fb_h,
+            self.scale_factor,
+        );
+        if plan.is_empty() {
+            return None;
+        }
+        Some(crate::tile_prefetch::TilePrefetchRequest {
+            epoch: self.prefetch_epoch,
+            plan,
+            dir: image.tiles_dir().to_path_buf(),
+            grid: image.grid(),
+        })
+    }
+
+    /// Backfills a tile decoded on the background executor into the bounded tile cache.
+    /// Stale epochs and out-of-ring results are dropped by the core renderer.
+    pub fn backfill_prefetched_tile(
+        &mut self,
+        epoch: u64,
+        tx: u32,
+        ty: u32,
+        tile: TileData,
+    ) -> bool {
+        if epoch != self.prefetch_epoch {
+            return false;
+        }
+        self.image
+            .as_mut()
+            .is_some_and(|image| image.backfill_prefetched_tile(tx, ty, tile))
     }
 
     /// Paints the core framebuffer through the dirty-rect renderer and returns the region
@@ -5035,5 +5083,64 @@ mod tests {
         std::fs::remove_dir_all(&a_dir).unwrap();
         std::fs::remove_dir_all(&same_dir).unwrap();
         std::fs::remove_dir_all(&diff_dir).unwrap();
+    }
+
+    /// M1-30: the shell produces a pure prefetch plan and backfill is epoch-gated and
+    /// bounded by the renderer's keep ring.
+    #[test]
+    fn prefetch_plan_and_epoch_gated_backfill_are_bounded() {
+        let dir = prepared_solid("prefetch", 2048, 2048, [40, 80, 120, 255]);
+        let mut state = ShellState::new(Profile::Default);
+        state.set_canvas(400, 300, 1.0);
+        state.open_prepared(&dir).unwrap();
+        state.viewport.zoom = 3.0;
+        state.viewport.center_x = 1024.0;
+        state.viewport.center_y = 1024.0;
+        let dirty = state.render_frame();
+        assert_eq!(
+            dirty,
+            PixelRect::full(400, 300),
+            "first frame paints canvas"
+        );
+
+        let request = state
+            .prefetch_tile_plan()
+            .expect("background prefetch request");
+        assert_eq!(request.dir, dir);
+        assert!(!request.plan.is_empty());
+        assert!(request.plan.len() <= 8);
+        let (tx, ty) = request.plan[0];
+        let (x, y) = request.grid.tile_origin(tx, ty);
+        let (w, h) = request.grid.tile_dims(tx, ty);
+        let tile = TileData {
+            x,
+            y,
+            width: w,
+            height: h,
+            rgba: vec![[40_u8, 80, 120, 255]; w as usize * h as usize]
+                .concat()
+                .into(),
+        };
+        assert!(
+            !state.backfill_prefetched_tile(request.epoch + 1, tx, ty, tile.clone()),
+            "stale epoch must be discarded"
+        );
+        assert!(state.backfill_prefetched_tile(request.epoch, tx, ty, tile));
+        assert!(
+            !state.backfill_prefetched_tile(
+                request.epoch,
+                0,
+                0,
+                TileData {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                    rgba: vec![0; w as usize * h as usize].into(),
+                }
+            ),
+            "out-of-ring backfill must be rejected"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
