@@ -21,6 +21,9 @@ use std::time::Duration;
 pub const UPLOAD_INTERVAL: Duration = Duration::from_millis(33);
 /// Rolling window used for "bytes per second" counters.
 pub const STATS_WINDOW: Duration = Duration::from_secs(1);
+/// A frame interval above twice a 60 Hz refresh (33 ms) is a hitch (BENCH-04).
+/// Reported for regression visibility; only p95 is gated by ADR 0001.
+pub const HITCH_INTERVAL_MS: f64 = 33.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrameDecision {
@@ -56,6 +59,11 @@ pub struct FrameStats {
     pub render_p95_ms: f64,
     pub upload_p95_ms: f64,
     pub interval_p95_ms: f64,
+    pub frame_p99_ms: f64,
+    pub render_p99_ms: f64,
+    pub upload_p99_ms: f64,
+    pub interval_p99_ms: f64,
+    pub hitch_count: u64,
     pub total_frames: u64,
     pub total_uploads: u64,
     pub total_deferred_frames: u64,
@@ -202,10 +210,18 @@ impl FrameCoalescer {
             alloc_bytes_per_sec: per_sec(alloc_bytes),
             uploaded_bytes_per_sec: per_sec(uploaded_bytes),
             dirty_bytes_per_sec: per_sec(dirty_bytes),
-            frame_p95_ms: p95(&mut work),
-            render_p95_ms: p95(&mut render),
-            upload_p95_ms: p95(&mut upload),
-            interval_p95_ms: p95(&mut interval),
+            frame_p95_ms: percentile(&mut work, 95),
+            render_p95_ms: percentile(&mut render, 95),
+            upload_p95_ms: percentile(&mut upload, 95),
+            interval_p95_ms: percentile(&mut interval, 95),
+            frame_p99_ms: percentile(&mut work, 99),
+            render_p99_ms: percentile(&mut render, 99),
+            upload_p99_ms: percentile(&mut upload, 99),
+            interval_p99_ms: percentile(&mut interval, 99),
+            hitch_count: interval
+                .iter()
+                .filter(|ms| **ms > HITCH_INTERVAL_MS)
+                .count() as u64,
             total_frames: self.total_frames,
             total_uploads: self.total_uploads,
             total_deferred_frames: self.total_deferred,
@@ -228,12 +244,12 @@ impl FrameCoalescer {
     }
 }
 
-fn p95(values: &mut [f64]) -> f64 {
+fn percentile(values: &mut [f64], pct: usize) -> f64 {
     if values.is_empty() {
         return 0.0;
     }
     values.sort_by(|a, b| a.total_cmp(b));
-    let idx = ((values.len() * 95) / 100).min(values.len() - 1);
+    let idx = (values.len() * pct / 100).min(values.len() - 1);
     (values[idx] * 100.0).round() / 100.0
 }
 
@@ -366,6 +382,12 @@ mod tests {
         assert_eq!(stats.uploaded_bytes_per_sec, 1000);
         assert_eq!(stats.dirty_bytes_per_sec, 500);
         assert!(stats.frame_p95_ms >= 10.0, "p95 was {}", stats.frame_p95_ms);
+        assert_eq!(stats.frame_p99_ms, 11.0);
+        assert_eq!(stats.render_p99_ms, 1.0);
+        assert_eq!(stats.upload_p99_ms, 1.0);
+        assert_eq!(stats.interval_p99_ms, 100.0);
+        // 100 ms spacing exceeds the 33 ms hitch threshold on 9 of 10 intervals.
+        assert_eq!(stats.hitch_count, 9);
         assert_eq!(stats.upload_p95_ms, 1.0);
 
         // Advance past the 1-second window without new uploads: rates drop to zero.
@@ -374,6 +396,31 @@ mod tests {
         assert_eq!(quiet.uploads, 0);
         assert_eq!(quiet.alloc_bytes_per_sec, 0);
         assert_eq!(quiet.total_uploads, 10);
+    }
+
+    #[test]
+    fn hitch_count_tracks_only_intervals_above_33ms() {
+        let mut clock = clock();
+        let mut coalescer = FrameCoalescer::default();
+        // 20 smooth frames at 16 ms, then 3 hitches at 40 ms.
+        for interval in [16, 16, 16, 16, 40, 16, 16, 16, 16, 40, 16, 16, 40] {
+            coalescer.record_upload(
+                clock.now_micros(),
+                Duration::from_millis(2),
+                Duration::from_millis(1),
+                Duration::from_millis(1),
+                100,
+                50,
+            );
+            clock.advance(Duration::from_millis(interval));
+        }
+        // One trailing frame observes the last 40 ms gap.
+        coalescer.record_deferred(clock.now_micros());
+        let stats = coalescer.stats(clock.now_micros());
+        assert_eq!(stats.hitch_count, 3);
+        assert_eq!(stats.interval_p95_ms, 40.0);
+        assert_eq!(stats.interval_p99_ms, 40.0);
+        assert_eq!(stats.frame_p99_ms, 2.0);
     }
 
     #[test]
