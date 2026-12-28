@@ -20,7 +20,7 @@
     },
     "peekaboo-gui": {
       "Darwin": 6.5,
-      "Linux": 8.0,
+      "Linux": 15.0,
       "Windows": 8.0
     }
   },

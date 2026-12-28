@@ -2,6 +2,15 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
+/// Native sidecar filename for pack fixtures; Windows validates `.exe` suffixes.
+fn pack_binary_name(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
 fn assert_error_json(out: &std::process::Output, expected_code: &str) -> Value {
     assert_eq!(out.status.code(), Some(1), "stderr: {:?}", out.stderr);
     assert!(out.stdout.is_empty(), "diagnostics must stay on stderr");
@@ -1057,7 +1066,7 @@ fn pack_commands_are_offline_opt_in_and_structured() {
             "version": "0.1.0",
             "url": "https://127.0.0.1:1/peekaboo-echo",
             "sha256": "0".repeat(64),
-            "binary": "peekaboo-echo",
+            "binary": pack_binary_name("peekaboo-echo"),
             "idle_secs": 1
         }]
     });
@@ -1130,7 +1139,9 @@ fn pack_commands_are_offline_opt_in_and_structured() {
 
         let script =
             "#!/bin/sh\nwhile IFS= read -r line; do printf '{\"echo\":%s}\\n' \"$line\"; done\n";
-        let pack_bin = packs_dir.join("echo/0.1.0/peekaboo-echo");
+        let pack_bin = packs_dir
+            .join("echo/0.1.0")
+            .join(pack_binary_name("peekaboo-echo"));
         std::fs::create_dir_all(pack_bin.parent().unwrap()).unwrap();
         std::fs::write(&pack_bin, script).unwrap();
         let mut perms = std::fs::metadata(&pack_bin).unwrap().permissions();
@@ -1840,7 +1851,7 @@ mod windows_assoc {
         let packs = root.dir.join("packs-home");
         let codec_dir = packs.join("codec").join("0.2.0");
         std::fs::create_dir_all(&codec_dir).unwrap();
-        std::fs::write(codec_dir.join("peekaboo-codec"), b"test").unwrap();
+        std::fs::write(codec_dir.join(pack_binary_name("peekaboo-codec")), b"test").unwrap();
         std::fs::write(
             packs.join("packs.json"),
             json!({
@@ -1849,7 +1860,7 @@ mod windows_assoc {
                     "name": "codec",
                     "version": "0.2.0",
                     "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-                    "binary": "peekaboo-codec",
+                    "binary": pack_binary_name("peekaboo-codec"),
                     "description": "test codec pack"
                 }]
             })
