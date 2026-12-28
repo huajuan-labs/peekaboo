@@ -76,7 +76,7 @@ Toolchain prerequisites are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); every
 
 ## What works today
 
-- **GUI (macOS, Windows):** opens JPEG/PNG files and folders directly, thumbnail strip, pan/zoom/rotate/fit/1:1, EXIF and histogram sidebars, a settings dialog (strip, sidebar, scroll mode, scan scope, grouping, recent, associations), opt-in file associations
+- **GUI (macOS, Windows):** opens JPEG/PNG files and folders directly, thumbnail strip, pan/zoom/rotate/fit/1:1, EXIF and histogram sidebars, a settings dialog (strip, sidebar, scroll mode, scan scope, grouping, recent, associations), opt-in file associations, macOS system print panel (⌘P fit / ⇧⌘P actual size, [docs/PRINTING.md](docs/PRINTING.md))
 - **CLI (macOS, Windows, Linux):** JSON subcommands for header inspection, thumbnails, EXIF, histograms, pixel sampling, comparison, batch convert/rename/resize/copy, logical grouping and virtual collections, index/cache maintenance, sidecar packs and file associations — see [docs/CLI.md](docs/CLI.md)
 - **MCP stdio server:** 11 read-only tools plus 8 opt-in write tools (`--allow-writes`) — see [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md)
 
@@ -137,6 +137,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | how to measure, version baselines, regression gates, stretch targets, optimization log |
 | [docs/SPIKE-M0.5.md](docs/SPIKE-M0.5.md) | the CPUI spike plan and its pass criteria |
 | [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | UI design tokens for the GPUI shell: color, type, spacing, sizes, a11y notes |
+| [docs/PRINTING.md](docs/PRINTING.md) | macOS system print panel shortcuts, fit vs 1:1 behaviour, read-only source guarantee |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | artifacts, signing, package managers, release checklist |
 | [dev-loop/README.md](dev-loop/README.md) | requirement backlog, iteration protocol, `dev_loop.py` commands |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | hard rules and PR workflow |

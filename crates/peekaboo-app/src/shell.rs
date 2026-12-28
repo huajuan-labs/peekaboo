@@ -86,6 +86,8 @@ mod menu_actions {
             MenuOpen,
             MenuOpenFolder,
             MenuExportCopy,
+            MenuPrint,
+            MenuPrintActualSize,
             MenuCloseWindow,
             MenuUndo,
             MenuRedo,
@@ -116,9 +118,9 @@ mod menu_actions {
 pub use menu_actions::{
     MenuActualSize, MenuClearEdits, MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit,
     MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
-    MenuOpenSettings, MenuPrevImage, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo,
-    MenuToggleSourceTree, MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple,
-    MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
+    MenuOpenSettings, MenuPrevImage, MenuPrint, MenuPrintActualSize, MenuQuit, MenuRedact,
+    MenuRedo, MenuRotate, MenuToggleInfo, MenuToggleSourceTree, MenuToggleStrip, MenuUndo,
+    MenuWorkspaceBrowse, MenuWorkspaceSimple, MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -129,6 +131,8 @@ fn menu_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-o", MenuOpen, None),
         KeyBinding::new("secondary-shift-o", MenuOpenFolder, None),
         KeyBinding::new("secondary-e", MenuExportCopy, None),
+        KeyBinding::new("secondary-p", MenuPrint, None),
+        KeyBinding::new("secondary-shift-p", MenuPrintActualSize, None),
         KeyBinding::new("secondary-w", MenuCloseWindow, None),
         KeyBinding::new("secondary-q", MenuQuit, None),
         KeyBinding::new("secondary-h", MenuHide, None),
@@ -175,6 +179,8 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action("打开文件夹…", MenuOpenFolder),
                 MenuItem::separator(),
                 MenuItem::action("导出编辑副本…", MenuExportCopy),
+                MenuItem::action("打印…", MenuPrint),
+                MenuItem::action("按实际大小打印…", MenuPrintActualSize),
                 MenuItem::separator(),
                 MenuItem::action("关闭窗口", MenuCloseWindow),
             ],
@@ -6443,6 +6449,49 @@ impl ShellView {
         cx.notify();
     }
 
+    /// Opens the system print panel for the current image (PRINT-01). Native
+    /// JPEG/PNG and OS-codec proxy PNGs are printed directly by path; when edits
+    /// are active a bounded temporary PNG is composed and removed on return.
+    fn print_current(&mut self, fit: bool, cx: &mut Context<Self>) {
+        let source = match crate::print_source::prepare_print_source(&self.state, &self.cache) {
+            Ok(source) => source,
+            Err(err) => {
+                self.edit_message = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let (title, width, height) = match self.state.info.as_ref() {
+            Some(info) => (file_name(&info.path), info.width, info.height),
+            None => {
+                self.edit_message = Some("未打开图片".to_string());
+                cx.notify();
+                return;
+            }
+        };
+        #[cfg(target_os = "macos")]
+        {
+            let request = crate::macos_print::PrintRequest {
+                path: &source.path,
+                title: &title,
+                width,
+                height,
+                fit,
+            };
+            match crate::macos_print::run_print_panel(&request) {
+                Ok(true) => self.edit_message = Some("已发送到打印".to_string()),
+                Ok(false) => {}
+                Err(err) => self.edit_message = Some(err),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (fit, width, height);
+            self.edit_message = Some("打印面板目前仅在 macOS 可用".to_string());
+        }
+        cx.notify();
+    }
+
     fn export_edited(&mut self, cx: &mut Context<Self>) {
         if self.export_in_flight {
             return;
@@ -8700,6 +8749,10 @@ impl Render for ShellView {
             .on_action::<MenuExportCopy>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ExportEdited, window, cx);
             }))
+            .on_action::<MenuPrint>(cx.listener(|this, _, _, cx| this.print_current(true, cx)))
+            .on_action::<MenuPrintActualSize>(
+                cx.listener(|this, _, _, cx| this.print_current(false, cx)),
+            )
             .on_action::<MenuCloseWindow>(cx.listener(|this, _, window, _cx| {
                 this.sync_prefs(window);
                 window.remove_window();
@@ -9275,5 +9328,43 @@ mod tests {
         let (text, action) = scan_explanation(ScanScope::Folder, stats, false);
         assert!(text.contains("打开文件夹后"), "{text}");
         assert_eq!(action, None);
+    }
+
+    #[test]
+    fn print_shortcuts_and_file_menu_items_are_registered() {
+        use gpui::Keystroke;
+
+        let bindings = menu_key_bindings();
+        let print_key = Keystroke::parse("secondary-p").expect("print keystroke");
+        let actual_key = Keystroke::parse("secondary-shift-p").expect("actual-size keystroke");
+        assert!(bindings.iter().any(|b| {
+            b.action().name().ends_with("MenuPrint")
+                && b.match_keystrokes(std::slice::from_ref(&print_key)) == Some(false)
+        }));
+        assert!(bindings.iter().any(|b| {
+            b.action().name().ends_with("MenuPrintActualSize")
+                && b.match_keystrokes(std::slice::from_ref(&actual_key)) == Some(false)
+        }));
+
+        let file_menu = app_menus()
+            .into_iter()
+            .find(|menu| menu.name == "文件")
+            .expect("file menu");
+        let labels: Vec<String> = file_menu
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Action { name, .. } => Some(name.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels.iter().any(|label| label.contains("打印…")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label.contains("按实际大小打印…")),
+            "{labels:?}"
+        );
     }
 }

@@ -21,9 +21,13 @@ mod display_color;
 mod edit_export;
 mod frame_coalesce;
 mod macos_imageio;
+mod macos_print;
 mod neighbour_prefetch;
+#[cfg(target_os = "macos")]
+mod objc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod pinch;
+mod print_source;
 
 // Linux GPUI 0.2.2 has no native magnify event; zoom uses Ctrl+wheel (UX-08).
 #[cfg(target_os = "linux")]

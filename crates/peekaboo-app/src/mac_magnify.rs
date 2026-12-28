@@ -12,7 +12,7 @@
 #![cfg(target_os = "macos")]
 
 use std::cell::RefCell;
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_int, c_void};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
@@ -28,11 +28,10 @@ const BLOCK_IS_GLOBAL: c_int = 1 << 28;
 type Id = *mut c_void;
 type Sel = *const c_void;
 
+use crate::objc::{objc_getClass, objc_msgSend, sel_registerName};
+
 #[link(name = "objc")]
 unsafe extern "C" {
-    fn objc_msgSend();
-    fn sel_registerName(name: *const c_char) -> Sel;
-    fn objc_getClass(name: *const c_char) -> Id;
     static _NSConcreteGlobalBlock: c_void;
 }
 

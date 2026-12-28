@@ -76,7 +76,7 @@ cargo build --release
 
 ## 现在能用哪些功能
 
-- **GUI（macOS、Windows）：** 直接打开 JPEG/PNG 文件与文件夹、缩略图条、平移/缩放/旋转/适应/1:1、EXIF 与直方图侧栏、设置对话框（缩略图栏、信息栏、滚轮模式、扫描范围、归类、最近打开、文件关联）、可选的系统文件关联
+- **GUI（macOS、Windows）：** 直接打开 JPEG/PNG 文件与文件夹、缩略图条、平移/缩放/旋转/适应/1:1、EXIF 与直方图侧栏、设置对话框（缩略图栏、信息栏、滚轮模式、扫描范围、归类、最近打开、文件关联）、可选的系统文件关联、macOS 系统打印面板（⌘P 适应纸张 / ⇧⌘P 实际大小，[docs/PRINTING.md](docs/PRINTING.md)）
 - **CLI（macOS、Windows、Linux）：** 覆盖文件头检查、缩略图、EXIF、直方图、取色、对比、批量转换/重命名/缩放/复制、逻辑分组与虚拟集合、索引/缓存维护、sidecar 扩展包与文件关联的 JSON 子命令——详见 [docs/CLI.md](docs/CLI.md)
 - **MCP stdio 服务：** 11 个只读工具 + 8 个需 `--allow-writes` 的写入工具——详见 [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md)
 
@@ -137,6 +137,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | 基准测量方法、版本基线、回归门槛、冲刺目标与优化记录 |
 | [docs/SPIKE-M0.5.md](docs/SPIKE-M0.5.md) | CPUI 验证（spike）计划与通过标准 |
 | [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | GPUI 外壳的设计令牌：颜色、字体、间距、尺寸与无障碍说明 |
+| [docs/PRINTING.md](docs/PRINTING.md) | macOS 系统打印面板快捷键、适应纸张与实际大小行为、只读源文件保证 |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | 发行产物、签名、包管理器与发布检查清单 |
 | [dev-loop/README.md](dev-loop/README.md) | 需求 backlog、迭代协议与 `dev_loop.py` 命令 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 硬性规则与 PR 流程（含 CLA） |
