@@ -521,7 +521,7 @@ impl<D: TileDecoder> StreamRenderer<D> {
                 }
             }
         }
-        plan.sort_unstable_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        plan.sort_unstable_by_key(|a| (a.0, a.1, a.2));
         plan.into_iter()
             .take(MAX_PREFETCH_PER_PASS)
             .map(|(_, tx, ty)| (tx, ty))

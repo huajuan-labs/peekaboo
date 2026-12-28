@@ -455,7 +455,9 @@ fn parse_desc(tag: &[u8]) -> Option<String> {
                 continue;
             }
             let units: Vec<u16> = tag[offset..end]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_be_bytes([c[0], c[1]]))
                 .collect();
             let text: String = String::from_utf16_lossy(&units);
@@ -502,7 +504,9 @@ fn parse_trc(tag: &[u8]) -> Option<ToneCurve> {
         return None;
     }
     let points = tag[12..12 + count * 2]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_be_bytes([c[0], c[1]]))
         .collect();
     Some(ToneCurve::Sampled(points))

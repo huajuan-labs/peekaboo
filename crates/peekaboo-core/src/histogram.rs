@@ -478,7 +478,7 @@ pub fn histogram_file_region_with_quota_and_color_space(
     // Interlaced PNG / progressive JPEG fallback: bounded by DecodeLimits, one cached tile.
     let mut rgba = decode_limited(path, limits)?.to_rgba8();
     if let Some(t) = &transform {
-        for px in rgba.as_mut().chunks_exact_mut(4) {
+        for px in rgba.as_mut().as_chunks_mut::<4>().0 {
             let (r, g, b) = t.convert_rgba8(px[0], px[1], px[2]);
             px[0] = r;
             px[1] = g;

@@ -517,7 +517,7 @@ impl DisplayColorPass {
         let Some(t) = self.transform.as_ref() else {
             return false;
         };
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             let (r, g, b) = t.convert_rgba8(px[0], px[1], px[2]);
             px[0] = r;
             px[1] = g;
@@ -531,7 +531,7 @@ impl DisplayColorPass {
         let t = self.transform.as_ref()?;
         let mut bytes = Vec::with_capacity(tile.rgba.len());
         bytes.extend_from_slice(tile.rgba.as_slice());
-        for px in bytes.chunks_exact_mut(4) {
+        for px in bytes.as_chunks_mut::<4>().0 {
             let (r, g, b) = t.convert_rgba8(px[0], px[1], px[2]);
             px[0] = r;
             px[1] = g;

@@ -148,7 +148,7 @@ pub fn isolate_rgba_in_place(rgba: &mut [u8], channel: Channel) {
     if !channel.is_isolated() {
         return;
     }
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let out = isolate_pixel([px[0], px[1], px[2], px[3]], channel);
         px.copy_from_slice(&out);
     }
@@ -177,7 +177,7 @@ pub fn isolate_rect_in_place(
     let stride = width * 4;
     for y in y0..y1 {
         let row = &mut rgba[y * stride + x0 * 4..y * stride + x1 * 4];
-        for px in row.chunks_exact_mut(4) {
+        for px in row.as_chunks_mut::<4>().0 {
             let out = isolate_pixel([px[0], px[1], px[2], px[3]], channel);
             px.copy_from_slice(&out);
         }
@@ -758,7 +758,7 @@ pub fn inspect_grid_from_file(
     let sampled = read_region_rgba_with_profile(path, Some(region), profile)?;
     let raw = sampled.rgba;
     let mut pixels = Vec::with_capacity((gw * gh) as usize);
-    for chunk in raw.chunks_exact(4) {
+    for chunk in raw.as_chunks::<4>().0 {
         let px = [chunk[0], chunk[1], chunk[2], chunk[3]];
         pixels.push(isolate_pixel(px, channel));
     }
