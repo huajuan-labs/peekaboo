@@ -411,6 +411,23 @@ These are hard ceilings for future versions on the same platform and command; a 
 | GUI | idle / 50 MP `phys_footprint` | ≤ 150 MB / ≤ 160 MB |
 | Binaries | `peekaboo` / `peekaboo-mcp` / `peekaboo-gui` | ≤ 3.2 / ≤ 3.2 / ≤ 4.0 MiB |
 
+#### Tail latency and hitches (BENCH-04)
+
+`FrameCoalescer` reports `frame_p99_ms`, `render_p99_ms`, `upload_p99_ms`, `interval_p99_ms` and `hitch_count` (frame intervals > 33 ms, twice a 60 Hz refresh) alongside the rolling p95 values, and `benches/frame.py` aggregates their median / sum into the run report. **The ADR 0001 ≤ 16 ms gate stays on p95**; p99 and hitches are reported for regression visibility and are not gated until two consecutive baselines show stable numbers.
+
+Recorded macOS pan run (`benches/frame.py --binary target/release/peekaboo-gui --cache-dir /tmp/peekaboo-m128-fixture --runs 3 --secs 3 --gate`, macOS 27.0.1 M4 Retina, 2880×1520 framebuffer, synthetic 300 % pan, `docs/benchmarks/bench-04-pan-tail.json`, `gate_pass: true`):
+
+| Metric | Median / sum | Range across 3 runs |
+| --- | --- | --- |
+| `frame_p95_ms` (gated) | **8.44 ms** | 7.87–9.27 ms |
+| `frame_p99_ms` | **8.65 ms** | 8.49–10.02 ms |
+| `render_p99_ms` | **1.92 ms** | 1.74–2.08 ms |
+| `upload_p99_ms` | **6.87 ms** | 6.82–7.97 ms |
+| `interval_p95_ms` / `interval_p99_ms` | **16.76 / 16.83 ms** | p99 16.79–33.03 ms |
+| `hitch_count` (> 33 ms) | **1** across 536 frames | 0 / 1 / 0 |
+
+One interval hitch (33.03 ms) appeared in the middle run on a shared host; all three runs passed the p95 gate. Windows tail fields will be recorded once INF-08 lands; Linux Xvfb has no display-link ticks, so no pan tail numbers are claimed there.
+
 ### CI enforcement
 
 The `memory-ceiling` job in `.github/workflows/ci.yml` builds the release CLI and runs `python3 benches/check_ceilings.py --binary target/release/peekaboo --runs 5` on Ubuntu and macOS. It asserts the **median** peak RSS reported by `benches/mem.sh` against the per-command ceilings in `benches/ceilings.json`; any breach fails CI. The CI ceilings allow for runner/allocator variance above the reference-machine gates above — they are not new product targets, and they still catch large RSS regressions:
@@ -429,6 +446,14 @@ The `check` job (Ubuntu, macOS, Windows) also runs `python3 benches/check_ceilin
 | `peekaboo` | ≤ 5.0 MiB | ≤ 7.0 MiB | ≤ 8.0 MiB |
 | `peekaboo-mcp` | ≤ 4.5 MiB | ≤ 7.0 MiB | ≤ 8.0 MiB |
 | `peekaboo-gui` | ≤ 6.5 MiB | ≤ 8.0 MiB | ≤ 8.0 MiB |
+
+GUI smoke gate (INF-07): the `check` job generates a 2048×1536 deterministic prepared directory with `benches/gen_prepared.py` and runs `python3 benches/gui_smoke.py` on all three platforms (`xvfb-run -a` on Linux). The GUI must emit `milestone_complete: true` (image pixels reached) and its peak footprint / working set must stay below the per-platform CI ceiling in `benches/ceilings.json` (`gui_footprint_mb`):
+
+| Surface | Metric | macOS CI (`Darwin`) | Linux CI (`Linux`) | Windows CI (`Windows`) |
+| --- | --- | --- | --- | --- |
+| GUI prepared 2048×1536 | `phys_footprint_peak` / `VmHWM` / peak working set | ≤ 240 MB | ≤ 240 MB | ≤ 240 MB |
+
+These are CI regression ceilings with runner/allocator headroom, not a lowering of the product-target `phys_footprint` gates (≤ 150 MB idle / ≤ 160 MB 50 MP) above. A GUI build or smoke failure fails the workflow.
 
 ### Stretch targets (超预期标准)
 

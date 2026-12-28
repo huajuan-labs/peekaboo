@@ -4,7 +4,8 @@
 Launches `peekaboo-gui --bench-pan` or `--bench-zoom` over a deterministic prepared
 tile fixture, repeats `--runs` times with isolated preferences (`PEEKABOO_CONFIG_DIR`),
 and emits median allocation bytes / uploaded bytes per second plus render, upload
-and interval p95 frame times. Python standard library only.
+and interval p95/p99 frame times and a hitch count (BENCH-04). The ADR 0001 gate stays
+on p95; p99 and hitches are reported for regression visibility only. Python stdlib only.
 
 Usage:
     python3 benches/frame.py --binary target/release/peekaboo-gui --runs 3
@@ -189,6 +190,12 @@ def main() -> int:
             "median_render_p95_ms": median(field("render_p95_ms")),
             "median_upload_p95_ms": median(field("upload_p95_ms")),
             "median_interval_p95_ms": median(field("interval_p95_ms")),
+            "median_frame_p99_ms": median(field("frame_p99_ms")),
+            "median_render_p99_ms": median(field("render_p99_ms")),
+            "median_upload_p99_ms": median(field("upload_p99_ms")),
+            "median_interval_p99_ms": median(field("interval_p99_ms")),
+            "hitch_count": sum(int(sample.get("hitch_count", 0)) for sample in samples),
+            "hitch_threshold_ms": 33.0,
             "total_frames": frames,
             "total_deferred_frames": deferred,
             "coalesced_fraction": round(deferred / frames, 4) if frames else 0.0,

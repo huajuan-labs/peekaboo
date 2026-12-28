@@ -48,9 +48,21 @@ jobs:
         run: cargo build --release
       - name: Assert release binary size ceilings (M1-33)
         run: python3 benches/check_ceilings.py --binary-sizes-only
+      - name: Generate deterministic prepared fixture for GUI smoke (INF-07)
+        run: python3 benches/gen_prepared.py --width 2048 --height 1536 --out target/fixtures/gui-smoke-prepared
       - name: Smoke-test Linux GUI window under Xvfb (M1-17)
         if: runner.os == 'Linux'
         run: xvfb-run -a target/release/peekaboo-gui --bench-pan 1
+      - name: Smoke-test Linux GUI prepared open and footprint (INF-07)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python3 benches/gui_smoke.py --binary target/release/peekaboo-gui --cache-dir target/fixtures/gui-smoke-prepared --out target/fixtures/gui-smoke-linux.json
+      - name: Smoke-test macOS GUI prepared open and footprint (INF-07)
+        if: runner.os == 'macOS'
+        run: python3 benches/gui_smoke.py --binary target/release/peekaboo-gui --cache-dir target/fixtures/gui-smoke-prepared --out target/fixtures/gui-smoke-darwin.json
+      - name: Smoke-test Windows GUI prepared open and footprint (INF-07)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python3 benches/gui_smoke.py --binary target/release/peekaboo-gui.exe --cache-dir target/fixtures/gui-smoke-prepared --out target/fixtures/gui-smoke-windows.json
 
   memory-ceiling:
     name: Assert CLI peak-RSS ceilings

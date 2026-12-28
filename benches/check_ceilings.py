@@ -46,6 +46,12 @@ def load_config(path: Path) -> dict:
         for platform_key, ceiling in ceilings.items():
             if not isinstance(ceiling, (int, float)) or ceiling <= 0:
                 raise ValueError(f"binary_sizes_mib[{name!r}][{platform_key!r}] invalid in {path}")
+    gui = cfg.get("gui_footprint_mb")
+    if not isinstance(gui, dict) or not gui:
+        raise ValueError(f"gui_footprint_mb missing or empty in {path}")
+    for platform_key, ceiling in gui.items():
+        if platform_key not in ("Darwin", "Linux", "Windows") or not isinstance(ceiling, (int, float)) or ceiling <= 0:
+            raise ValueError(f"gui_footprint_mb[{platform_key!r}] invalid in {path}")
     return cfg
 
 
@@ -145,7 +151,9 @@ def main() -> int:
         for name in ("peekaboo", "peekaboo-mcp", "peekaboo-gui"):
             for platform_key in ("Darwin", "Linux", "Windows"):
                 assert cfg["binary_sizes_mib"][name][platform_key] > 0
-        print("ok  self-test: ceilings reject RSS and binary-size violations")
+        for platform_key in ("Darwin", "Linux", "Windows"):
+            assert cfg["gui_footprint_mb"][platform_key] > 0
+        print("ok  self-test: ceilings reject RSS, binary-size and GUI-footprint violations")
         return 0
 
     if args.binary_sizes_only:
