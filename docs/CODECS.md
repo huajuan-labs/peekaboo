@@ -35,6 +35,15 @@ empty: the only formats linked into the binaries are JPEG and PNG. A format that
 is never pulled into the default binary by enabling a pack; the `codec` and `ocr` packs are
 separate processes in the local pack store.
 
+**Measured exception (M1-33):** `gpui 0.2.2` depends on `image 0.25` with default features, so
+cargo feature unification still links `image`'s **AVIF encoder** (`ravif` → `rav1e` /
+`avif-serialize`) into `peekaboo-gui` even though `peekaboo-core` only requests `png` + `jpeg`.
+This is an unused transitive encoder, not an AVIF decoder, and it adds **782,032 B (0.75 MiB,
+−13.5 % if removed)** to the macOS release GUI binary (5.53 → 4.79 MiB) and 30 transitive crates.
+Keeping upstream `gpui` unpatched is a documented trade-off, with the resulting GUI size gated in
+CI; see [BENCHMARKS.md](BENCHMARKS.md#m1-33-gui-dependency-bloat-and-binary-size-gate-2026-12-28-macos-2701-apple-m4)
+and [`benchmarks/m1-33-binary-sizes.json`](benchmarks/m1-33-binary-sizes.json).
+
 ### Entry rule for the default binary
 
 A codec joins the default binary only if **all four** of these hold:
