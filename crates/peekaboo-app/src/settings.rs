@@ -4,6 +4,7 @@
 //! a window. The GPUI shell renders these entries and applies the selected values
 //! through [`crate::state::ShellState`] and [`crate::prefs::Preferences`].
 
+use crate::prefs::Appearance;
 use crate::state::{Grouping, ScanScope, ScrollMode, StripPosition};
 use peekaboo_core::SortMode;
 
@@ -77,6 +78,26 @@ pub struct Choice<T> {
     pub label: &'static str,
     pub detail: &'static str,
 }
+
+/// Chrome appearance choices (UX-05). The image canvas backdrop stays dark in
+/// both light and dark chrome so photo colour judgement is unaffected.
+pub const APPEARANCES: [Choice<Appearance>; 3] = [
+    Choice {
+        value: Appearance::System,
+        label: "跟随系统",
+        detail: "按操作系统外观自动切换（深色为默认）",
+    },
+    Choice {
+        value: Appearance::Light,
+        label: "浅色界面",
+        detail: "浅色工具栏与面板，画布背景仍保持深色",
+    },
+    Choice {
+        value: Appearance::Dark,
+        label: "深色界面",
+        detail: "始终使用深色界面，画布背景保持深色",
+    },
+];
 
 /// Dock edges for the thumbnail strip.
 pub const STRIP_POSITIONS: [Choice<StripPosition>; 3] = [
@@ -262,6 +283,7 @@ pub const GROUPINGS: [Choice<Grouping>; 2] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prefs::APPEARANCE_TOKENS;
 
     #[test]
     fn sections_are_unique_labelled_and_navigate_both_ways() {
@@ -341,6 +363,13 @@ mod tests {
                     max.value
                 );
             }
+        }
+
+        assert_eq!(APPEARANCES.len(), APPEARANCE_TOKENS.len());
+        for (choice, token) in APPEARANCES.iter().zip(APPEARANCE_TOKENS.iter()) {
+            assert_eq!(choice.value.token(), *token);
+            assert!(!choice.label.is_empty());
+            assert!(!choice.detail.is_empty());
         }
 
         for (label, detail) in STRIP_POSITIONS

@@ -561,31 +561,52 @@ mod tests {
 
     #[test]
     fn confirmed_interaction_tokens_meet_contrast_and_line_height_floors() {
-        // INF-05: text-tertiary-accessible clears WCAG AA (4.5:1) on all resting and hover surfaces.
-        for surface in [
-            theme::BG_CANVAS,
-            theme::BG_APP,
-            theme::BG_PANEL,
-            theme::BG_CONTROL,
-            theme::STATE_HOVER,
+        // INF-05 / UX-05: both palettes clear WCAG AA (4.5:1) and focus-ring
+        // non-text contrast (3:1) on every chrome surface. The photo canvas
+        // backdrop stays dark in light chrome, so it is only a surface in the
+        // dark palette where chrome text can sit on it.
+        for (label, palette, dark_chrome) in [
+            ("dark", theme::PALETTE_DARK, true),
+            ("light", theme::PALETTE_LIGHT, false),
         ] {
-            assert!(
-                contrast_ratio(theme::TEXT_TERTIARY_ACCESSIBLE, surface) >= 4.5,
-                "text-tertiary-accessible fails AA on {surface:#x}"
+            assert_eq!(
+                palette.bg_canvas,
+                theme::BG_CANVAS,
+                "{label}: canvas backdrop"
             );
-        }
-        // On STATE_PRESSED text-tertiary-accessible drops below 4.5:1; pressed labels use text-secondary.
-        assert!(contrast_ratio(theme::TEXT_TERTIARY_ACCESSIBLE, theme::STATE_PRESSED) < 4.5);
-        assert!(contrast_ratio(theme::TEXT_SECONDARY, theme::STATE_PRESSED) >= 4.5);
-
-        // Focus ring clears WCAG 1.4.11 non-text contrast (3:1) on all surfaces.
-        for surface in [
-            theme::BG_CANVAS,
-            theme::BG_PANEL,
-            theme::BG_CONTROL,
-            theme::STATE_HOVER,
-        ] {
-            assert!(contrast_ratio(theme::FOCUS_RING, surface) >= 3.0);
+            let mut surfaces = vec![
+                palette.bg_app,
+                palette.bg_panel,
+                palette.bg_control,
+                palette.state_hover,
+            ];
+            if dark_chrome {
+                surfaces.insert(0, palette.bg_canvas);
+            }
+            for surface in surfaces {
+                assert!(
+                    contrast_ratio(palette.text_tertiary_accessible, surface) >= 4.5,
+                    "{label}: text-tertiary-accessible fails AA on {surface:#x}"
+                );
+                assert!(
+                    contrast_ratio(palette.focus_ring, surface) >= 3.0,
+                    "{label}: focus-ring fails non-text contrast on {surface:#x}"
+                );
+            }
+            // On STATE_PRESSED text-tertiary-accessible drops below 4.5:1;
+            // pressed labels use text-secondary.
+            assert!(
+                contrast_ratio(palette.text_tertiary_accessible, palette.state_pressed) < 4.5,
+                "{label}: pressed labels must use text-secondary"
+            );
+            assert!(
+                contrast_ratio(palette.text_secondary, palette.state_pressed) >= 4.5,
+                "{label}: text-secondary fails AA on STATE_PRESSED"
+            );
+            assert!(
+                contrast_ratio(palette.accent, palette.on_accent) >= 4.5,
+                "{label}: accent/on-accent fails AA"
+            );
         }
 
         // Every typography line height leaves >= 1.4x font size vertical room (CoreText check).

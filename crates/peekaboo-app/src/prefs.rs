@@ -36,6 +36,8 @@ pub const SORT_MODE_TOKENS: &[&str] = &[
 ];
 /// Stable on-disk tokens for [`Workspace`].
 pub const WORKSPACE_TOKENS: &[&str] = &["simple", "browse", "wall"];
+/// Stable on-disk tokens for [`Appearance`] (UX-05).
+pub const APPEARANCE_TOKENS: &[&str] = &["system", "light", "dark"];
 /// Maximum number of recent files/folders kept in preferences (OPEN-03).
 pub const MAX_RECENT: usize = 12;
 /// Default exponential zoom step in percent (125 = 1.25×, ZOOM-01).
@@ -102,6 +104,57 @@ pub fn grouping_token(grouping: Grouping) -> &'static str {
     }
 }
 
+/// Chrome appearance override (UX-05). `System` follows the OS setting and
+/// defaults to dark when the platform cannot report an appearance; the image
+/// canvas backdrop stays dark in both modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    /// Stable on-disk token for this override.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// Parse a persisted appearance token; unknown values fall back to `System`.
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "system" => Some(Self::System),
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            _ => None,
+        }
+    }
+
+    /// Resolve the effective light-chrome flag against the OS appearance.
+    pub fn resolve(self, os_light: bool) -> bool {
+        match self {
+            Self::System => os_light,
+            Self::Light => true,
+            Self::Dark => false,
+        }
+    }
+}
+
+/// Resolve the active shell palette from an appearance override and the OS
+/// window appearance (UX-05). The dark canvas backdrop is shared by both.
+pub fn palette_for(appearance: Appearance, os_light: bool) -> crate::theme::Palette {
+    if appearance.resolve(os_light) {
+        crate::theme::PALETTE_LIGHT
+    } else {
+        crate::theme::PALETTE_DARK
+    }
+}
+
 /// Persisted viewer preferences. Every field is optional so "not set" stays
 /// distinguishable from `false` or the built-in default.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -137,6 +190,8 @@ pub struct Preferences {
     pub hdr_tone_map: Option<bool>,
     /// One-click low-data preset: disables layered neighbour prefetch (M1-34).
     pub low_data: Option<bool>,
+    /// Chrome appearance override (UX-05); `None` means follow the OS.
+    pub appearance: Option<String>,
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
     /// Stored locally only; never uploaded or shared.
     pub recent: Vec<PathBuf>,
@@ -180,6 +235,18 @@ impl Preferences {
             "folder" => Some(Grouping::ByFolder),
             _ => None,
         }
+    }
+
+    /// Typed appearance override (UX-05); `None` means follow the OS.
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+            .as_deref()
+            .and_then(Appearance::parse)
+            .unwrap_or_default()
+    }
+
+    pub fn set_appearance(&mut self, appearance: Appearance) {
+        self.appearance = Some(appearance.token().to_string());
     }
 
     pub fn set_strip_position(&mut self, position: StripPosition) {
@@ -420,6 +487,14 @@ impl Preferences {
         }
         if let Some(value) = self.low_data {
             fields.push(format!("\"low_data\": {value}"));
+        }
+        if let Some(appearance) = self.appearance.as_deref().and_then(Appearance::parse)
+            && appearance != Appearance::System
+        {
+            fields.push(format!(
+                "\"appearance\": {}",
+                json_string(appearance.token())
+            ));
         }
         if let Some(bounds) = self.window_bounds.filter(WindowBounds::is_valid) {
             fields.push(format!(
@@ -714,6 +789,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "low_data" => reader
                     .parse_bool()
                     .map(|value| prefs.low_data = Some(value)),
+                "appearance" => reader
+                    .parse_token(APPEARANCE_TOKENS, "appearance")
+                    .map(|value| prefs.appearance = Some(value)),
                 "recent" => reader
                     .parse_string_array()
                     .map(|values| prefs.recent = normalise_recent(values)),
@@ -787,6 +865,7 @@ fn is_known_key(key: &str) -> bool {
             | "always_apply_color"
             | "hdr_tone_map"
             | "low_data"
+            | "appearance"
             | "recent"
             | "recent_opened"
     )
@@ -1230,6 +1309,7 @@ mod tests {
             always_apply_color: Some(true),
             hdr_tone_map: Some(true),
             low_data: Some(true),
+            appearance: Some("light".to_string()),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
                 y: 48.0,
@@ -1351,6 +1431,58 @@ mod tests {
         .unwrap()
         .prefs;
         assert_eq!(prefs.recent_opened_at, vec![123, 456]);
+    }
+
+    #[test]
+    fn appearance_override_round_trips_and_resolves_against_os() {
+        assert_eq!(Appearance::parse("system"), Some(Appearance::System));
+        assert_eq!(Appearance::parse("light"), Some(Appearance::Light));
+        assert_eq!(Appearance::parse("dark"), Some(Appearance::Dark));
+        assert_eq!(Appearance::parse("sepia"), None);
+        assert!(Appearance::System.resolve(true));
+        assert!(!Appearance::System.resolve(false));
+        assert!(Appearance::Light.resolve(false));
+        assert!(!Appearance::Dark.resolve(true));
+        assert_eq!(
+            palette_for(Appearance::System, true),
+            crate::theme::PALETTE_LIGHT
+        );
+        assert_eq!(
+            palette_for(Appearance::System, false),
+            crate::theme::PALETTE_DARK
+        );
+        assert_eq!(
+            palette_for(Appearance::Light, false),
+            crate::theme::PALETTE_LIGHT
+        );
+        assert_eq!(
+            palette_for(Appearance::Dark, true),
+            crate::theme::PALETTE_DARK
+        );
+        assert_eq!(
+            crate::theme::PALETTE_LIGHT.bg_canvas,
+            crate::theme::PALETTE_DARK.bg_canvas
+        );
+
+        let dir = TempDir::new("appearance");
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.appearance(), Appearance::System);
+        prefs.save_to_dir(dir.path()).unwrap();
+        assert_eq!(
+            Preferences::load_from_dir(dir.path()).prefs.appearance(),
+            Appearance::System
+        );
+
+        prefs.set_appearance(Appearance::Light);
+        prefs.save_to_dir(dir.path()).unwrap();
+        let loaded = Preferences::load_from_dir(dir.path());
+        assert_eq!(loaded.warning, None);
+        assert_eq!(loaded.prefs.appearance(), Appearance::Light);
+        assert_eq!(loaded.prefs.appearance.as_deref(), Some("light"));
+
+        // Resetting view settings must keep the appearance override.
+        assert!(!prefs.reset_view_settings());
+        assert_eq!(prefs.appearance(), Appearance::Light);
     }
 
     #[test]

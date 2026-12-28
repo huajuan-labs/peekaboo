@@ -33,6 +33,91 @@ pub const STATE_PRESSED: u32 = 0x27272a;
 pub const FOCUS_RING: u32 = 0xf5f5f7;
 pub const TEXT_TERTIARY_ACCESSIBLE: u32 = 0x85858f;
 
+// Runtime colour palettes (design/tokens.json §color, §lightColor)
+
+/// Runtime colour palette passed to shell widgets; `peekaboo-core` never sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Palette {
+    pub bg_canvas: u32,
+    pub bg_app: u32,
+    pub bg_panel: u32,
+    pub bg_control: u32,
+    pub bg_control_active: u32,
+    pub bg_track: u32,
+    pub border_subtle: u32,
+    pub border_strong: u32,
+    pub border_selected: u32,
+    pub text_primary: u32,
+    pub text_secondary: u32,
+    pub text_tertiary: u32,
+    pub accent: u32,
+    pub on_accent: u32,
+    pub status_ok: u32,
+    pub status_warn: u32,
+    pub hist_red: u32,
+    pub hist_green: u32,
+    pub hist_blue: u32,
+    pub hist_luma: u32,
+    pub state_hover: u32,
+    pub state_pressed: u32,
+    pub focus_ring: u32,
+    pub text_tertiary_accessible: u32,
+}
+
+pub const PALETTE_DARK: Palette = Palette {
+    bg_canvas: 0x050506,
+    bg_app: 0x070708,
+    bg_panel: 0x0b0b0d,
+    bg_control: 0x101013,
+    bg_control_active: 0x1a1a1f,
+    bg_track: 0x27272a,
+    border_subtle: 0x1a1a1f,
+    border_strong: 0x27272a,
+    border_selected: 0xf5f5f7,
+    text_primary: 0xf5f5f7,
+    text_secondary: 0xa1a1aa,
+    text_tertiary: 0x6e6e77,
+    accent: 0xf5f5f7,
+    on_accent: 0x070708,
+    status_ok: 0x22c55e,
+    status_warn: 0xf59e0b,
+    hist_red: 0xef4444,
+    hist_green: 0x22c55e,
+    hist_blue: 0x3b82f6,
+    hist_luma: 0xa1a1aa,
+    state_hover: 0x1a1a1f,
+    state_pressed: 0x27272a,
+    focus_ring: 0xf5f5f7,
+    text_tertiary_accessible: 0x85858f,
+};
+
+pub const PALETTE_LIGHT: Palette = Palette {
+    bg_canvas: 0x050506,
+    bg_app: 0xf5f5f7,
+    bg_panel: 0xffffff,
+    bg_control: 0xececef,
+    bg_control_active: 0xdcdce2,
+    bg_track: 0xc7c7cf,
+    border_subtle: 0xdfdfe4,
+    border_strong: 0xc4c4cc,
+    border_selected: 0x18181b,
+    text_primary: 0x18181b,
+    text_secondary: 0x4a4a55,
+    text_tertiary: 0x6e6e77,
+    accent: 0x18181b,
+    on_accent: 0xffffff,
+    status_ok: 0x15803d,
+    status_warn: 0xb45309,
+    hist_red: 0xdc2626,
+    hist_green: 0x16a34a,
+    hist_blue: 0x2563eb,
+    hist_luma: 0x6b7280,
+    state_hover: 0xe2e2e8,
+    state_pressed: 0xd2d2da,
+    focus_ring: 0x18181b,
+    text_tertiary_accessible: 0x5e5e68,
+};
+
 // Typography (design/tokens.json §font, §typography)
 
 #[cfg(target_os = "macos")]

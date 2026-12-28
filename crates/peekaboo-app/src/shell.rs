@@ -415,6 +415,11 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
                     );
                     view.os_open_paths = Some(os_open);
                     view.prefs = initial_prefs;
+                    view.refresh_palette(window, cx);
+                    cx.observe_window_appearance(window, |this, window, cx| {
+                        this.refresh_palette(window, cx);
+                    })
+                    .detach();
                     view.tree_visible = view.prefs.tree_visible.unwrap_or(false);
                     view.settings_open = open_settings;
                     view.immersive_toggle_at = if view.state.immersive() {
@@ -585,6 +590,8 @@ struct ShellView {
     compare_drag: bool,
     /// Persisted user preferences (UX-01), saved when a persisted setting changes.
     prefs: crate::prefs::Preferences,
+    /// Active runtime colour palette (UX-05); chrome widgets read only this value.
+    palette: theme::Palette,
     /// Whether the settings dialog is open (UX-02); not persisted.
     settings_open: bool,
     /// Whether the narrow-width titlebar overflow menu is open; transient.
@@ -751,6 +758,7 @@ impl ShellView {
             compare_error: None,
             compare_drag: false,
             prefs: crate::prefs::Preferences::default(),
+            palette: theme::PALETTE_DARK,
             settings_open: false,
             titlebar_overflow_open: false,
             settings_section: SettingsSection::Interface,
@@ -1007,19 +1015,19 @@ impl ShellView {
             .h(px(theme::CONTROL_LG))
             .px(px(theme::SPACE_3))
             .rounded_md()
-            .bg(rgb(theme::BG_CONTROL))
+            .bg(rgb(self.palette.bg_control))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .cursor_pointer()
             .text_size(px(theme::TYPE_CAPTION))
-            .text_color(rgb(theme::TEXT_SECONDARY))
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .text_color(rgb(self.palette.text_secondary))
+            .hover(|style| style.bg(rgb(self.palette.state_hover)))
+            .active(|style| style.bg(rgb(self.palette.state_pressed)))
             .child(label);
         focusable_action(
             button,
             !self.settings_open,
-            theme::ACCENT,
+            self.palette.accent,
             cx,
             move |this, _window, cx| this.open_dialog(directories_only, cx),
         )
@@ -1041,19 +1049,19 @@ impl ShellView {
             .h(px(theme::CONTROL_LG))
             .px(px(theme::SPACE_4))
             .rounded_md()
-            .bg(rgb(theme::ACCENT))
+            .bg(rgb(self.palette.accent))
             .border_1()
-            .border_color(rgb(theme::ACCENT))
+            .border_color(rgb(self.palette.accent))
             .cursor_pointer()
             .text_size(px(theme::TYPE_CAPTION))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(theme::ON_ACCENT))
-            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .text_color(rgb(self.palette.on_accent))
+            .active(|style| style.bg(rgb(self.palette.state_pressed)))
             .child(label);
         focusable_action(
             button,
             !self.settings_open,
-            theme::TEXT_PRIMARY,
+            self.palette.text_primary,
             cx,
             move |this, _window, cx| this.open_dialog(directories_only, cx),
         )
@@ -1170,6 +1178,35 @@ impl ShellView {
         self.prefs.tree_visible = Some(self.tree_visible);
         self.capture_window_bounds(window);
         self.last_prefs_save = Some(Instant::now());
+        if let Err(err) = self.prefs.save() {
+            eprintln!("peekaboo-gui: could not save preferences: {err}");
+        }
+    }
+
+    /// Recomputes the active palette from the appearance override and OS window
+    /// appearance. `System` follows the OS and defaults to dark when unavailable.
+    fn refresh_palette(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use gpui::WindowAppearance;
+        let os_light = matches!(
+            window.appearance(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight
+        );
+        let next = crate::prefs::palette_for(self.prefs.appearance(), os_light);
+        if self.palette != next {
+            self.palette = next;
+            cx.notify();
+        }
+    }
+
+    /// Applies a settings appearance override and persists it for next launch.
+    fn apply_appearance(
+        &mut self,
+        appearance: crate::prefs::Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.set_appearance(appearance);
+        self.refresh_palette(window, cx);
         if let Err(err) = self.prefs.save() {
             eprintln!("peekaboo-gui: could not save preferences: {err}");
         }
@@ -3158,14 +3195,14 @@ impl ShellView {
             .h(px(WALL_HEADER_H))
             .flex_shrink_0()
             .px(px(theme::SPACE_3))
-            .bg(rgb(theme::BG_PANEL))
+            .bg(rgb(self.palette.bg_panel))
             .border_b_1()
-            .border_color(rgb(theme::BORDER_SUBTLE));
+            .border_color(rgb(self.palette.border_subtle));
         header = header.child(
             div()
                 .flex_shrink_0()
                 .text_size(px(theme::TYPE_CAPTION))
-                .text_color(rgb(theme::TEXT_SECONDARY))
+                .text_color(rgb(self.palette.text_secondary))
                 .child(format!("图墙 · {count} 张")),
         );
         header = header.child(
@@ -3176,9 +3213,9 @@ impl ShellView {
                 .gap(px(theme::SPACE_0_5))
                 .p(px(theme::SPACE_0_5))
                 .rounded_md()
-                .bg(rgb(theme::BG_CONTROL))
+                .bg(rgb(self.palette.bg_control))
                 .border_1()
-                .border_color(rgb(theme::BORDER_SUBTLE))
+                .border_color(rgb(self.palette.border_subtle))
                 .children(BrowseView::ALL.into_iter().enumerate().map(|(idx, view)| {
                     let active = self.wall.view == view;
                     div()
@@ -3190,18 +3227,18 @@ impl ShellView {
                         .justify_center()
                         .rounded_sm()
                         .bg(rgb(if active {
-                            theme::BG_CONTROL_ACTIVE
+                            self.palette.bg_control_active
                         } else {
-                            theme::BG_CONTROL
+                            self.palette.bg_control
                         }))
                         .cursor_pointer()
                         .text_size(px(theme::TYPE_CAPTION))
                         .text_color(rgb(if active {
-                            theme::TEXT_PRIMARY
+                            self.palette.text_primary
                         } else {
-                            theme::TEXT_SECONDARY
+                            self.palette.text_secondary
                         }))
-                        .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                        .hover(|style| style.bg(rgb(self.palette.state_hover)))
                         .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
                             this.wall.set_view(view, viewport_h);
                             this.wall_scroll
@@ -3216,7 +3253,7 @@ impl ShellView {
         let search = if self.wall.query.is_empty() {
             div()
                 .text_size(px(theme::TYPE_CAPTION))
-                .text_color(rgb(theme::TEXT_TERTIARY))
+                .text_color(rgb(self.palette.text_tertiary))
                 .child("直接输入以按文件名 / 目录 / 格式 / 相机搜索…")
         } else {
             div()
@@ -3227,7 +3264,7 @@ impl ShellView {
                 .child(
                     div()
                         .text_size(px(theme::TYPE_CAPTION))
-                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .text_color(rgb(self.palette.text_primary))
                         .child(self.wall.query.clone()),
                 )
                 .child(
@@ -3235,8 +3272,8 @@ impl ShellView {
                         .id("wall-clear-query")
                         .cursor_pointer()
                         .text_size(px(theme::TYPE_CAPTION))
-                        .text_color(rgb(theme::TEXT_TERTIARY))
-                        .hover(|style| style.text_color(rgb(theme::TEXT_PRIMARY)))
+                        .text_color(rgb(self.palette.text_tertiary))
+                        .hover(|style| style.text_color(rgb(self.palette.text_primary)))
                         .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
                             this.wall.set_query(String::new(), clear_viewport_h);
                             this.wall_scroll.set_offset(point(px(0.0), px(0.0)));
@@ -3254,9 +3291,9 @@ impl ShellView {
                 .items_center()
                 .px(px(theme::SPACE_2))
                 .rounded_sm()
-                .bg(rgb(theme::BG_APP))
+                .bg(rgb(self.palette.bg_app))
                 .border_1()
-                .border_color(rgb(theme::BORDER_SUBTLE))
+                .border_color(rgb(self.palette.border_subtle))
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -3267,7 +3304,7 @@ impl ShellView {
                 div()
                     .flex_shrink_0()
                     .text_size(px(theme::TYPE_MICRO))
-                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .text_color(rgb(self.palette.text_tertiary))
                     .child("L0 元数据 · 可运行 peekaboo index refresh 丰富搜索"),
             );
         }
@@ -3296,9 +3333,9 @@ impl ShellView {
                     .items_center()
                     .justify_center()
                     .rounded(px(theme::RADIUS_SM))
-                    .bg(rgb(theme::BG_PANEL))
+                    .bg(rgb(self.palette.bg_panel))
                     .text_size(px(theme::TYPE_MICRO))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child("无法显示")
                     .into_any_element(),
                 None => div()
@@ -3307,9 +3344,9 @@ impl ShellView {
                     .items_center()
                     .justify_center()
                     .rounded(px(theme::RADIUS_SM))
-                    .bg(rgb(theme::BG_CONTROL))
+                    .bg(rgb(self.palette.bg_control))
                     .text_size(px(theme::TYPE_BODY))
-                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .text_color(rgb(self.palette.text_tertiary))
                     .child("…")
                     .into_any_element(),
             };
@@ -3328,9 +3365,9 @@ impl ShellView {
                     .rounded(px(theme::RADIUS_SM))
                     .border_2()
                     .border_color(rgb(if selected {
-                        theme::ACCENT
+                        self.palette.accent
                     } else {
-                        theme::BG_PANEL
+                        self.palette.bg_panel
                     }))
                     .cursor_pointer()
                     .on_mouse_down(
@@ -3354,9 +3391,9 @@ impl ShellView {
                             .text_ellipsis()
                             .text_size(px(theme::TYPE_MICRO))
                             .text_color(rgb(if selected {
-                                theme::TEXT_PRIMARY
+                                self.palette.text_primary
                             } else {
-                                theme::TEXT_SECONDARY
+                                self.palette.text_secondary
                             }))
                             .child(item.name().to_string()),
                     )
@@ -3368,7 +3405,7 @@ impl ShellView {
                             .text_ellipsis()
                             .text_size(px(theme::TYPE_MICRO))
                             .font_family(theme::FONT_MONO)
-                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .text_color(rgb(self.palette.text_tertiary))
                             .child(item.caption()),
                     )
                     .into_any_element(),
@@ -3396,7 +3433,7 @@ impl ShellView {
             .flex_col()
             .w(px(wall_w.max(1.0)))
             .h(px(wall_h.max(1.0)))
-            .bg(rgb(theme::BG_APP))
+            .bg(rgb(self.palette.bg_app))
             .child(header)
             .child(body);
         if let Some((path, image)) = &self.wall_preview {
@@ -3430,13 +3467,13 @@ impl ShellView {
                             .child(
                                 div()
                                     .text_size(px(theme::TYPE_CAPTION))
-                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .text_color(rgb(self.palette.text_primary))
                                     .child(name),
                             )
                             .child(
                                 div()
                                     .text_size(px(theme::TYPE_MICRO))
-                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .text_color(rgb(self.palette.text_secondary))
                                     .child("松手关闭预览 · 短按打开原图"),
                             ),
                     ),
@@ -4291,9 +4328,9 @@ impl ShellView {
                     .w(px(theme::CONTROL_SM))
                     .h(px(theme::CONTROL_SM))
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .hover(|style| style.bg(rgb(self.palette.state_hover)))
                     // Stop the row's pending mouse-down so expanding never changes scope.
                     .on_mouse_down(
                         MouseButton::Left,
@@ -4323,12 +4360,12 @@ impl ShellView {
                     .pr(px(theme::SPACE_2))
                     .rounded_sm()
                     .bg(rgb(if is_selected {
-                        theme::BG_CONTROL_ACTIVE
+                        self.palette.bg_control_active
                     } else {
-                        theme::BG_PANEL
+                        self.palette.bg_panel
                     }))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .hover(|style| style.bg(rgb(self.palette.state_hover)))
                     .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
                         this.select_tree_dir(row_path.clone(), window, cx);
                     }))
@@ -4340,9 +4377,9 @@ impl ShellView {
                             .overflow_hidden()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(if is_selected {
-                                theme::TEXT_PRIMARY
+                                self.palette.text_primary
                             } else {
-                                theme::TEXT_SECONDARY
+                                self.palette.text_secondary
                             }))
                             .child(row.name.clone()),
                     )
@@ -4350,7 +4387,7 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_MICRO))
                             .font_family(theme::FONT_MONO)
-                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .text_color(rgb(self.palette.text_tertiary))
                             .child(row.direct_images.to_string()),
                     )
                     .into_any_element(),
@@ -4362,9 +4399,9 @@ impl ShellView {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(theme::BG_PANEL))
+            .bg(rgb(self.palette.bg_panel))
             .border_r_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .child(
                 div()
                     .flex()
@@ -4373,17 +4410,17 @@ impl ShellView {
                     .h(px(theme::CONTROL_XL))
                     .px(px(theme::SPACE_3))
                     .border_b_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(self.palette.border_subtle))
                     .child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_color(rgb(self.palette.text_secondary))
                             .child("目录"),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_MICRO))
-                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .text_color(rgb(self.palette.text_tertiary))
                             .child("图片数"),
                     ),
             )
@@ -4409,9 +4446,9 @@ impl ShellView {
             .gap(px(theme::SPACE_0_5))
             .p(px(theme::SPACE_0_5))
             .rounded_md()
-            .bg(rgb(theme::BG_CONTROL))
+            .bg(rgb(self.palette.bg_control))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .children(
                 Workspace::ALL
                     .into_iter()
@@ -4427,19 +4464,19 @@ impl ShellView {
                             .px(px(theme::SPACE_2))
                             .rounded_sm()
                             .bg(rgb(if active {
-                                theme::BG_CONTROL_ACTIVE
+                                self.palette.bg_control_active
                             } else {
-                                theme::BG_CONTROL
+                                self.palette.bg_control
                             }))
                             .cursor_pointer()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(if active {
-                                theme::TEXT_PRIMARY
+                                self.palette.text_primary
                             } else {
-                                theme::TEXT_SECONDARY
+                                self.palette.text_secondary
                             }))
-                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                            .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                            .active(|style| style.bg(rgb(self.palette.state_pressed)))
                             .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
                                 this.apply_workspace(workspace, window, cx);
                             }))
@@ -4465,9 +4502,9 @@ impl ShellView {
             .gap(px(theme::SPACE_0_5))
             .p(px(theme::SPACE_0_5))
             .rounded_md()
-            .bg(rgb(theme::BG_CONTROL))
+            .bg(rgb(self.palette.bg_control))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .children(scopes.into_iter().map(|(scope, idx)| {
                 let active = scope == current;
                 div()
@@ -4479,19 +4516,19 @@ impl ShellView {
                     .px(px(theme::SPACE_2))
                     .rounded_sm()
                     .bg(rgb(if active {
-                        theme::BG_CONTROL_ACTIVE
+                        self.palette.bg_control_active
                     } else {
-                        theme::BG_CONTROL
+                        self.palette.bg_control
                     }))
                     .cursor_pointer()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(if active {
-                        theme::TEXT_PRIMARY
+                        self.palette.text_primary
                     } else {
-                        theme::TEXT_SECONDARY
+                        self.palette.text_secondary
                     }))
-                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                    .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                    .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                    .active(|style| style.bg(rgb(self.palette.state_pressed)))
                     .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
                         this.apply_scan_scope(scope, window, cx);
                     }))
@@ -4512,7 +4549,7 @@ impl ShellView {
                 .px(px(theme::SPACE_2))
                 .rounded_sm()
                 .text_size(px(theme::TYPE_MICRO))
-                .text_color(rgb(theme::TEXT_SECONDARY))
+                .text_color(rgb(self.palette.text_secondary))
                 .child(status.clone())
                 .into_any_element();
         }
@@ -4525,7 +4562,7 @@ impl ShellView {
                     .px(px(theme::SPACE_2))
                     .rounded_sm()
                     .text_size(px(theme::TYPE_MICRO))
-                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .text_color(rgb(self.palette.text_tertiary))
                     .child("全盘图库仅支持 macOS")
                     .into_any_element();
             }
@@ -4539,9 +4576,9 @@ impl ShellView {
                 .rounded_sm()
                 .cursor_pointer()
                 .text_size(px(theme::TYPE_MICRO))
-                .text_color(rgb(theme::TEXT_SECONDARY))
-                .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                .text_color(rgb(self.palette.text_secondary))
+                .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                .active(|style| style.bg(rgb(self.palette.state_pressed)))
                 .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                     this.refresh_scan_cache(cx);
                 }))
@@ -4602,7 +4639,7 @@ impl ShellView {
                     .whitespace_nowrap()
                     .text_size(px(theme::TYPE_BODY))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .text_color(rgb(self.palette.text_primary))
                     .child(title),
             );
         if layout.show_subtitle {
@@ -4611,7 +4648,7 @@ impl ShellView {
                     .flex_shrink_0()
                     .whitespace_nowrap()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child(subtitle),
             );
         }
@@ -4662,9 +4699,9 @@ impl ShellView {
             .w_full()
             .h(px(theme::TITLEBAR_HEIGHT))
             .flex_shrink_0()
-            .bg(rgb(theme::BG_PANEL))
+            .bg(rgb(self.palette.bg_panel))
             .border_b_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .pl(px(if cfg!(target_os = "macos") {
                 theme::TRAFFIC_LIGHT_INSET
             } else {
@@ -4687,22 +4724,22 @@ impl ShellView {
             .px(px(theme::SPACE_2))
             .rounded_md()
             .bg(rgb(if self.tree_visible {
-                theme::BG_CONTROL_ACTIVE
+                self.palette.bg_control_active
             } else {
-                theme::BG_CONTROL
+                self.palette.bg_control
             }))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .cursor_pointer()
             .text_size(px(theme::TYPE_CAPTION))
-            .text_color(rgb(theme::TEXT_PRIMARY))
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .text_color(rgb(self.palette.text_primary))
+            .hover(|style| style.bg(rgb(self.palette.state_hover)))
+            .active(|style| style.bg(rgb(self.palette.state_pressed)))
             .child("目录");
         focusable_action(
             button,
             !self.settings_open,
-            theme::ACCENT,
+            self.palette.accent,
             cx,
             |this, window, cx| {
                 this.dispatch(Command::ToggleSourceTree, window, cx);
@@ -4721,22 +4758,22 @@ impl ShellView {
             .px(px(theme::SPACE_2))
             .rounded_md()
             .bg(rgb(if self.state.sidebar_visible() {
-                theme::BG_CONTROL_ACTIVE
+                self.palette.bg_control_active
             } else {
-                theme::BG_CONTROL
+                self.palette.bg_control
             }))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .cursor_pointer()
             .text_size(px(theme::TYPE_CAPTION))
-            .text_color(rgb(theme::TEXT_PRIMARY))
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .text_color(rgb(self.palette.text_primary))
+            .hover(|style| style.bg(rgb(self.palette.state_hover)))
+            .active(|style| style.bg(rgb(self.palette.state_pressed)))
             .child("编辑");
         focusable_action(
             button,
             !self.settings_open,
-            theme::ACCENT,
+            self.palette.accent,
             cx,
             |this, window, cx| {
                 this.state.set_sidebar_visible(true);
@@ -4758,26 +4795,26 @@ impl ShellView {
             .px(px(theme::SPACE_2))
             .rounded_md()
             .bg(rgb(if open {
-                theme::BG_CONTROL_ACTIVE
+                self.palette.bg_control_active
             } else {
-                theme::BG_CONTROL
+                self.palette.bg_control
             }))
             .border_1()
             .border_color(rgb(if open {
-                theme::BORDER_STRONG
+                self.palette.border_strong
             } else {
-                theme::BORDER_SUBTLE
+                self.palette.border_subtle
             }))
             .cursor_pointer()
             .text_size(px(theme::TYPE_BODY))
-            .text_color(rgb(theme::TEXT_PRIMARY))
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .text_color(rgb(self.palette.text_primary))
+            .hover(|style| style.bg(rgb(self.palette.state_hover)))
+            .active(|style| style.bg(rgb(self.palette.state_pressed)))
             .child("⋯");
         focusable_action(
             button,
             !self.settings_open,
-            theme::ACCENT,
+            self.palette.accent,
             cx,
             move |this, window, cx| {
                 if this.titlebar_overflow_open {
@@ -4815,26 +4852,32 @@ impl ShellView {
             .px(px(theme::SPACE_2))
             .rounded_sm()
             .bg(rgb(if active {
-                theme::BG_CONTROL_ACTIVE
+                self.palette.bg_control_active
             } else {
-                theme::BG_PANEL
+                self.palette.bg_panel
             }))
             .cursor_pointer()
             .text_size(px(theme::TYPE_BODY))
-            .text_color(rgb(theme::TEXT_PRIMARY))
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .text_color(rgb(self.palette.text_primary))
+            .hover(|style| style.bg(rgb(self.palette.state_hover)))
+            .active(|style| style.bg(rgb(self.palette.state_pressed)))
             .child(label);
         if active {
             button = button.child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::ACCENT))
+                    .text_color(rgb(self.palette.accent))
                     .child("✓"),
             );
         }
-        focusable_action(button, !self.settings_open, theme::ACCENT, cx, on_click)
-            .into_any_element()
+        focusable_action(
+            button,
+            !self.settings_open,
+            self.palette.accent,
+            cx,
+            on_click,
+        )
+        .into_any_element()
     }
 
     fn titlebar_overflow_overlay(
@@ -4952,9 +4995,9 @@ impl ShellView {
             .gap(px(theme::SPACE_1))
             .p(px(theme::SPACE_2))
             .rounded_md()
-            .bg(rgb(theme::BG_PANEL))
+            .bg(rgb(self.palette.bg_panel))
             .border_1()
-            .border_color(rgb(theme::BORDER_STRONG))
+            .border_color(rgb(self.palette.border_strong))
             .children(items);
         div()
             .absolute()
@@ -4980,19 +5023,19 @@ impl ShellView {
             .min_w(px(theme::CONTROL_LG))
             .px(px(theme::SPACE_2))
             .rounded_md()
-            .bg(rgb(theme::BG_CONTROL))
+            .bg(rgb(self.palette.bg_control))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .cursor_pointer()
             .text_size(px(theme::TYPE_CAPTION))
-            .text_color(rgb(theme::TEXT_SECONDARY))
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-            .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+            .text_color(rgb(self.palette.text_secondary))
+            .hover(|style| style.bg(rgb(self.palette.state_hover)))
+            .active(|style| style.bg(rgb(self.palette.state_pressed)))
             .child(label);
         focusable_action(
             button,
             !self.settings_open,
-            theme::ACCENT,
+            self.palette.accent,
             cx,
             move |this, window, cx| {
                 this.dispatch(command, window, cx);
@@ -5020,9 +5063,9 @@ impl ShellView {
                     .w(px(theme::SETTINGS_SIZE_W))
                     .h(px(theme::SETTINGS_SIZE_H))
                     .rounded(px(theme::RADIUS_2XL))
-                    .bg(rgb(theme::BG_APP))
+                    .bg(rgb(self.palette.bg_app))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_STRONG))
+                    .border_color(rgb(self.palette.border_strong))
                     .overflow_hidden()
                     .on_mouse_down_out(cx.listener(|this, _event: &MouseDownEvent, window, cx| {
                         this.close_settings(window, cx)
@@ -5043,13 +5086,13 @@ impl ShellView {
             .px(px(theme::SPACE_2))
             .rounded_md()
             .border_1()
-            .border_color(rgb(theme::BG_APP))
+            .border_color(rgb(self.palette.bg_app))
             .cursor_pointer()
             .text_size(px(theme::TYPE_CAPTION))
-            .text_color(rgb(theme::TEXT_SECONDARY))
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+            .text_color(rgb(self.palette.text_secondary))
+            .hover(|style| style.bg(rgb(self.palette.state_hover)))
             .child("关闭 Esc");
-        focusable_action(button, true, theme::ACCENT, cx, |this, window, cx| {
+        focusable_action(button, true, self.palette.accent, cx, |this, window, cx| {
             this.close_settings(window, cx);
         })
         .into_any_element()
@@ -5071,25 +5114,31 @@ impl ShellView {
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(if selected {
-                        theme::BG_CONTROL_ACTIVE
+                        self.palette.bg_control_active
                     } else {
-                        theme::BG_PANEL
+                        self.palette.bg_panel
                     }))
                     .cursor_pointer()
                     .text_size(px(theme::TYPE_BODY))
                     .text_color(rgb(if selected {
-                        theme::TEXT_PRIMARY
+                        self.palette.text_primary
                     } else {
-                        theme::TEXT_SECONDARY
+                        self.palette.text_secondary
                     }))
-                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .hover(|style| style.bg(rgb(self.palette.state_hover)))
                     .child(section.label());
                 if selected {
-                    item = item.bg(rgb(theme::BG_CONTROL_ACTIVE));
+                    item = item.bg(rgb(self.palette.bg_control_active));
                 }
-                focusable_action(item, true, theme::ACCENT, cx, move |this, _window, cx| {
-                    this.select_settings_section(section, cx);
-                })
+                focusable_action(
+                    item,
+                    true,
+                    self.palette.accent,
+                    cx,
+                    move |this, _window, cx| {
+                        this.select_settings_section(section, cx);
+                    },
+                )
             });
         div()
             .flex()
@@ -5099,16 +5148,16 @@ impl ShellView {
             .flex_shrink_0()
             .gap(px(theme::SPACE_0_5))
             .p(px(theme::SPACE_3))
-            .bg(rgb(theme::BG_PANEL))
+            .bg(rgb(self.palette.bg_panel))
             .border_r_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .child(
                 div()
                     .px(px(theme::SPACE_2))
                     .py(px(theme::SPACE_2))
                     .text_size(px(theme::TYPE_HEADING))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .text_color(rgb(self.palette.text_primary))
                     .child("设置"),
             )
             .children(items)
@@ -5141,12 +5190,12 @@ impl ShellView {
                     .flex_shrink_0()
                     .px(px(theme::SPACE_5))
                     .border_b_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(self.palette.border_subtle))
                     .child(
                         div()
                             .text_size(px(theme::TYPE_HEADING))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .text_color(rgb(self.palette.text_primary))
                             .child(self.settings_section.title()),
                     )
                     .child(self.settings_close_button(cx)),
@@ -5168,6 +5217,19 @@ impl ShellView {
 
     fn settings_interface(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
+            self.settings_card(
+                "界面外观",
+                Some("默认跟随系统；无论选浅色还是深色，图片画布背景始终保持深色。"),
+                vec![self.settings_choice_group(
+                    "settings-appearance",
+                    &settings::APPEARANCES,
+                    self.prefs.appearance(),
+                    cx,
+                    |this, appearance, window, cx| {
+                        this.apply_appearance(appearance, window, cx)
+                    },
+                )],
+            ),
             self.settings_card(
                 "缩略图栏",
                 Some("浏览同文件夹图片的缩略图条。"),
@@ -5331,18 +5393,18 @@ impl ShellView {
                 "手势速查",
                 None,
                 vec![
-                    info_row("滚轮 / 双指滚动", "按上方所选模式".to_string()).into_any_element(),
-                    info_row("双指捏合", "以指针为中心连续缩放".to_string()).into_any_element(),
-                    info_row(
+                    self.info_row("滚轮 / 双指滚动", "按上方所选模式".to_string()).into_any_element(),
+                    self.info_row("双指捏合", "以指针为中心连续缩放".to_string()).into_any_element(),
+                    self.info_row(
                         "缩放",
                         "+ / − 键（以指针为中心），或按住修饰键滚动".to_string(),
                     )
                     .into_any_element(),
-                    info_row("双击画布", "适应窗口 ↔ 1:1 实际大小".to_string()).into_any_element(),
-                    info_row("上一个缩放", "0 键（回到最近一次缩放切换前）".to_string())
+                    self.info_row("双击画布", "适应窗口 ↔ 1:1 实际大小".to_string()).into_any_element(),
+                    self.info_row("上一个缩放", "0 键（回到最近一次缩放切换前）".to_string())
                         .into_any_element(),
-                    info_row("平移", "拖拽画布，或按方向键".to_string()).into_any_element(),
-                    info_row("适应 / 1:1", "空格 / 1".to_string()).into_any_element(),
+                    self.info_row("平移", "拖拽画布，或按方向键".to_string()).into_any_element(),
+                    self.info_row("适应 / 1:1", "空格 / 1".to_string()).into_any_element(),
                 ],
             ),
         ]
@@ -5395,7 +5457,7 @@ impl ShellView {
             children.push(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
                     .child("还没有最近打开记录")
                     .into_any_element(),
             );
@@ -5414,7 +5476,7 @@ impl ShellView {
             children.push(
                 div()
                     .text_size(px(theme::TYPE_MICRO))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child(note.clone())
                     .into_any_element(),
             );
@@ -5462,11 +5524,11 @@ impl ShellView {
         match stats {
             Some(stats) => {
                 usage.push(
-                    info_row("缓存目录", display_path_short(&root.unwrap_or_default()))
+                    self.info_row("缓存目录", display_path_short(&root.unwrap_or_default()))
                         .into_any_element(),
                 );
                 usage.push(
-                    info_row(
+                    self.info_row(
                         "索引",
                         format!(
                             "{} / {} · {} 项",
@@ -5478,7 +5540,7 @@ impl ShellView {
                     .into_any_element(),
                 );
                 usage.push(
-                    info_row(
+                    self.info_row(
                         "缩略图（JPEG）",
                         format!(
                             "{} / {} · {} 项",
@@ -5490,7 +5552,7 @@ impl ShellView {
                     .into_any_element(),
                 );
                 usage.push(
-                    info_row(
+                    self.info_row(
                         "图块与格式代理",
                         format!(
                             "{} / {} · {} 项",
@@ -5501,12 +5563,15 @@ impl ShellView {
                     )
                     .into_any_element(),
                 );
-                usage.push(info_row("合计", mib(stats.total_bytes)).into_any_element());
+                usage.push(
+                    self.info_row("合计", mib(stats.total_bytes))
+                        .into_any_element(),
+                );
             }
             None => usage.push(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
                     .child("缓存目录不可用")
                     .into_any_element(),
             ),
@@ -5570,7 +5635,7 @@ impl ShellView {
             children.push(
                 div()
                     .text_size(px(theme::TYPE_MICRO))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child(note.clone())
                     .into_any_element(),
             );
@@ -5608,9 +5673,9 @@ impl ShellView {
                 "秒看 Peekaboo",
                 None,
                 vec![
-                    info_row("版本", env!("CARGO_PKG_VERSION").to_string()).into_any_element(),
-                    info_row("偏好设置文件", config_path).into_any_element(),
-                    info_row("隐私", "只保存在本机 · 无遥测、无联网".to_string())
+                    self.info_row("版本", env!("CARGO_PKG_VERSION").to_string()).into_any_element(),
+                    self.info_row("偏好设置文件", config_path).into_any_element(),
+                    self.info_row("隐私", "只保存在本机 · 无遥测、无联网".to_string())
                         .into_any_element(),
                 ],
             ),
@@ -5646,14 +5711,14 @@ impl ShellView {
             div()
                 .text_size(px(theme::TYPE_HEADING))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme::TEXT_PRIMARY))
+                .text_color(rgb(self.palette.text_primary))
                 .child(title),
         );
         if let Some(detail) = detail {
             header = header.child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
                     .child(detail),
             );
         }
@@ -5663,9 +5728,9 @@ impl ShellView {
             .gap(px(theme::SPACE_3))
             .p(px(theme::SPACE_4))
             .rounded(px(theme::RADIUS_LG))
-            .bg(rgb(theme::BG_PANEL))
+            .bg(rgb(self.palette.bg_panel))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .child(header)
             .children(children)
             .into_any_element()
@@ -5695,13 +5760,13 @@ impl ShellView {
                     .child(
                         div()
                             .text_size(px(theme::TYPE_BODY))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .text_color(rgb(self.palette.text_primary))
                             .child(label),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_color(rgb(self.palette.text_secondary))
                             .child(detail),
                     ),
             )
@@ -5723,9 +5788,13 @@ impl ShellView {
             .h(px(theme::SWITCH_SIZE_H))
             .flex_shrink_0()
             .rounded_full()
-            .bg(rgb(if on { theme::ACCENT } else { theme::BG_TRACK }))
+            .bg(rgb(if on {
+                self.palette.accent
+            } else {
+                self.palette.bg_track
+            }))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .cursor_pointer()
             .child(
                 div()
@@ -5739,12 +5808,12 @@ impl ShellView {
                     .size(px(theme::SWITCH_KNOB))
                     .rounded_full()
                     .bg(rgb(if on {
-                        theme::ON_ACCENT
+                        self.palette.on_accent
                     } else {
-                        theme::TEXT_SECONDARY
+                        self.palette.text_secondary
                     })),
             );
-        focusable_action(switch, true, theme::TEXT_PRIMARY, cx, on_click).into_any_element()
+        focusable_action(switch, true, self.palette.text_primary, cx, on_click).into_any_element()
     }
 
     fn settings_choice_group<T: Copy + PartialEq + 'static>(
@@ -5794,17 +5863,17 @@ impl ShellView {
             .rounded(px(theme::RADIUS_LG))
             .border_1()
             .border_color(rgb(if selected {
-                theme::BORDER_STRONG
+                self.palette.border_strong
             } else {
-                theme::BORDER_SUBTLE
+                self.palette.border_subtle
             }))
             .bg(rgb(if selected {
-                theme::BG_CONTROL_ACTIVE
+                self.palette.bg_control_active
             } else {
-                theme::BG_CONTROL
+                self.palette.bg_control
             }))
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(theme::STATE_HOVER)));
+            .hover(|style| style.bg(rgb(self.palette.state_hover)));
         let mut ring = div()
             .flex()
             .items_center()
@@ -5814,16 +5883,16 @@ impl ShellView {
             .rounded_full()
             .border_1()
             .border_color(rgb(if selected {
-                theme::ACCENT
+                self.palette.accent
             } else {
-                theme::BORDER_STRONG
+                self.palette.border_strong
             }));
         if selected {
             ring = ring.child(
                 div()
                     .size(px(theme::STATUS_DOT))
                     .rounded_full()
-                    .bg(rgb(theme::ACCENT)),
+                    .bg(rgb(self.palette.accent)),
             );
         }
         row = row.child(ring).child(
@@ -5840,17 +5909,17 @@ impl ShellView {
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(rgb(theme::TEXT_PRIMARY))
+                        .text_color(rgb(self.palette.text_primary))
                         .child(label),
                 )
                 .child(
                     div()
                         .text_size(px(theme::TYPE_CAPTION))
-                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .text_color(rgb(self.palette.text_secondary))
                         .child(detail),
                 ),
         );
-        focusable_action(row, true, theme::ACCENT, cx, on_click).into_any_element()
+        focusable_action(row, true, self.palette.accent, cx, on_click).into_any_element()
     }
 
     fn sidebar_action(
@@ -5882,18 +5951,18 @@ impl ShellView {
             .h(px(theme::CONTROL_MD))
             .px(px(theme::SPACE_3))
             .rounded_md()
-            .bg(rgb(theme::BG_CONTROL))
+            .bg(rgb(self.palette.bg_control))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .text_size(px(theme::TYPE_CAPTION))
-            .text_color(rgb(theme::TEXT_PRIMARY))
+            .text_color(rgb(self.palette.text_primary))
             .child(label.into());
         if enabled {
             let button = button
                 .cursor_pointer()
-                .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                .active(|style| style.bg(rgb(theme::STATE_PRESSED)));
-            focusable_action(button, tab_stop, theme::ACCENT, cx, on_click).into_any_element()
+                .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                .active(|style| style.bg(rgb(self.palette.state_pressed)));
+            focusable_action(button, tab_stop, self.palette.accent, cx, on_click).into_any_element()
         } else {
             button.opacity(0.5).into_any_element()
         }
@@ -5950,7 +6019,7 @@ impl ShellView {
             body = body.child(
                 div()
                     .text_size(px(theme::TYPE_BODY))
-                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
                     .child("未打开图片"),
             );
         } else if let Some(reason) = &ocr_quarantine {
@@ -5962,19 +6031,19 @@ impl ShellView {
                     .child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::STATUS_WARN))
+                            .text_color(rgb(self.palette.status_warn))
                             .child("本地 OCR 插件已隔离（连续崩溃）"),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_color(rgb(self.palette.text_secondary))
                             .child("在终端运行 `peekaboo pack reset ocr` 后点「刷新」重新启用。"),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_MICRO))
-                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
                             .child(reason.clone()),
                     ),
             );
@@ -5986,7 +6055,7 @@ impl ShellView {
                     body = body.child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .text_color(rgb(self.palette.text_tertiary))
                             .child(if cfg!(target_os = "macos") {
                                 "本地 Apple Vision 识别 · 点击后运行"
                             } else {
@@ -5998,7 +6067,7 @@ impl ShellView {
                     body = body.child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_color(rgb(self.palette.text_secondary))
                             .child("正在识别当前图片…"),
                     );
                 }
@@ -6013,7 +6082,7 @@ impl ShellView {
                             div()
                                 .text_size(px(theme::TYPE_CAPTION))
                                 .font_family(theme::FONT_MONO)
-                                .text_color(rgb(theme::TEXT_SECONDARY))
+                                .text_color(rgb(self.palette.text_secondary))
                                 .child(format!(
                                     "识别到 {} 行 · {} 字",
                                     lines,
@@ -6029,17 +6098,17 @@ impl ShellView {
                                 .track_scroll(&self.ocr_scroll)
                                 .p(px(theme::SPACE_2))
                                 .rounded_md()
-                                .bg(rgb(theme::BG_CONTROL))
+                                .bg(rgb(self.palette.bg_control))
                                 .border_1()
-                                .border_color(rgb(theme::BORDER_SUBTLE))
-                                .child(ocr_text_block(result)),
+                                .border_color(rgb(self.palette.border_subtle))
+                                .child(self.ocr_text_block(result)),
                         );
                 }
                 OcrPanelState::Error(message) => {
                     body = body.child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .text_color(rgb(self.palette.text_primary))
                             .child(ocr_error_display(message)),
                     );
                 }
@@ -6059,19 +6128,19 @@ impl ShellView {
             .gap(px(theme::SPACE_2))
             .p(px(theme::SPACE_2))
             .rounded_md()
-            .bg(rgb(theme::BG_CONTROL))
+            .bg(rgb(self.palette.bg_control))
             .border_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child("本地 OCR 插件未安装 · 识别完全离线，图片不上传"),
             )
             .child(
                 div()
                     .text_size(px(theme::TYPE_MICRO))
-                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
                     .child("在源码根目录运行构建脚本即可安装，无需联网下载"),
             )
             .child(div().flex().justify_end().child(self.sidebar_action(
@@ -6123,7 +6192,7 @@ impl ShellView {
             body = body.child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child(warning.clone()),
             );
         }
@@ -6132,18 +6201,18 @@ impl ShellView {
                 .child(
                     div()
                         .text_size(px(theme::TYPE_CAPTION))
-                        .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                        .text_color(rgb(self.palette.text_tertiary_accessible))
                         .child("未安装本地扩展插件 · 看图、浏览与编辑不依赖插件，均可正常使用"),
                 )
                 .child(self.ocr_install_hint_block("packs-copy-install-hint", cx));
         } else {
             let rows = self.packs.packs.iter().map(|pack| {
                 let (status, status_color) = if pack.available {
-                    ("可用", theme::STATUS_OK)
+                    ("可用", self.palette.status_ok)
                 } else if pack.quarantined {
-                    ("已隔离", theme::STATUS_WARN)
+                    ("已隔离", self.palette.status_warn)
                 } else {
-                    ("不可用", theme::TEXT_TERTIARY)
+                    ("不可用", self.palette.text_tertiary)
                 };
                 let mut row = div()
                     .flex()
@@ -6158,7 +6227,7 @@ impl ShellView {
                             .child(
                                 div()
                                     .text_size(px(theme::TYPE_BODY))
-                                    .text_color(rgb(theme::TEXT_PRIMARY))
+                                    .text_color(rgb(self.palette.text_primary))
                                     .child(format!("{} {}", pack.name, pack.version)),
                             )
                             .child(
@@ -6171,14 +6240,14 @@ impl ShellView {
                     .child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_color(rgb(self.palette.text_secondary))
                             .child(pack.description.clone()),
                     );
                 if let Some(reason) = &pack.reason {
                     row = row.child(
                         div()
                             .text_size(px(theme::TYPE_MICRO))
-                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
                             .child(reason.clone()),
                     );
                 }
@@ -6540,9 +6609,9 @@ impl ShellView {
                         .h(px(theme::RECENT_THUMBNAIL))
                         .flex_shrink_0()
                         .rounded_sm()
-                        .bg(rgb(theme::BG_PANEL))
+                        .bg(rgb(self.palette.bg_panel))
                         .border_1()
-                        .border_color(rgb(theme::BORDER_SUBTLE))
+                        .border_color(rgb(self.palette.border_subtle))
                         .into_any_element(),
                 };
                 let remove_path = path.clone();
@@ -6558,16 +6627,16 @@ impl ShellView {
                     .h(px(theme::RECENT_ROW_HEIGHT))
                     .px(px(theme::SPACE_2))
                     .rounded_md()
-                    .bg(rgb(theme::BG_CONTROL))
+                    .bg(rgb(self.palette.bg_control))
                     .border_1()
                     .border_color(rgb(if label.missing {
-                        theme::BORDER_STRONG
+                        self.palette.border_strong
                     } else {
-                        theme::BORDER_SUBTLE
+                        self.palette.border_subtle
                     }))
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                    .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                    .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                    .active(|style| style.bg(rgb(self.palette.state_pressed)))
                     .child(thumb)
                     .child(
                         div()
@@ -6582,9 +6651,9 @@ impl ShellView {
                                     .text_ellipsis()
                                     .text_size(px(theme::TYPE_CAPTION))
                                     .text_color(rgb(if label.missing {
-                                        theme::TEXT_SECONDARY
+                                        self.palette.text_secondary
                                     } else {
-                                        theme::TEXT_PRIMARY
+                                        self.palette.text_primary
                                     }))
                                     .child(label.name),
                             )
@@ -6594,14 +6663,14 @@ impl ShellView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .text_size(px(theme::TYPE_MICRO))
-                                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                                    .text_color(rgb(self.palette.text_tertiary_accessible))
                                     .child(label.subtitle),
                             ),
                     );
                 let open_button = focusable_action(
                     open_button,
                     tab_stop,
-                    theme::ACCENT,
+                    self.palette.accent,
                     cx,
                     move |this, window, cx| {
                         this.settings_open = false;
@@ -6620,17 +6689,17 @@ impl ShellView {
                     .flex_shrink_0()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(theme::BG_APP))
+                    .border_color(rgb(self.palette.bg_app))
                     .cursor_pointer()
                     .text_size(px(theme::TYPE_BODY))
-                    .text_color(rgb(theme::TEXT_TERTIARY))
-                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
-                    .active(|style| style.bg(rgb(theme::STATE_PRESSED)))
+                    .text_color(rgb(self.palette.text_tertiary))
+                    .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                    .active(|style| style.bg(rgb(self.palette.state_pressed)))
                     .child("×");
                 let remove_button = focusable_action(
                     remove_button,
                     tab_stop,
-                    theme::ACCENT,
+                    self.palette.accent,
                     cx,
                     move |this, _window, cx| {
                         this.remove_recent_entry(&remove_path, cx);
@@ -6659,7 +6728,7 @@ impl ShellView {
             body = body.child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
                     .child("还没有最近打开记录"),
             );
         } else {
@@ -6675,7 +6744,7 @@ impl ShellView {
             body = body.child(
                 div()
                     .text_size(px(theme::TYPE_MICRO))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child(note.clone()),
             );
         }
@@ -6891,7 +6960,7 @@ impl ShellView {
             body = body.child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child(format!(
                         "亮度 {:+} · 对比度 {:+} · 已编辑 {} 项{}{}",
                         adjust.brightness,
@@ -6906,20 +6975,20 @@ impl ShellView {
             body = body.child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .text_color(rgb(self.palette.text_primary))
                     .child(message.clone()),
             );
         }
         body.child(
             div()
                 .text_size(px(theme::TYPE_MICRO))
-                .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                .text_color(rgb(self.palette.text_tertiary_accessible))
                 .child("黑/白条遮挡不泄露块均值，防模型/OCR 猜测；文字、密码、二维码优先用黑条"),
         )
         .child(
             div()
                 .text_size(px(theme::TYPE_MICRO))
-                .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                .text_color(rgb(self.palette.text_tertiary_accessible))
                 .child("非破坏性编辑 · 导出为新文件（…-edited.png/jpg），不覆盖原图"),
         )
         .into_any_element()
@@ -6950,11 +7019,11 @@ impl ShellView {
                     .px(px(theme::SPACE_3))
                     .py(px(theme::SPACE_1_5))
                     .rounded_md()
-                    .bg(rgb(theme::BG_PANEL))
+                    .bg(rgb(self.palette.bg_panel))
                     .border_1()
-                    .border_color(rgb(theme::HIST_RED))
+                    .border_color(rgb(self.palette.hist_red))
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .text_color(rgb(self.palette.text_primary))
                     .child(message)
                     .child(self.sidebar_action(
                         "retry-render-errors",
@@ -6978,11 +7047,11 @@ impl ShellView {
                     .px(px(theme::SPACE_3))
                     .py(px(theme::SPACE_1_5))
                     .rounded_md()
-                    .bg(rgb(theme::BG_PANEL))
+                    .bg(rgb(self.palette.bg_panel))
                     .border_1()
-                    .border_color(rgb(theme::HIST_RED))
+                    .border_color(rgb(self.palette.hist_red))
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .text_color(rgb(self.palette.text_primary))
                     .child(format!("直方图生成失败：{message}"))
                     .child(self.sidebar_action(
                         "retry-histogram",
@@ -7032,21 +7101,21 @@ impl ShellView {
             .p(px(theme::SPACE_4))
             .rounded_lg()
             .bg(if self.drop_active {
-                rgb(theme::STATE_HOVER)
+                rgb(self.palette.state_hover)
             } else {
-                rgb(theme::BG_PANEL)
+                rgb(self.palette.bg_panel)
             })
             .border_1()
             .border_color(if self.drop_active {
-                rgb(theme::ACCENT)
+                rgb(self.palette.accent)
             } else {
-                rgb(theme::BORDER_SUBTLE)
+                rgb(self.palette.border_subtle)
             })
             .child(
                 div()
                     .text_size(px(theme::TYPE_TITLE))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme::TEXT_PRIMARY))
+                    .text_color(rgb(self.palette.text_primary))
                     .child(title),
             )
             .child(
@@ -7059,7 +7128,7 @@ impl ShellView {
                     .children(descriptions.into_iter().map(|line| {
                         div()
                             .text_size(px(theme::TYPE_BODY))
-                            .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
                             .child(line)
                     })),
             )
@@ -7077,9 +7146,9 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(if self.drop_active {
-                        rgb(theme::TEXT_PRIMARY)
+                        rgb(self.palette.text_primary)
                     } else {
-                        rgb(theme::TEXT_TERTIARY_ACCESSIBLE)
+                        rgb(self.palette.text_tertiary_accessible)
                     })
                     .child(if self.drop_active {
                         "松开即可打开图片或文件夹"
@@ -7095,7 +7164,7 @@ impl ShellView {
                         .w(px(theme::WELCOME_CONTENT_WIDTH))
                         .max_w(px(theme::DROP_ZONE_SIZE_W))
                         .text_size(px(theme::TYPE_CAPTION))
-                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .text_color(rgb(self.palette.text_secondary))
                         .child("最近打开"),
                 )
                 .child(
@@ -7112,7 +7181,7 @@ impl ShellView {
                 panel = panel.child(
                     div()
                         .text_size(px(theme::TYPE_MICRO))
-                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .text_color(rgb(self.palette.text_secondary))
                         .child(note.clone()),
                 );
             }
@@ -7158,7 +7227,7 @@ impl ShellView {
             .h_full()
             .min_w(px(0.0))
             .overflow_hidden()
-            .bg(rgb(theme::BG_CANVAS))
+            .bg(rgb(self.palette.bg_canvas))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
             .on_scroll_wheel(cx.listener(Self::on_canvas_scroll_wheel))
             .child(self.canvas_bounds_probe(cx))
@@ -7176,11 +7245,11 @@ impl ShellView {
                     .h(px(theme::CONTROL_MD))
                     .px(px(theme::SPACE_3))
                     .rounded_md()
-                    .bg(rgb(theme::BG_PANEL))
+                    .bg(rgb(self.palette.bg_panel))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(self.palette.border_subtle))
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child("预览 · 正在准备高清瓦片…"),
             );
         }
@@ -7198,15 +7267,15 @@ impl ShellView {
                     .gap(px(theme::SPACE_1))
                     .p(px(theme::SPACE_1))
                     .rounded_md()
-                    .bg(rgb(theme::BG_CONTROL_ACTIVE))
+                    .bg(rgb(self.palette.bg_control_active))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_STRONG))
+                    .border_color(rgb(self.palette.border_strong))
                     .child(
                         div()
                             .pl(px(theme::SPACE_1))
                             .pr(px(theme::SPACE_1))
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_color(rgb(self.palette.text_secondary))
                             .child("缩放"),
                     )
                     .child(self.toolbar_button("zoom-out", "−", Command::ZoomOut, cx))
@@ -7216,7 +7285,7 @@ impl ShellView {
                             .text_center()
                             .text_size(px(theme::TYPE_CAPTION))
                             .font_family(theme::FONT_MONO)
-                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .text_color(rgb(self.palette.text_primary))
                             .child(format!("{}%", self.state.zoom_percent())),
                     )
                     .child(self.toolbar_button("zoom-in", "+", Command::ZoomIn, cx))
@@ -7245,9 +7314,9 @@ impl ShellView {
                 .gap(px(theme::SPACE_1))
                 .p(px(theme::SPACE_2))
                 .rounded_md()
-                .bg(rgb(theme::BG_PANEL))
+                .bg(rgb(self.palette.bg_panel))
                 .border_1()
-                .border_color(rgb(theme::BORDER_SUBTLE))
+                .border_color(rgb(self.palette.border_subtle))
                 .child(
                     img(image.clone())
                         .w(px(w))
@@ -7259,14 +7328,14 @@ impl ShellView {
                     div()
                         .font_family(theme::FONT_MONO)
                         .text_size(px(theme::TYPE_CAPTION))
-                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .text_color(rgb(self.palette.text_secondary))
                         .child(format!("({cx}, {cy}) · #{r:02x}{g:02x}{b:02x}")),
                 );
                 panel = panel.child(
                     div()
                         .font_family(theme::FONT_MONO)
                         .text_size(px(theme::TYPE_CAPTION))
-                        .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                        .text_color(rgb(self.palette.text_tertiary_accessible))
                         .child(format!("RGBA {r}, {g}, {b}, {a}")),
                 );
             }
@@ -7294,9 +7363,9 @@ impl ShellView {
                     .w(px(MINIMAP_BOX_W))
                     .h(px(MINIMAP_BOX_H))
                     .rounded_md()
-                    .bg(rgb(theme::BG_PANEL))
+                    .bg(rgb(self.palette.bg_panel))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_SUBTLE))
+                    .border_color(rgb(self.palette.border_subtle))
                     .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_minimap_mouse_down))
                     .child(
@@ -7316,7 +7385,7 @@ impl ShellView {
                             .w(px(vw))
                             .h(px(vh))
                             .border_1()
-                            .border_color(rgb(theme::ACCENT)),
+                            .border_color(rgb(self.palette.accent)),
                     ),
             );
         }
@@ -7379,15 +7448,15 @@ impl ShellView {
                             .h(px(theme::CONTROL_MD))
                             .px(px(theme::SPACE_3))
                             .rounded_md()
-                            .bg(rgb(theme::BG_PANEL))
+                            .bg(rgb(self.palette.bg_panel))
                             .border_1()
-                            .border_color(rgb(theme::BORDER_STRONG))
+                            .border_color(rgb(self.palette.border_strong))
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_color(rgb(self.palette.text_secondary))
                             .child(label)
                             .child(
                                 div()
-                                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                                    .text_color(rgb(self.palette.text_tertiary_accessible))
                                     .child("⇧D 布局 · ⇧←/→ 分割线 · A 退出"),
                             ),
                     ),
@@ -7407,7 +7476,7 @@ impl ShellView {
                             .top(px(0.0))
                             .w(px(theme::COMPARE_SPLIT_LINE_WIDTH))
                             .h(px(logical_h))
-                            .bg(rgb(theme::ACCENT)),
+                            .bg(rgb(self.palette.accent)),
                     )
                     .child(
                         div()
@@ -7419,12 +7488,12 @@ impl ShellView {
                             .w(px(theme::COMPARE_SPLIT_HANDLE_W))
                             .h(px(theme::COMPARE_SPLIT_HANDLE_H))
                             .rounded_full()
-                            .bg(rgb(theme::ACCENT))
+                            .bg(rgb(self.palette.accent))
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::BG_CANVAS))
+                            .text_color(rgb(self.palette.bg_canvas))
                             .child("↔"),
                     );
             }
@@ -7448,11 +7517,11 @@ impl ShellView {
                             .h(px(theme::CONTROL_MD))
                             .px(px(theme::SPACE_3))
                             .rounded_md()
-                            .bg(rgb(theme::BG_PANEL))
+                            .bg(rgb(self.palette.bg_panel))
                             .border_1()
-                            .border_color(rgb(theme::BORDER_STRONG))
+                            .border_color(rgb(self.palette.border_strong))
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_SECONDARY))
+                            .text_color(rgb(self.palette.text_secondary))
                             .child(format!("通道 · {}（V 切换）", self.state.channel().label())),
                     ),
             );
@@ -7469,7 +7538,7 @@ impl ShellView {
                     .w(px(w))
                     .h(px(h))
                     .border_2()
-                    .border_color(rgb(theme::ACCENT)),
+                    .border_color(rgb(self.palette.accent)),
             );
         }
 
@@ -7503,7 +7572,7 @@ impl ShellView {
                     .bottom(px(theme::CANVAS_OVERLAY_INSET))
                     .left(px(hint_left))
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
                     .child(hint),
             );
         }
@@ -7540,16 +7609,16 @@ impl ShellView {
                     .flex()
                     .flex_col()
                     .gap(px(theme::SPACE_2))
-                    .child(info_row("尺寸", format!("{width} × {height}")))
-                    .child(info_row("格式", format))
-                    .child(info_row("大小", format_bytes(bytes)))
-                    .child(info_row("色彩", color));
+                    .child(self.info_row("尺寸", format!("{width} × {height}")))
+                    .child(self.info_row("格式", format))
+                    .child(self.info_row("大小", format_bytes(bytes)))
+                    .child(self.info_row("色彩", color));
                 if let Some(v1) = &v1 {
                     if let Some(bits) = v1.color.bits_per_channel {
-                        body = body.child(info_row("位深", format!("{bits} bit/ch")));
+                        body = body.child(self.info_row("位深", format!("{bits} bit/ch")));
                     }
                     if v1.color.icc_present == Some(true) {
-                        body = body.child(info_row(
+                        body = body.child(self.info_row(
                             "色彩空间",
                             format!(
                                 "{}{}{}",
@@ -7567,24 +7636,24 @@ impl ShellView {
                             ),
                         ));
                         if let Some(name) = &v1.color.icc_name {
-                            body = body.child(info_row("ICC", name.clone()));
+                            body = body.child(self.info_row("ICC", name.clone()));
                         }
                         if let Some(transfer) = &v1.color.transfer {
-                            body = body.child(info_row("传递函数", transfer.clone()));
+                            body = body.child(self.info_row("传递函数", transfer.clone()));
                         }
                     }
                     if let Some(orientation) = v1.orientation {
-                        body = body.child(info_row("方向", format!("EXIF {orientation}")));
+                        body = body.child(self.info_row("方向", format!("EXIF {orientation}")));
                     }
                 }
                 if let Some(frames) = self.frame_count {
-                    body = body.child(info_row("动画", format!("{frames} 帧（显示首帧）")));
+                    body = body.child(self.info_row("动画", format!("{frames} 帧（显示首帧）")));
                 }
                 body.into_any_element()
             }
             None => div()
                 .text_size(px(theme::TYPE_BODY))
-                .text_color(rgb(theme::TEXT_TERTIARY_ACCESSIBLE))
+                .text_color(rgb(self.palette.text_tertiary_accessible))
                 .child("未打开图片")
                 .into_any_element(),
         };
@@ -7605,20 +7674,20 @@ impl ShellView {
                             .text_size(px(theme::TYPE_METRIC))
                             .font_family(theme::FONT_MONO)
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .text_color(rgb(self.palette.text_primary))
                             .child(format!("{:.1} MB", self.state.framebuffer_mb())),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .text_color(rgb(self.palette.text_tertiary))
                             .child(format!("上限 {} MB", budget.total_mb)),
                     ),
             )
             .child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child(format!(
                         "瓦片缓存 {} MB · 缩略图缓存 {} MB",
                         budget.tile_cache_mb, budget.thumbnail_cache_mb
@@ -7627,7 +7696,7 @@ impl ShellView {
             .child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child(format!(
                         "解码缓冲 {} MB · 界面外壳 {} MB",
                         budget.decode_buffers_mb, budget.ui_shell_mb
@@ -7638,7 +7707,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .font_family(theme::FONT_MONO)
-                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .text_color(rgb(self.palette.text_tertiary))
                     .child(format!(
                         "缩略图已缓存 {} 张 · {:.1} / {} MB",
                         stats.entries,
@@ -7657,10 +7726,10 @@ impl ShellView {
                 .child(
                     div()
                         .text_size(px(theme::TYPE_BODY))
-                        .text_color(rgb(theme::TEXT_SECONDARY))
+                        .text_color(rgb(self.palette.text_secondary))
                         .child(shortcut.label),
                 )
-                .child(keycap(platform_key_label(shortcut.key)))
+                .child(self.keycap(platform_key_label(shortcut.key)))
         });
 
         let settings_body = div()
@@ -7670,7 +7739,7 @@ impl ShellView {
             .child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_SECONDARY))
+                    .text_color(rgb(self.palette.text_secondary))
                     .child("缩略图栏、信息栏、滚轮模式、扫描范围、文件关联和恢复默认都在设置里。"),
             )
             .child(self.sidebar_action(
@@ -7682,19 +7751,21 @@ impl ShellView {
             ));
 
         let mut sections: Vec<AnyElement> = vec![
-            section("编辑", self.edit_section_body(cx)).into_any_element(),
-            section("最近打开", self.recent_section_body(cx)).into_any_element(),
-            section("设置", settings_body).into_any_element(),
-            section("图像信息", info_body).into_any_element(),
+            self.section("编辑", self.edit_section_body(cx))
+                .into_any_element(),
+            self.section("最近打开", self.recent_section_body(cx))
+                .into_any_element(),
+            self.section("设置", settings_body).into_any_element(),
+            self.section("图像信息", info_body).into_any_element(),
         ];
         if let Some(exif) = self.state.exif() {
             let rows = exif
                 .entries
                 .iter()
                 .take(12)
-                .map(|entry| info_row(entry.name.clone(), entry.value.clone()));
+                .map(|entry| self.info_row(entry.name.clone(), entry.value.clone()));
             sections.push(
-                section(
+                self.section(
                     "EXIF",
                     div()
                         .flex()
@@ -7706,17 +7777,29 @@ impl ShellView {
             );
         }
         if let Some(hist) = &self.state.histogram {
-            sections.push(section("直方图", histogram_body(hist)).into_any_element());
+            sections.push(
+                self.section("直方图", self.histogram_body(hist))
+                    .into_any_element(),
+            );
         } else if let Some(err) = self.state.histogram_error() {
-            sections.push(section("直方图", info_row("错误", err.to_string())).into_any_element());
+            sections.push(
+                self.section("直方图", self.info_row("错误", err.to_string()))
+                    .into_any_element(),
+            );
         }
         if self.state.show_debug() {
-            sections.push(section("内存预算", budget_body).into_any_element());
+            sections.push(self.section("内存预算", budget_body).into_any_element());
         }
-        sections.push(section("文字识别", self.ocr_section_body(cx)).into_any_element());
-        sections.push(section("本地插件", self.packs_section_body(cx)).into_any_element());
         sections.push(
-            section(
+            self.section("文字识别", self.ocr_section_body(cx))
+                .into_any_element(),
+        );
+        sections.push(
+            self.section("本地插件", self.packs_section_body(cx))
+                .into_any_element(),
+        );
+        sections.push(
+            self.section(
                 "快捷键",
                 div()
                     .flex()
@@ -7733,9 +7816,9 @@ impl ShellView {
             .w(px(theme::SIDEBAR_INFO_WIDTH))
             .h_full()
             .flex_shrink_0()
-            .bg(rgb(theme::BG_PANEL))
+            .bg(rgb(self.palette.bg_panel))
             .border_l_1()
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .border_color(rgb(self.palette.border_subtle))
             .pt(px(theme::SPACE_4))
             .px(px(theme::SPACE_4))
             .pb(px(theme::SPACE_3))
@@ -7763,12 +7846,12 @@ impl ShellView {
                         div()
                             .size(px(theme::STATUS_DOT))
                             .rounded_full()
-                            .bg(rgb(theme::STATUS_OK)),
+                            .bg(rgb(self.palette.status_ok)),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
-                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .text_color(rgb(self.palette.text_tertiary))
                             .child("原图只读 · 修改导出为副本"),
                     ),
             )
@@ -7812,7 +7895,7 @@ impl ShellView {
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .text_size(px(theme::TYPE_MICRO))
-                .text_color(rgb(theme::TEXT_TERTIARY))
+                .text_color(rgb(self.palette.text_tertiary))
                 .child(strip_scan_summary(stats, self.state.scan_scope()))
                 .into_any_element()
         } else {
@@ -7827,14 +7910,14 @@ impl ShellView {
             .child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .text_color(rgb(self.palette.text_tertiary))
                     .child("缩略图"),
             )
             .child(
                 div()
                     .text_size(px(theme::TYPE_MICRO))
                     .font_family(theme::FONT_MONO)
-                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .text_color(rgb(self.palette.text_tertiary))
                     .child(count),
             );
         if self.thumb_pipeline.failed_len() > 0 {
@@ -7846,13 +7929,13 @@ impl ShellView {
                     .justify_center()
                     .h(px(theme::CONTROL_XS))
                     .rounded_sm()
-                    .bg(rgb(theme::BG_CONTROL))
+                    .bg(rgb(self.palette.bg_control))
                     .border_1()
-                    .border_color(rgb(theme::BORDER_STRONG))
+                    .border_color(rgb(self.palette.border_strong))
                     .cursor_pointer()
                     .text_size(px(theme::TYPE_MICRO))
-                    .text_color(rgb(theme::TEXT_PRIMARY))
-                    .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                    .text_color(rgb(self.palette.text_primary))
+                    .hover(|style| style.bg(rgb(self.palette.state_hover)))
                     .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                         this.retry_failed_thumbnails(cx);
                     }))
@@ -7895,8 +7978,8 @@ impl ShellView {
                             .items_center()
                             .justify_center()
                             .rounded(px(theme::RADIUS_SM))
-                            .bg(rgb(theme::BG_PANEL))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
+                            .bg(rgb(self.palette.bg_panel))
+                            .text_color(rgb(self.palette.text_primary))
                             .child(
                                 div()
                                     .text_size(px(theme::TYPE_BODY))
@@ -7906,7 +7989,7 @@ impl ShellView {
                             .child(
                                 div()
                                     .text_size(px(theme::TYPE_MICRO))
-                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .text_color(rgb(self.palette.text_secondary))
                                     .child("失败"),
                             )
                             .into_any_element(),
@@ -7916,9 +7999,9 @@ impl ShellView {
                             .items_center()
                             .justify_center()
                             .rounded(px(theme::RADIUS_SM))
-                            .bg(rgb(theme::BG_CONTROL))
+                            .bg(rgb(self.palette.bg_control))
                             .text_size(px(theme::TYPE_BODY))
-                            .text_color(rgb(theme::TEXT_TERTIARY))
+                            .text_color(rgb(self.palette.text_tertiary))
                             .child("…")
                             .into_any_element(),
                     };
@@ -7929,11 +8012,11 @@ impl ShellView {
                         .rounded(px(theme::RADIUS_SM))
                         .border_2()
                         .border_color(rgb(if is_selected {
-                            theme::ACCENT
+                            self.palette.accent
                         } else if is_failed {
-                            theme::BORDER_STRONG
+                            self.palette.border_strong
                         } else {
-                            theme::BG_PANEL
+                            self.palette.bg_panel
                         }))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _event: &ClickEvent, _window, cx| {
@@ -7969,7 +8052,7 @@ impl ShellView {
                                     .w(px(theme::THUMBNAIL_STRIP_HEIGHT
                                         - theme::THUMBNAIL_PADDING * 2.0))
                                     .h(px(theme::DIVIDER))
-                                    .bg(rgb(theme::BORDER_STRONG))
+                                    .bg(rgb(self.palette.border_strong))
                                     .into_any_element()
                             } else {
                                 let label = if group.folder.is_empty() {
@@ -7984,7 +8067,7 @@ impl ShellView {
                                     .max_w(px(extent * 2.0))
                                     .overflow_hidden()
                                     .text_size(px(theme::TYPE_MICRO))
-                                    .text_color(rgb(theme::TEXT_SECONDARY))
+                                    .text_color(rgb(self.palette.text_secondary))
                                     .child(label)
                                     .into_any_element()
                             };
@@ -8043,7 +8126,7 @@ impl ShellView {
                     .gap(px(theme::SPACE_2))
                     .min_w(px(0.0))
                     .text_size(px(theme::TYPE_CAPTION))
-                    .text_color(rgb(theme::TEXT_TERTIARY))
+                    .text_color(rgb(self.palette.text_tertiary))
                     .child(empty_hint.unwrap_or(hint));
                 if let Some((label, target)) = action {
                     empty = empty.child(
@@ -8053,11 +8136,11 @@ impl ShellView {
                             .px(px(theme::SPACE_3))
                             .py(px(theme::SPACE_1))
                             .rounded_md()
-                            .bg(rgb(theme::BG_CONTROL_ACTIVE))
+                            .bg(rgb(self.palette.bg_control_active))
                             .border_1()
-                            .border_color(rgb(theme::BORDER_SUBTLE))
-                            .text_color(rgb(theme::TEXT_PRIMARY))
-                            .hover(|style| style.bg(rgb(theme::STATE_HOVER)))
+                            .border_color(rgb(self.palette.border_subtle))
+                            .text_color(rgb(self.palette.text_primary))
+                            .hover(|style| style.bg(rgb(self.palette.state_hover)))
                             .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
                                 this.apply_scan_scope(target, window, cx);
                             }))
@@ -8073,8 +8156,8 @@ impl ShellView {
             .items_center()
             .gap(px(theme::SPACE_3))
             .flex_shrink_0()
-            .bg(rgb(theme::BG_PANEL))
-            .border_color(rgb(theme::BORDER_SUBTLE))
+            .bg(rgb(self.palette.bg_panel))
+            .border_color(rgb(self.palette.border_subtle))
             .p(px(theme::THUMBNAIL_PADDING))
             .child(label)
             .child(body)
@@ -8404,6 +8487,153 @@ impl ShellView {
     }
 }
 
+impl ShellView {
+    fn ocr_text_block(&self, result: &plugins::OcrResult) -> AnyElement {
+        if result.text.is_empty() {
+            return div()
+                .text_size(px(theme::TYPE_BODY))
+                .text_color(rgb(self.palette.text_tertiary))
+                .child("未识别到文字")
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_0_5))
+            .children(result.text.lines().map(|line| {
+                div()
+                    .text_size(px(theme::TYPE_BODY))
+                    .text_color(rgb(self.palette.text_primary))
+                    .child(line.to_string())
+            }))
+            .into_any_element()
+    }
+    fn section(&self, title: &'static str, body: impl IntoElement) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(self.palette.text_tertiary))
+                    .child(title),
+            )
+            .child(body)
+    }
+
+    /// Four 32-bucket channel rows (R/G/B/Y) scaled to the largest bucket, plus the
+    /// sampled-pixel count and peak tile-cache residency from the core histogram.
+    fn histogram_body(&self, hist: &Histogram) -> impl IntoElement {
+        const BUCKETS: usize = 32;
+        let (red, green, blue, luma) = hist.buckets(BUCKETS);
+        let peak = [&red, &green, &blue, &luma]
+            .into_iter()
+            .flatten()
+            .copied()
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let rows = [
+            ("R", &red, self.palette.hist_red),
+            ("G", &green, self.palette.hist_green),
+            ("B", &blue, self.palette.hist_blue),
+            ("Y", &luma, self.palette.hist_luma),
+        ];
+        let chart = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_1))
+            .children(rows.into_iter().map(|(label, values, color)| {
+                let bars = values.iter().map(|&count| {
+                    let height = theme::HISTOGRAM_BAR_HEIGHT * count as f32 / peak as f32;
+                    div()
+                        .flex_1()
+                        .h(px(height.max(theme::HISTOGRAM_BAR_GAP)))
+                        .bg(rgb(color))
+                });
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .gap(px(theme::HISTOGRAM_BAR_GAP))
+                    .h(px(theme::HISTOGRAM_BAR_HEIGHT))
+                    .child(
+                        div()
+                            .w(px(theme::TYPE_MICRO_LINE_HEIGHT))
+                            .text_size(px(theme::TYPE_MICRO))
+                            .font_family(theme::FONT_MONO)
+                            .text_color(rgb(self.palette.text_tertiary))
+                            .child(label),
+                    )
+                    .children(bars)
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(chart)
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .font_family(theme::FONT_MONO)
+                    .text_color(rgb(self.palette.text_tertiary))
+                    .child(if hist.approximate {
+                        format!(
+                            "抽样 {} 像素 · 峰值 {:.1} MB",
+                            hist.sampled_pixels,
+                            hist.peak_bytes as f64 / (1024.0 * 1024.0)
+                        )
+                    } else {
+                        format!(
+                            "{} 像素 · 峰值 {:.1} MB",
+                            hist.sampled_pixels,
+                            hist.peak_bytes as f64 / (1024.0 * 1024.0)
+                        )
+                    }),
+            )
+    }
+    fn info_row(&self, label: impl Into<String>, value: String) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_BODY))
+                    .text_color(rgb(self.palette.text_secondary))
+                    .child(label.into()),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_BODY))
+                    .font_family(theme::FONT_MONO)
+                    .text_color(rgb(self.palette.text_primary))
+                    .child(value),
+            )
+    }
+    fn keycap(&self, key: impl Into<String>) -> impl IntoElement {
+        let key: String = key.into();
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_XS))
+            .flex_shrink_0()
+            .px(px(theme::SPACE_2))
+            .rounded_sm()
+            .bg(rgb(self.palette.bg_control))
+            .border_1()
+            .border_color(rgb(self.palette.border_subtle))
+            .text_size(px(theme::TYPE_MICRO))
+            .font_family(theme::FONT_MONO)
+            .text_color(rgb(self.palette.text_secondary))
+            .child(key)
+    }
+}
+
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.tree_visible && !self.state.immersive() {
@@ -8462,7 +8692,7 @@ impl Render for ShellView {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(theme::BG_APP))
+            .bg(rgb(self.palette.bg_app))
             .font_family(theme::FONT_UI)
             .track_focus(&self.focus_handle)
             .on_action::<MenuOpen>(cx.listener(|this, _, _, cx| this.open_dialog(false, cx)))
@@ -8596,140 +8826,10 @@ impl Render for ShellView {
     }
 }
 
-/// Renders recognised OCR text as wrapped lines; empty results show a hint.
-fn ocr_text_block(result: &plugins::OcrResult) -> AnyElement {
-    if result.text.is_empty() {
-        return div()
-            .text_size(px(theme::TYPE_BODY))
-            .text_color(rgb(theme::TEXT_TERTIARY))
-            .child("未识别到文字")
-            .into_any_element();
-    }
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_0_5))
-        .children(result.text.lines().map(|line| {
-            div()
-                .text_size(px(theme::TYPE_BODY))
-                .text_color(rgb(theme::TEXT_PRIMARY))
-                .child(line.to_string())
-        }))
-        .into_any_element()
-}
-
-fn section(title: &'static str, body: impl IntoElement) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_2))
-        .child(
-            div()
-                .text_size(px(theme::TYPE_CAPTION))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme::TEXT_TERTIARY))
-                .child(title),
-        )
-        .child(body)
-}
-
-/// Four 32-bucket channel rows (R/G/B/Y) scaled to the largest bucket, plus the
-/// sampled-pixel count and peak tile-cache residency from the core histogram.
-fn histogram_body(hist: &Histogram) -> impl IntoElement {
-    const BUCKETS: usize = 32;
-    let (red, green, blue, luma) = hist.buckets(BUCKETS);
-    let peak = [&red, &green, &blue, &luma]
-        .into_iter()
-        .flatten()
-        .copied()
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let rows = [
-        ("R", &red, theme::HIST_RED),
-        ("G", &green, theme::HIST_GREEN),
-        ("B", &blue, theme::HIST_BLUE),
-        ("Y", &luma, theme::HIST_LUMA),
-    ];
-    let chart = div()
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_1))
-        .children(rows.into_iter().map(|(label, values, color)| {
-            let bars = values.iter().map(|&count| {
-                let height = theme::HISTOGRAM_BAR_HEIGHT * count as f32 / peak as f32;
-                div()
-                    .flex_1()
-                    .h(px(height.max(theme::HISTOGRAM_BAR_GAP)))
-                    .bg(rgb(color))
-            });
-            div()
-                .flex()
-                .flex_row()
-                .items_end()
-                .gap(px(theme::HISTOGRAM_BAR_GAP))
-                .h(px(theme::HISTOGRAM_BAR_HEIGHT))
-                .child(
-                    div()
-                        .w(px(theme::TYPE_MICRO_LINE_HEIGHT))
-                        .text_size(px(theme::TYPE_MICRO))
-                        .font_family(theme::FONT_MONO)
-                        .text_color(rgb(theme::TEXT_TERTIARY))
-                        .child(label),
-                )
-                .children(bars)
-        }));
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(theme::SPACE_2))
-        .child(chart)
-        .child(
-            div()
-                .text_size(px(theme::TYPE_CAPTION))
-                .font_family(theme::FONT_MONO)
-                .text_color(rgb(theme::TEXT_TERTIARY))
-                .child(if hist.approximate {
-                    format!(
-                        "抽样 {} 像素 · 峰值 {:.1} MB",
-                        hist.sampled_pixels,
-                        hist.peak_bytes as f64 / (1024.0 * 1024.0)
-                    )
-                } else {
-                    format!(
-                        "{} 像素 · 峰值 {:.1} MB",
-                        hist.sampled_pixels,
-                        hist.peak_bytes as f64 / (1024.0 * 1024.0)
-                    )
-                }),
-        )
-}
-
 /// Reads the canonical Image Info Schema v1 object for the GUI info sidebar (INF-09).
 /// Returns `None` for synthetic or proxy paths that cannot be re-inspected from disk.
 fn sidebar_info_v1(info: &peekaboo_core::ImageInfo) -> Option<ImageInfoV1> {
     peekaboo_core::image_info_v1(Path::new(&info.path)).ok()
-}
-
-fn info_row(label: impl Into<String>, value: String) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .child(
-            div()
-                .text_size(px(theme::TYPE_BODY))
-                .text_color(rgb(theme::TEXT_SECONDARY))
-                .child(label.into()),
-        )
-        .child(
-            div()
-                .text_size(px(theme::TYPE_BODY))
-                .font_family(theme::FONT_MONO)
-                .text_color(rgb(theme::TEXT_PRIMARY))
-                .child(value),
-        )
 }
 
 /// True for an unmodified Enter / Space press used to activate a focused control.
@@ -8842,25 +8942,6 @@ fn focusable_action(
         }));
     }
     el
-}
-
-fn keycap(key: impl Into<String>) -> impl IntoElement {
-    let key: String = key.into();
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .h(px(theme::CONTROL_XS))
-        .flex_shrink_0()
-        .px(px(theme::SPACE_2))
-        .rounded_sm()
-        .bg(rgb(theme::BG_CONTROL))
-        .border_1()
-        .border_color(rgb(theme::BORDER_SUBTLE))
-        .text_size(px(theme::TYPE_MICRO))
-        .font_family(theme::FONT_MONO)
-        .text_color(rgb(theme::TEXT_SECONDARY))
-        .child(key)
 }
 
 /// Shortens a path under `$HOME` to `~/…` for compact display in the settings dialog.

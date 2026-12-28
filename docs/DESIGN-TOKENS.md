@@ -212,7 +212,7 @@ The draft names **Noto Sans SC** and **Geist Mono**. Neither is installed everyw
 
 ## Gaps in the draft
 
-- No light theme. Assumption: dark-first; light theme is a later, optional skin, tracked as `UX-05` (P2 deferred) in `dev-loop/backlog.toml`. Record it as such rather than claiming light-mode support.
+- Light chrome is optional (UX-05): dark remains the default and `design/tokens.json` §`lightColor` generates `theme::PALETTE_LIGHT` alongside `theme::PALETTE_DARK`; `design/gen_theme.py --check` enforces the same WCAG AA / focus-ring contrast floors on both palettes. `bg-canvas` stays `#050506` in light chrome so photo colour judgement is unaffected, and the interface settings offer `跟随系统` / `浅色界面` / `深色界面` (persisted in `preferences.json` as `appearance`, following the OS via GPUI's window appearance observer by default).
 - No scrollbars designed (thumbnail strip overflow, long EXIF lists, settings overflow). Use the platform/CPUI default until designed.
 - No warning, error or danger colors, no toast/banner, no context menu or dropdown, no tooltip. Add them with the same contrast test before use.
 - No zoom-to-fit, selection rectangle or crop mode overlays.
