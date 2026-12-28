@@ -1677,7 +1677,13 @@ title = "Move side effects out of Render::render and derive canvas size from lai
 milestone = "M1"
 area = "app"
 priority = "P2"
-status = "open"
+status = "done"
+session = "workbuddy-m128"
+claimed_at = "2026-12-28"
+verified_at = "2026-12-29"
+verified_head = "eabc2d0"
+done_at = "2026-12-29"
+notes = "CanvasLayout from laid-out gpui bounds, side-effect-free Render::render via after_layout, sidebar scroll guard; startup and pan gate verified"
 source = "docs/CODE-REVIEW-2026-12-24.md §2.2; crates/peekaboo-app/src/shell.rs:952"
 acceptance = [
   "Canvas framebuffer size comes from the canvas element's actual pixel bounds, not window size minus theme constants",
