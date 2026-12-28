@@ -128,6 +128,7 @@ def run_unix(binary: Path, cache_dir: Path, system: str, settle_ms: int,
         steady_mb = None
         peak_mb = None
         stderr_buf = b""
+        stderr_all: list[str] = []
         selector = selectors.DefaultSelector()
         selector.register(proc.stderr, selectors.EVENT_READ)
         try:
@@ -143,6 +144,7 @@ def run_unix(binary: Path, cache_dir: Path, system: str, settle_ms: int,
                     while b"\n" in stderr_buf:
                         raw, stderr_buf = stderr_buf.split(b"\n", 1)
                         line = raw.decode("utf-8", errors="replace").strip()
+                        stderr_all.append(line)
                         if line.startswith(STARTUP_PREFIX):
                             try:
                                 report = json.loads(line[len(STARTUP_PREFIX):])
@@ -188,7 +190,7 @@ def run_unix(binary: Path, cache_dir: Path, system: str, settle_ms: int,
         "steady_mb": steady_mb,
         "peak_mb": peak_mb,
         "metric": "phys_footprint_peak" if system == "Darwin" else "VmHWM",
-        "stderr_tail": stderr_buf.decode("utf-8", errors="replace")[-2000:],
+        "stderr_tail": ("\n".join(stderr_all) + "\n" + stderr_buf.decode("utf-8", errors="replace"))[-2000:],
         "raw": None,
     }
     if out is not None:

@@ -831,7 +831,7 @@ impl ShellView {
 
     /// Loads `--cache-dir` (manifest/mmap + header info) on a worker thread after
     /// the window exists, then installs tiles and reads EXIF asynchronously (M1-23).
-    fn start_initial_prepared(&mut self, cx: &mut Context<Self>) {
+    fn start_initial_prepared(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.initial_prepared_started {
             return;
         }
@@ -843,6 +843,7 @@ impl ShellView {
         self.tile_prefetch.reset();
         let epoch = self.open_epoch;
         let quota_bytes = self.state.budget.tile_cache_mb as usize * 1024 * 1024;
+        let handle = window.window_handle();
         let task = cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -862,9 +863,23 @@ impl ShellView {
                         if let Some(source_file) = source_file {
                             view.spawn_exif(source_file, epoch, cx);
                         }
+                        // Paint immediately after the async load: on some GPUI backends
+                        // (Linux/Xvfb) a background `cx.notify()` alone may not re-run
+                        // the canvas layout effect that drives `paint_dirty`.
+                        cx.defer(move |cx| {
+                            if let Some(handle) = handle.downcast::<ShellView>() {
+                                handle
+                                    .update(cx, |view, window, cx| {
+                                        view.paint_dirty(window, cx);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                            }
+                        });
                         cx.notify();
                     }
                     Err(message) => {
+                        eprintln!("peekaboo-gui: prepared open failed: {message}");
                         view.state.set_open_error(Some(message));
                         cx.notify();
                     }
@@ -8464,7 +8479,7 @@ impl ShellView {
         if let Some(path) = self.state.take_pending_open() {
             self.request_open(path, cx);
         }
-        self.start_initial_prepared(cx);
+        self.start_initial_prepared(window, cx);
         if self.compare_launch.path.is_some()
             && self.state.has_image()
             && !self.state.compare_active()
