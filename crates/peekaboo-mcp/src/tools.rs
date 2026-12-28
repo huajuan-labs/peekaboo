@@ -345,6 +345,73 @@ pub fn catalogue() -> Vec<ToolSpec> {
             writes: true,
             destructive: true,
         },
+        ToolSpec {
+            name: "measure_ruler",
+            description: "Report pixel distance and angle between two display-oriented source pixels on one image (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Image file path" },
+                    "from": { "type": "object", "properties": { "x": { "type": "integer", "minimum": 0 }, "y": { "type": "integer", "minimum": 0 } }, "required": ["x", "y"], "additionalProperties": false },
+                    "to": { "type": "object", "properties": { "x": { "type": "integer", "minimum": 0 }, "y": { "type": "integer", "minimum": 0 } }, "required": ["x", "y"], "additionalProperties": false },
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                },
+                "required": ["path", "from", "to"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "measure_palette",
+            description: "Extract the top-N quantised colours with counts for an optional region, from bounded streaming bands under the active quota (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Image file path" },
+                    "region": region_schema(),
+                    "top": { "type": "integer", "minimum": 1, "maximum": 64, "description": "Number of colours (default 8)" },
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "measure_stats",
+            description: "Report mean/median luma, min/max luma and clipping percentage for an optional region as JSON (read-only).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Image file path" },
+                    "region": region_schema(),
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "measure_diff",
+            description: "Report differing-pixel count, bounding box and channel deltas between two same-size images without a full-frame allocation (read-only; PNG export is CLI-only with --allow-writes).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "a": { "type": "string", "description": "First image path" },
+                    "b": { "type": "string", "description": "Second image path" },
+                    "region": region_schema(),
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                },
+                "required": ["a", "b"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
     ]
 }
 
@@ -385,6 +452,37 @@ fn arg_u32(args: &Value, key: &str) -> Result<u32, String> {
         .and_then(Value::as_u64)
         .and_then(|value| u32::try_from(value).ok())
         .ok_or_else(|| format!("missing or invalid integer argument '{key}'"))
+}
+
+fn arg_point(args: &Value, key: &str) -> Result<peekaboo_core::Point, String> {
+    let obj = args
+        .get(key)
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("missing or invalid point object '{key}'"))?;
+    let field = |name: &str| -> Result<u32, String> {
+        obj.get(name)
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| format!("point '{key}' requires non-negative integer field '{name}'"))
+    };
+    Ok(peekaboo_core::Point {
+        x: field("x")?,
+        y: field("y")?,
+    })
+}
+
+fn arg_top(args: &Value) -> Result<usize, String> {
+    match args.get("top") {
+        None | Some(Value::Null) => Ok(8),
+        Some(Value::Number(n)) => match n.as_u64().and_then(|v| usize::try_from(v).ok()) {
+            Some(v) if (1..=peekaboo_core::PALETTE_MAX_TOP_N).contains(&v) => Ok(v),
+            _ => Err(format!(
+                "'top' must be between 1 and {}",
+                peekaboo_core::PALETTE_MAX_TOP_N
+            )),
+        },
+        Some(_) => Err("invalid integer argument 'top'".into()),
+    }
 }
 
 /// Parses the optional `region` argument: `{x, y, w, h}` object or `"X,Y,W,H"` string.
@@ -438,6 +536,8 @@ fn region_argument_error(err: &peekaboo_core::RegionError) -> ToolResult {
 fn core_error(err: &(dyn std::error::Error + 'static)) -> ToolResult {
     if let Some(region) = peekaboo_core::region_error_of(err) {
         ToolResult::structured_error(region.code(), region.to_string())
+    } else if let Some(measure) = peekaboo_core::measure_error_of(err) {
+        ToolResult::structured_error(measure.code(), measure.to_string())
     } else {
         ToolResult::error(err.to_string())
     }
@@ -1200,6 +1300,104 @@ pub fn call(
                 ToolResult::json(with_schema_version(value))
             }
         }
+        "measure_ruler" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let from = match arg_point(&args, "from") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let to = match arg_point(&args, "to") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::measure_ruler_with_profile(Path::new(path), from, to, profile) {
+                Ok(result) => {
+                    ToolResult::json(with_schema_version(serde_json::to_value(result).unwrap()))
+                }
+                Err(e) => core_error(e.as_ref()),
+            }
+        }
+        "measure_palette" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let top = match arg_top(&args) {
+                Ok(v) => v,
+                Err(e) => return ToolResult::error(e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::palette_region_with_profile(Path::new(path), region, top, profile)
+            {
+                Ok(result) => {
+                    ToolResult::json(with_schema_version(serde_json::to_value(result).unwrap()))
+                }
+                Err(e) => core_error(e.as_ref()),
+            }
+        }
+        "measure_stats" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::region_stats_with_profile(Path::new(path), region, profile) {
+                Ok(result) => {
+                    ToolResult::json(with_schema_version(serde_json::to_value(result).unwrap()))
+                }
+                Err(e) => core_error(e.as_ref()),
+            }
+        }
+        "measure_diff" => {
+            let a = match arg_str(&args, "a") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let b = match arg_str(&args, "b") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::diff_highlight_with_profile(
+                Path::new(a),
+                Path::new(b),
+                region,
+                profile,
+            ) {
+                Ok(result) => {
+                    ToolResult::json(with_schema_version(serde_json::to_value(result).unwrap()))
+                }
+                Err(e) => core_error(e.as_ref()),
+            }
+        }
         _ => ToolResult::error(format!("unknown tool '{name}'")),
     }
 }
@@ -1226,7 +1424,7 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 18);
+        assert_eq!(specs.len(), 22);
         assert_eq!(specs.iter().filter(|s| s.writes).count(), 6);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
@@ -1243,7 +1441,11 @@ mod tests {
                 "histogram",
                 "ocr",
                 "browse_groups",
-                "collections"
+                "collections",
+                "measure_ruler",
+                "measure_palette",
+                "measure_stats",
+                "measure_diff"
             ]
         );
         let write_names: Vec<_> = specs.iter().filter(|s| s.writes).map(|s| s.name).collect();
@@ -1260,7 +1462,7 @@ mod tests {
         );
         let list = tools_list_with_quarantined_ocr(false);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 18);
+        assert_eq!(tools.len(), 22);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -1290,14 +1492,114 @@ mod tests {
         // A quarantined sidecar pack (M4-06) is not advertised to agents.
         let list = tools_list_with_quarantined_ocr(true);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 21);
         assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
 
         // Read-only tools still list ocr when no quarantine is active.
         let healthy = tools_list_with_quarantined_ocr(false);
         let tools = healthy["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 18);
+        assert_eq!(tools.len(), 22);
         assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
+    }
+
+    #[test]
+    fn measure_tools_cover_ruler_palette_stats_and_diff() {
+        let dir = temp_dir("measure");
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        let small = dir.join("small.png");
+        image::RgbaImage::from_fn(8, 6, |x, y| {
+            if (x, y) == (0, 0) {
+                image::Rgba([0, 0, 0, 255])
+            } else if y == 5 {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([100, 150, 200, 255])
+            }
+        })
+        .save(&a)
+        .unwrap();
+        image::RgbaImage::from_fn(8, 6, |x, y| {
+            if (x, y) == (3, 2) {
+                image::Rgba([250, 150, 200, 255])
+            } else if (x, y) == (0, 0) {
+                image::Rgba([0, 0, 0, 255])
+            } else if y == 5 {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([100, 150, 200, 255])
+            }
+        })
+        .save(&b)
+        .unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]))
+            .save(&small)
+            .unwrap();
+        let a_s = a.display().to_string();
+        let b_s = b.display().to_string();
+        let small_s = small.display().to_string();
+
+        let ruler = read_only_call(
+            "measure_ruler",
+            Some(&json!({"path": a_s, "from": {"x": 1, "y": 1}, "to": {"x": 4, "y": 5}})),
+        );
+        assert!(!ruler.is_error, "{}", ruler.content[0].text);
+        let rv: Value = serde_json::from_str(&ruler.content[0].text).unwrap();
+        assert_eq!(rv["schema_version"], 1);
+        assert_eq!(rv["distance"], 5.0);
+        assert_eq!(rv["angle_deg"], 53.13);
+
+        let oob = read_only_call(
+            "measure_ruler",
+            Some(&json!({"path": a_s, "from": {"x": 0, "y": 0}, "to": {"x": 8, "y": 0}})),
+        );
+        assert!(oob.is_error);
+        let ev: Value = serde_json::from_str(&oob.content[0].text).unwrap();
+        assert_eq!(ev["error"]["code"], "invalid_argument");
+
+        let pal = read_only_call(
+            "measure_palette",
+            Some(&json!({"path": a_s, "region": {"x": 0, "y": 0, "w": 1, "h": 1}, "top": 2})),
+        );
+        assert!(!pal.is_error, "{}", pal.content[0].text);
+        let pv: Value = serde_json::from_str(&pal.content[0].text).unwrap();
+        assert_eq!(pv["total_pixels"], 1);
+        assert_eq!(pv["colors"][0]["hex"], "#000000");
+
+        let stats = read_only_call("measure_stats", Some(&json!({"path": a_s})));
+        assert!(!stats.is_error, "{}", stats.content[0].text);
+        let sv: Value = serde_json::from_str(&stats.content[0].text).unwrap();
+        assert_eq!(sv["total_pixels"], 48);
+        assert_eq!(sv["clipped_pixels"], 9);
+        assert_eq!(sv["clipping_percent"], 18.75);
+
+        let zero = read_only_call(
+            "measure_stats",
+            Some(&json!({"path": a_s, "region": {"x": 0, "y": 0, "w": 0, "h": 4}})),
+        );
+        assert!(zero.is_error);
+        let zv: Value = serde_json::from_str(&zero.content[0].text).unwrap();
+        assert_eq!(zv["error"]["code"], "invalid_argument");
+
+        let diff = read_only_call("measure_diff", Some(&json!({"a": a_s, "b": b_s})));
+        assert!(!diff.is_error, "{}", diff.content[0].text);
+        let dv: Value = serde_json::from_str(&diff.content[0].text).unwrap();
+        assert_eq!(dv["changed_pixels"], 1);
+        assert_eq!(dv["bounding_box"]["x"], 3);
+        assert_eq!(dv["bounding_box"]["y"], 2);
+
+        let identical = read_only_call("measure_diff", Some(&json!({"a": a_s, "b": a_s})));
+        assert!(!identical.is_error);
+        let iv: Value = serde_json::from_str(&identical.content[0].text).unwrap();
+        assert_eq!(iv["changed_pixels"], 0);
+        assert!(iv["bounding_box"].is_null());
+
+        let different_size = read_only_call("measure_diff", Some(&json!({"a": a_s, "b": small_s})));
+        assert!(different_size.is_error);
+        let dsv: Value = serde_json::from_str(&different_size.content[0].text).unwrap();
+        assert_eq!(dsv["error"]["code"], "invalid_argument");
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

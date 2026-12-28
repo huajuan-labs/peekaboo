@@ -15,7 +15,7 @@
 | Config | TOML + serde, `dirs` for paths | No runtime, no background service |
 | License | Apache-2.0 for our code; direct dependencies must be MIT or Apache-2.0 | Permissive core with patent grant; commercial packs/services stay separate |
 
-Rejected alternatives and the gate criteria: [adr/0001-ui-stack-and-architecture.md](adr/0001-ui-stack-and-architecture.md).
+Rejected alternatives and the gate criteria: [adr/0001-ui-stack-and-architecture.md](adr/0001-ui-stack-and-architecture.md). The GPU/compute boundary (CPU streaming tile path + derived colour cache, GPU composes only) is recorded in [adr/0002-gpu-compute-boundary.md](adr/0002-gpu-compute-boundary.md).
 
 ## Crate layout (Cargo workspace)
 

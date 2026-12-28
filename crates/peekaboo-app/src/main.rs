@@ -46,6 +46,7 @@ mod source_tree;
 mod startup;
 mod state;
 mod theme;
+mod thumb_pipeline;
 mod welcome;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

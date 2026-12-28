@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "requirement": "M1-32",
+  "measured_at": "2026-12-27T16:56:56+00:00",
+  "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+  "scope": "Release build of wb/m1-32 on a shared Apple M4 host (parallel builds active). Micro-benchmark: 204 synthetic 512x512 RGBA tiles (8688x5792, 50,320,896 px), 1 MiB tile quota, 3 runs each; checksums are order-independent hashes of the four 256-bin channels and must match across before/after. GUI pan: 4096x3072 prepared fixture at 300% zoom, 2880x1520 framebuffer, 3 runs x 3 s through benches/frame.py --gate (not a controlled isolated-host A/B).",
+  "histogram_micro": {
+    "command": "cargo run --release -p peekaboo-core --example histogram_bench --locked",
+    "tiles": 204,
+    "grid_pixels": 50320896,
+    "quota_bytes": 1048576,
+    "before": {
+      "stride_1_median_ms": 278.4,
+      "stride_1_runs_ms": [281.9, 272.9, 278.4],
+      "stride_4_median_ms": 24.0,
+      "stride_4_runs_ms": [24.7, 23.7, 24.0],
+      "stride_1_checksum": 108489377437930042,
+      "stride_4_checksum": 6764902508033264
+    },
+    "after": {
+      "stride_1_median_ms": 253.5,
+      "stride_1_runs_ms": [253.5, 260.7, 236.6],
+      "stride_4_median_ms": 19.1,
+      "stride_4_runs_ms": [19.3, 19.1, 19.0],
+      "stride_1_checksum": 108489377437930042,
+      "stride_4_checksum": 6764902508033264
+    },
+    "delta": {
+      "stride_1_pct": -9.0,
+      "stride_4_pct": -20.4,
+      "checksums_identical": true
+    }
+  },
+  "pan": {
+    "median_frame_p95_ms": 5.09,
+    "median_render_p95_ms": 2.02,
+    "median_upload_p95_ms": 3.1,
+    "median_interval_p95_ms": 16.68,
+    "median_alloc_bytes_per_sec": 490236910.0,
+    "coalesced_fraction": 0.7211,
+    "gate_max_frame_p95_ms": 16.0,
+    "gate_pass": true
+  }
+}

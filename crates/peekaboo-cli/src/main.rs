@@ -10,6 +10,7 @@ mod batch;
 mod cache;
 mod index;
 mod list;
+mod measure;
 mod ocr;
 mod pack;
 mod scan;
@@ -90,6 +91,9 @@ fn classify(err: &(dyn Error + 'static)) -> (&'static str, String, Option<&'stat
     }
     if let Some(cli) = err.downcast_ref::<CliError>() {
         return (cli.code, cli.message.clone(), None);
+    }
+    if let Some(measure) = err.downcast_ref::<peekaboo_core::MeasureError>() {
+        return (measure.code(), measure.to_string(), None);
     }
     if let Some(scan) = err.downcast_ref::<peekaboo_core::ScanError>() {
         return (scan.code(), scan.to_string(), None);
@@ -438,6 +442,11 @@ enum Command {
     Cache {
         #[command(subcommand)]
         action: CacheCommand,
+    },
+    /// Measurement and sampling tools: ruler, palette, region statistics and diff export.
+    Measure {
+        #[command(subcommand)]
+        action: measure::MeasureCommand,
     },
     /// Run the installed offline OCR sidecar on an image and emit its JSON.
     Ocr { path: PathBuf },
@@ -1159,6 +1168,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 pretty,
             } => cache::run_purge(&what, cache_dir, pretty, compact)?,
         },
+        Command::Measure { action } => {
+            measure::run_measure(action, compact)?;
+        }
         Command::Ocr { path } => {
             ocr::run_ocr(&path, compact)?;
         }

@@ -286,6 +286,64 @@ What changed and what it costs (recorded honestly, gates not moved):
 - **Binary size remains a recorded miss, not a moved gate.** All three release binaries grew slightly over VIEW-02 (`peekaboo-gui` 5.42 → 5.48 MiB) and sit above their gates; all three are tracked by M1-33 and recorded here without changing the ceilings.
 - **Footprint on a loaded host is not a clean comparison.** As in the VIEW-02 check, the shared host is under parallel load, so idle `phys_footprint` measures 172–173 MB versus the isolated-host 79–115 MB history; the prepared 12.6 MP case stayed inside the ADR ceilings. A fresh isolated-host 50 MP run and a Windows run were not performed for this change.
 
+### M1-31 O(log n) tile-cache eviction and bounded mmap reuse check (2026-12-28, macOS M4, macOS 27.0.1)
+
+Release build of `wb/m1-31`. Pan gate re-run with the same command and 4096×3072 prepared
+fixture as [VIEW-03](#view-03-ab-comparison-check-2026-12-28-macos-m4-macos-2701)
+(3 runs × 3 s, 300 % synthetic pan, shared host load). Raw data:
+[benchmarks/m1-31-cache.json](benchmarks/m1-31-cache.json).
+
+| Metric | Measured | Gate / stretch | Verdict |
+| --- | --- | --- | --- |
+| Pan 300 % frame p95 | **3.99 ms** median (3.96–4.48) | ≤ 16 ms ADR gate | PASS (VIEW-03 measured 5.69 ms on the same host class; not a controlled A/B) |
+| Pan 300 % render p95 | **1.12 ms** median (1.04–1.61) | ≤ 3 ms stretch | PASS (VIEW-03 1.34 ms) |
+| Pan frame interval p95 | 16.66 ms | ~16.7 ms 60 Hz floor | at refresh floor |
+| Pan allocation / upload | 508.0 MB/s median (72.3 % frames coalesced) | reported (VIEW-03 501.9 MB/s) | no regression |
+
+What changed and what it costs (recorded honestly, gates not moved):
+
+- **Eviction is `O(log n)` and deterministic.** `TileCache` keeps a `BTreeMap<u64, (u32, u32)>`
+  from the monotonic access tick to the tile key alongside its `HashMap`; a hit updates one
+  tick and a quota eviction pops `lru.iter().next()` instead of scanning the whole map for the
+  minimum `last_used`. `retain_tiles` and `clear` prune the same index, and a 400-step
+  reference-`VecDeque` oracle test asserts the resident key set, quota, and index consistency.
+- **`RawTileDecoder` avoids repeated `File::open` + `metadata` + `mmap`.** Cold decodes validate
+  size from `mmap.len()` directly (no separate `fstat`), and up to `MAX_REUSED_MMAPS` (64) recent
+  mappings are kept in a clone-shared bounded LRU so panning back to an evicted tile reuses the
+  clean file-backed mapping. Unbounded mmap growth is prevented: a test decodes 80 tiles and
+  verifies that the oldest mapping ages out. This adds at most 64 clean file-backed mappings
+  (reclaimable by the OS) that are not counted against the `TileCache` quota, and assumes prepared
+  tile files are immutable for their fingerprint key.
+
+### M1-29 bounded thumbnail decode queue and single BGRA copy check (2026-12-28, macOS M4, macOS 27.0.1)
+
+Release build of `wb/m1-29`. Raw data:
+[benchmarks/m1-29-thumb-pipeline.json](benchmarks/m1-29-thumb-pipeline.json).
+
+| Metric | Measured | Gate / stretch | Verdict |
+| --- | --- | --- | --- |
+| GUI idle `phys_footprint` | **70–84 MB** steady (120–121 MB kernel peak) | ≤ 150 MB idle gate | PASS (shared host, not isolated) |
+| GUI 4096×3072 prepared `phys_footprint` | **83–84 MB** steady (121 MB kernel peak) | ≤ 160 MB 50 MP gate | not comparable (12.6 MP fixture) |
+| Pan 300 % frame p95 | not captured | ≤ 16 ms ADR gate | **not measured** — `benches/frame.py` reported `no rendered frames captured` on 3 attempts (macOS display locked / window not visible); last measured pan on this host class is [M1-31](#m1-31-olog-n-tile-cache-eviction-and-bounded-mmap-reuse-check-2026-12-28-macos-m4-macos-2701) at 3.99 ms |
+| Release binaries (`peekaboo` / `peekaboo-mcp` / `peekaboo-gui`) | 3.77 / 3.43 / 5.53 MiB | ≤ 3.2 / ≤ 3.2 / ≤ 4.0 MiB | MISS (tracked by M1-33; gates not moved) |
+
+What changed and what it costs (recorded honestly, gates not moved):
+
+- **Bounded decode concurrency.** `crate::thumb_pipeline::ThumbPipeline` queues visible strip
+  requests FIFO and launches at most `MAX_INFLIGHT_THUMB_DECODES` (8) background decodes at a
+  time, pumping the next request as each slot completes instead of spawning one detached task
+  per visible index on every frame.
+- **Stable keyed state and explicit failures.** Pending and failed entries are keyed by
+  `ThumbKey { path, thumb_px }`, independent of strip index (sorting/grouping shifts indices).
+  A pixel-size or folder change clears queued, in-flight, failed and cached entries, so a
+  previously failed thumbnail is retried at the new size; failures still render as the
+  `! 失败` placeholder and the strip header's `重试失败 N` button.
+- **Single BGRA copy.** RGBA→BGRA happens once in `insert_decoded`; only the resulting
+  `RenderImage` is stored in the pipeline's quota-bounded LRU (evicted images are handed to
+  `window.drop_image` to release GPUI atlas entries). The GUI no longer calls
+  `ThumbnailStrip::cached` / `store_thumbnail`, eliminating the duplicated RGBA copy and the
+  clone on the render path.
+
 ### Regression gates (ceilings)
 
 These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. On the macOS GUI 50 MP `phys_footprint` ceiling, the M3-03 histogram regression (189.0 MB vs ≤ 160 MB) is removed by M1-21: steady `phys_footprint` now measures 123.0 MB with the sidebar open and 133.0 MB hidden ([M1-21 check](#m1-21-lazy-sampled-gui-histogram-check-2026-12-25-macos-m4-macos-2701)); kernel lifetime `phys_footprint_peak` (162.0 MB sidebar open) and the remaining non-histogram canvas-buffer overhead over empty idle are still recorded honestly there. The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.
@@ -356,6 +414,7 @@ The `thumb` row was measured on `97ac4a1`; the v0.1.0 baseline run on `dcdbadb` 
 
 | Date | Commit | Platform | What | Result |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | `wb/m1-32` | macOS 27.0.1, Apple M4, release build (`cargo run --release -p peekaboo-core --example histogram_bench --locked`, 3 runs) | M1-32 contiguous row-slice histogram accumulation over 204 synthetic 512×512 RGBA tiles (50,320,896 px), stride 1 / stride 4 | stride 1 **278.4 → 253.5 ms** (−9.0 %), stride 4 **24.0 → 19.1 ms** (−20.4 %); byte-identical channel checksums; GUI pan 300 % frame p95 **5.09 ms** (`--gate` PASS) |
 | 2026-12-24 | 4fa5c42 | macOS 27, Apple M4, release build (`cargo build --release --example bench_decode`) | M2-12 full decode of 50 MP JPEG (8688×5792, 22.57 MB): `image` path, single decode peak RSS via `mem.sh` (5 runs) / warm in-process decode ms (7-run median) | **168.69 MB** median RSS (min 168.66); **514.7–520.9 ms** decode (mem.sh wall median 541.0 ms) |
 | 2026-12-24 | 4fa5c42 | macOS 27, Apple M4, release build (`cargo build --release --example bench_decode`) | M2-12 same decode via streaming `zune-jpeg` (1 MiB `StreamReader`), peak RSS / warm decode ms | **148.03 MB** median RSS (min 148.02) → after M2-12 `decode_limited` JPEG swap measured **148.09 MB**; **514.4–516.2 ms** (production `decode_limited` 517.7 ms) |
 | 2026-12-23 (UTC) | 4253d38 | Ubuntu 26.04.1 LTS (kernel 7.0.0-1021-aws, x86_64), Intel Xeon 6975P-C, GitHub-hosted `ubuntu-latest` runner, release build | `peekaboo` binary size | **1553.4 KiB** (1,590,672 bytes) |
@@ -482,6 +541,19 @@ Command (`cargo run --release -p peekaboo-core --example tone_map_bench --locked
 | Tone map on (PQ → SDR, LUTs) | **409.2 ms** | 2.01 ms | **49,819,648 B** (47.5 MiB) | 31 |
 
 Both stay inside the 50,331,648 B (48 MiB) tile-cache cap and the 16 ms per-tile frame gate; the 256-entry EOTF and 4096-entry ACES+sRGB LUTs are built once per pass (an earlier per-pixel `powf` version measured 3350.9 ms / 16.4 ms per tile and was replaced). The GUI 50 MP `phys_footprint` baseline above is unchanged by this feature: no full-frame allocation is added, and a display profile or tone-map change only drops derived entries. Unsupported HDR transfer functions stay untransformed with `color_unmanaged: true`.
+
+For the tool commands that produce these numbers (Instruments, samply, WPS/ETW, PIX/RenderDoc, perf) and the CPU/GPU compute boundary, see [PROFILING.md](PROFILING.md) and [ADR 0002](adr/0002-gpu-compute-boundary.md).
+
+### M1-32 contiguous histogram row slices and row-planned tile blit (2026-12-28, macOS 27.0.1 Apple M4)
+
+`Histogram::accumulate_region_band`, `accumulate_tile_region` and `accumulate` now slice one contiguous row at a time and iterate `as_chunks::<4>().0` with `step_by(stride)` instead of calling bounds-checked `get(i..i + 4)` per pixel. Deterministic micro-benchmark: `cargo run --release -p peekaboo-core --example histogram_bench --locked` (204 synthetic 512×512 RGBA tiles = 50,320,896 px, 1 MiB tile quota, median of 3 runs on a shared host). Raw data: [benchmarks/m1-32-histogram.json](benchmarks/m1-32-histogram.json).
+
+| Scenario | Before | After | Delta | Channel checksum |
+| --- | --- | --- | --- | --- |
+| Full census, stride 1 | **278.4 ms** (281.9 / 272.9 / 278.4) | **253.5 ms** (253.5 / 260.7 / 236.6) | **−9.0 %** | `108489377437930042` (identical) |
+| Strided census, stride 4 | **24.0 ms** (24.7 / 23.7 / 24.0) | **19.1 ms** (19.3 / 19.1 / 19.0) | **−20.4 %** | `6764902508033264` (identical) |
+
+`blit_tile_clipped` now uses one separable row plan for all four quarter-turn rotations (M1-22 covered `Rotation::None`; M1-32 extends the same hoisted per-column/per-row transform to `Cw90`/`Cw180`/`Cw270`), verified byte-identical to the generic `fb_to_image` + `put` reference by `rotated_row_plan_matches_the_per_pixel_reference`. GUI pan 300 % gate (`python3 benches/frame.py --binary target/release/peekaboo-gui --cache-dir target/fixtures/prepared-pan --runs 3 --secs 3 --gate`): frame p95 **5.09 ms** ≤ 16 ms PASS, render p95 **2.02 ms** ≤ 3 ms, upload p95 **3.10 ms**, 490.2 MB/s, 72.11 % coalesced; this is a gate check on a shared host, not a controlled isolated-host A/B against earlier pan numbers.
 
 ## Publishing numbers
 

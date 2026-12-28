@@ -309,6 +309,8 @@ impl<'a> TileRef<'a> {
         }
     }
 
+    /// Reference helper used by byte-identical parity tests against `fb_to_image`.
+    #[cfg(test)]
     fn pixel(&self, sx: u32, sy: u32) -> [u8; 4] {
         let i = ((sy * self.width + sx) * 4) as usize;
         [
@@ -360,75 +362,97 @@ pub fn blit_tile_clipped(
     let (fb_w, fb_h) = (fb.width, fb.height);
     let tile_w = tile.width as i64;
     let tile_h = tile.height as i64;
-    if viewport.rotation == Rotation::None {
-        // Unrotated tiles are the interactive pan/zoom hot path: the x/y mappings are
-        // separable, so the row's source y and the destination row slice are computed once
-        // instead of going through `fb_to_image` and bounds-checked `put` for every pixel
-        // (M1-22: pan frame time was dominated by this loop). The arithmetic order matches
-        // `fb_to_image` exactly so output stays byte-identical.
-        let ppi = viewport.pixels_per_image(scale_factor);
-        let half_w = fb_w as f32 * 0.5;
-        let half_h = fb_h as f32 * 0.5;
-        let center_x = viewport.center_x;
-        let center_y = viewport.center_y;
-        let stride = fb_w as usize * 4;
-        let max_sx = tile_w - 1;
-        let max_sy = tile_h - 1;
-        let tile_row_bytes = tile.width as usize * 4;
-        // The source columns depend only on x (no rotation), so resolve them once per
-        // blit as runs of identical source pixels (zoom-in repeats each source pixel
-        // several times horizontally) and let every row replay those runs instead of
-        // repeating float mapping for every pixel of every row.
-        let mut runs: Vec<(usize, usize)> = Vec::new();
-        for dx in rect.x0..rect.x1 {
-            let ix = center_x + ((dx as f32 + 0.5) - half_w) / ppi;
-            let sx = ((ix.floor() as i64) - tile.x as i64).clamp(0, max_sx) as usize;
-            let s = sx * 4;
-            match runs.last_mut() {
-                Some((last, count)) if *last == s => *count += 1,
-                _ => runs.push((s, 1)),
+    // M1-22 / M1-32: quarter-turn rotations are separable in framebuffer axes, so every
+    // rotation uses one row plan: resolve the axis-independent source coordinate once per
+    // destination column as runs, then compute the other coordinate once per row (instead
+    // of calling `fb_to_image` for every pixel). The arithmetic order matches `fb_to_image`
+    // exactly so output stays byte-identical.
+    let ppi = viewport.pixels_per_image(scale_factor);
+    let half_w = fb_w as f32 * 0.5;
+    let half_h = fb_h as f32 * 0.5;
+    let center_x = viewport.center_x;
+    let center_y = viewport.center_y;
+    let stride = fb_w as usize * 4;
+    let max_sx = tile_w - 1;
+    let max_sy = tile_h - 1;
+    let tile_row_bytes = tile.width as usize * 4;
+    let rect_w = rect.width() as usize;
+    let row_bytes = rect_w * 4;
+    let rgba = &mut fb.rgba;
+    match viewport.rotation {
+        // `ix` depends only on dx, `iy` only on dy: runs of source x, one source y per row.
+        Rotation::None | Rotation::Cw180 => {
+            let (x_sign, y_sign) = if viewport.rotation == Rotation::None {
+                (1.0_f32, 1.0_f32)
+            } else {
+                (-1.0_f32, -1.0_f32)
+            };
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            for dx in rect.x0..rect.x1 {
+                let ix = center_x + x_sign * (((dx as f32 + 0.5) - half_w) / ppi);
+                let sx = ((ix.floor() as i64) - tile.x as i64).clamp(0, max_sx) as usize;
+                let s = sx * 4;
+                match runs.last_mut() {
+                    Some((last, count)) if *last == s => *count += 1,
+                    _ => runs.push((s, 1)),
+                }
+            }
+            let mut previous: Option<(i64, usize)> = None;
+            for dy in rect.y0..rect.y1 {
+                let iy = center_y + y_sign * (((dy as f32 + 0.5) - half_h) / ppi);
+                let sy = ((iy.floor() as i64) - tile.y as i64).clamp(0, max_sy);
+                let dst_start = dy as usize * stride + rect.x0 as usize * 4;
+                if let Some((prev_sy, prev_start)) = previous
+                    && prev_sy == sy
+                {
+                    // Same source row as the previous destination row: repeat the row we
+                    // just produced instead of blitting it again.
+                    rgba.copy_within(prev_start..prev_start + row_bytes, dst_start);
+                } else {
+                    let src_row = &tile.rgba
+                        [sy as usize * tile_row_bytes..(sy as usize + 1) * tile_row_bytes];
+                    let dst_row = &mut rgba[dst_start..dst_start + row_bytes];
+                    let mut chunks = dst_row.as_chunks_mut::<4>().0.iter_mut();
+                    for &(s, count) in &runs {
+                        let pixel = [src_row[s], src_row[s + 1], src_row[s + 2], src_row[s + 3]];
+                        for px in chunks.by_ref().take(count) {
+                            *px = pixel;
+                        }
+                    }
+                }
+                previous = Some((sy, dst_start));
             }
         }
-        let rect_w = rect.width() as usize;
-        let row_bytes = rect_w * 4;
-        let rgba = &mut fb.rgba;
-        let mut previous: Option<(i64, usize)> = None;
-        for dy in rect.y0..rect.y1 {
-            let iy = center_y + ((dy as f32 + 0.5) - half_h) / ppi;
-            let sy = ((iy.floor() as i64) - tile.y as i64).clamp(0, max_sy);
-            let dst_start = dy as usize * stride + rect.x0 as usize * 4;
-            if let Some((prev_sy, prev_start)) = previous
-                && prev_sy == sy
-            {
-                // Same source row as the previous destination row: repeat the row we
-                // just produced instead of blitting it again.
-                rgba.copy_within(prev_start..prev_start + row_bytes, dst_start);
+        // `iy` depends only on dx, `ix` only on dy: runs of source y, one source x per row.
+        Rotation::Cw90 | Rotation::Cw270 => {
+            let (col_sign, row_sign) = if viewport.rotation == Rotation::Cw90 {
+                (-1.0_f32, 1.0_f32)
             } else {
-                let src_row =
-                    &tile.rgba[sy as usize * tile_row_bytes..(sy as usize + 1) * tile_row_bytes];
+                (1.0_f32, -1.0_f32)
+            };
+            let mut runs: Vec<(usize, usize)> = Vec::new();
+            for dx in rect.x0..rect.x1 {
+                let iy = center_y + col_sign * (((dx as f32 + 0.5) - half_w) / ppi);
+                let sy = ((iy.floor() as i64) - tile.y as i64).clamp(0, max_sy) as usize;
+                let s = sy * tile_row_bytes;
+                match runs.last_mut() {
+                    Some((last, count)) if *last == s => *count += 1,
+                    _ => runs.push((s, 1)),
+                }
+            }
+            for dy in rect.y0..rect.y1 {
+                let ix = center_x + row_sign * (((dy as f32 + 0.5) - half_h) / ppi);
+                let sx = ((ix.floor() as i64) - tile.x as i64).clamp(0, max_sx) as usize;
+                let row_base = sx * 4;
+                let dst_start = dy as usize * stride + rect.x0 as usize * 4;
                 let dst_row = &mut rgba[dst_start..dst_start + row_bytes];
                 let mut chunks = dst_row.as_chunks_mut::<4>().0.iter_mut();
                 for &(s, count) in &runs {
-                    let pixel = [src_row[s], src_row[s + 1], src_row[s + 2], src_row[s + 3]];
                     for px in chunks.by_ref().take(count) {
-                        *px = pixel;
+                        px.copy_from_slice(&tile.rgba[row_base + s..row_base + s + 4]);
                     }
                 }
             }
-            previous = Some((sy, dst_start));
-        }
-        fb.mark_dirty(rect);
-        return Some(rect);
-    }
-    for dy in rect.y0..rect.y1 {
-        for dx in rect.x0..rect.x1 {
-            let (ix, iy) =
-                viewport.fb_to_image(dx as f32 + 0.5, dy as f32 + 0.5, fb_w, fb_h, scale_factor);
-            // Pixel centre -> source pixel, clamped to the tile so the fractional edges
-            // of the destination rectangle stay filled.
-            let sx = (ix.floor() as i64 - tile.x as i64).clamp(0, tile_w - 1) as u32;
-            let sy = (iy.floor() as i64 - tile.y as i64).clamp(0, tile_h - 1) as u32;
-            fb.put(dx, dy, tile.pixel(sx, sy));
         }
     }
     fb.mark_dirty(rect);
@@ -954,6 +978,113 @@ mod tests {
                         "pixels mismatch vp={vp:?} clip={clip:?}"
                     );
                     assert_eq!(fast.dirty_rect(), slow.dirty_rect());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rotated_row_plan_matches_the_per_pixel_reference() {
+        // M1-32: the row plan hoists per-column/per-row float transforms for every
+        // quarter-turn rotation; it must stay byte-identical to the generic fb_to_image
+        // + bounds-checked put loop at any zoom, offset or clip.
+        let (tw, th) = (37_u32, 23_u32);
+        let tile_x = 11_u32;
+        let tile_y = 7_u32;
+        let mut data = vec![0_u8; (tw * th * 4) as usize];
+        for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            px[0] = (i * 7 % 251) as u8;
+            px[1] = (i * 13 % 239) as u8;
+            px[2] = (i * 29 % 233) as u8;
+            px[3] = 255;
+        }
+        let tile = TileRef::new(tile_x, tile_y, tw, th, &data);
+        let viewports = [
+            Viewport {
+                zoom: 3.0,
+                center_x: 24.5,
+                center_y: 15.25,
+                rotation: Rotation::None,
+            },
+            Viewport {
+                zoom: 0.37,
+                center_x: 20.13,
+                center_y: 19.87,
+                rotation: Rotation::Cw90,
+            },
+            Viewport {
+                zoom: 1.0,
+                center_x: 0.0,
+                center_y: 0.0,
+                rotation: Rotation::Cw180,
+            },
+            Viewport {
+                zoom: 7.3,
+                center_x: 30.01,
+                center_y: 16.99,
+                rotation: Rotation::Cw270,
+            },
+        ];
+        for rot in all_rotations() {
+            for vp in &viewports {
+                for (fb_w, fb_h) in [(160_u32, 100_u32), (101, 57)] {
+                    for clip in [
+                        None,
+                        Some(PixelRect {
+                            x0: 11,
+                            y0: 9,
+                            x1: 90,
+                            y1: 55,
+                        }),
+                    ] {
+                        let mut vp = *vp;
+                        vp.rotation = rot;
+                        let mut fast = Framebuffer::new(fb_w, fb_h);
+                        fast.clear(BACKGROUND_RGB);
+                        let mut slow = fast.clone();
+
+                        let fast_rect = blit_tile_clipped(&mut fast, &vp, tile, 2.0, clip);
+                        let dest = vp.tile_dest_rect(
+                            ImageRect::new(tile.x, tile.y, tile.width, tile.height),
+                            (fb_w, fb_h),
+                            2.0,
+                        );
+                        let slow_rect = dest.and_then(|r| match clip {
+                            Some(c) => r.intersect(c),
+                            None => Some(r),
+                        });
+                        if let Some(rect) = slow_rect {
+                            for dy in rect.y0..rect.y1 {
+                                for dx in rect.x0..rect.x1 {
+                                    let (ix, iy) = vp.fb_to_image(
+                                        dx as f32 + 0.5,
+                                        dy as f32 + 0.5,
+                                        fb_w,
+                                        fb_h,
+                                        2.0,
+                                    );
+                                    let sx = (ix.floor() as i64 - tile.x as i64)
+                                        .clamp(0, tile.width as i64 - 1)
+                                        as u32;
+                                    let sy = (iy.floor() as i64 - tile.y as i64)
+                                        .clamp(0, tile.height as i64 - 1)
+                                        as u32;
+                                    slow.put(dx, dy, tile.pixel(sx, sy));
+                                }
+                            }
+                            slow.mark_dirty(rect);
+                        }
+
+                        assert_eq!(
+                            fast_rect, slow_rect,
+                            "rect mismatch vp={vp:?} clip={clip:?}"
+                        );
+                        assert_eq!(
+                            fast.rgba, slow.rgba,
+                            "pixels mismatch vp={vp:?} clip={clip:?}"
+                        );
+                        assert_eq!(fast.dirty_rect(), slow.dirty_rect());
+                    }
                 }
             }
         }

@@ -15,9 +15,9 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 | Surface | Status |
 | --- | --- |
-| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `inspect`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / groups / collections), `cache`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2 — 11 read-only + 8 opt-in write tools; see below |
-| GUI (`peekaboo-gui`) | M1/M3 — macOS, Windows and Linux (x11/wayland, M1-17) GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows, tile-based histogram sidebar, inspection toolkit (VIEW-02) and A/B split/side-by-side comparison (VIEW-03; `peekaboo view --compare`) |
+| CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `inspect`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / groups / collections), `cache`, `measure`; see [CLI.md](CLI.md) |
+| MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 16 read-only + 6 opt-in write tools; see below |
+| GUI (`peekaboo-gui`) | M1/M3 — macOS, Windows and Linux (x11/wayland, M1-17) GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows, tile-based histogram sidebar, inspection toolkit (VIEW-02), measurement tools (VIEW-06) and A/B split/side-by-side comparison (VIEW-03; `peekaboo view --compare`) |
 
 ## MCP tools (M2)
 
@@ -44,6 +44,10 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `browse_groups` | yes | group live index records (IDX-04) by `directory` (default) or `capture-date` / `format` / `resolution` / `camera` / `tags`, with per-group counts, bytes and overlay facets; `index` optional |
 | `collections` | yes | list virtual collections stored in the index, or show one collection's member paths (`name` optional); collections reference indexed paths only and never copy, move or rename files |
 | `collection_edit` | **no** | `action` = `create` / `add` / `remove` / `delete` on a virtual collection in the index (`name`, `paths` for create/add/remove, `index` optional); edits only the rebuildable index file, never user images; disabled unless `--allow-writes` |
+| `measure_ruler` | yes | VIEW-06: Euclidean pixel distance and angle between `from`/`to` `{x,y}` points on one image (`core::measure_ruler_with_profile`) |
+| `measure_palette` | yes | VIEW-06: top-N quantised colours with counts for an optional `region` (`top` 1..=64, default 8), bounded 5-bit/channel bucket table (`core::palette_region_with_profile`) |
+| `measure_stats` | yes | VIEW-06: mean/median luma, min/max luma and clipping percentage for an optional `region` (`core::region_stats_with_profile`) |
+| `measure_diff` | yes | VIEW-06: differing-pixel count, bounding box and channel deltas for two same-size images without a full-frame allocation (`core::diff_highlight_with_profile`); PNG export is CLI-only with `--allow-writes` |
 | `collection_export` | **no** | copy every member of a collection into `to` through the batch write path (`copy` ops, byte-identical, colliding names suffixed `-2`, `-3`, destination folder created on write, existing files refused unless `force: true`); disabled unless `--allow-writes` |
 
 All write tools are off by default; a denied write returns a structured `is_error: true` tool

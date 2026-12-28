@@ -52,6 +52,9 @@ use crate::state::{
     shift_primary_mod_label, strip_scan_summary, titlebar_subtitle, zoom_factor_from_scroll,
 };
 use crate::theme;
+use crate::thumb_pipeline::{
+    InsertOutcome, MAX_INFLIGHT_THUMB_DECODES, ThumbKey, ThumbPipeline, render_image_from_rgba,
+};
 use crate::welcome;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
@@ -468,12 +471,8 @@ struct ShellView {
     startup: crate::startup::StartupTracker,
     strip_scroll: ScrollHandle,
     sidebar_scroll: ScrollHandle,
-    /// GPU textures for cached strip thumbnails, keyed by core cache entry key.
-    thumb_images: HashMap<u64, Arc<RenderImage>>,
-    /// Strip indices with a background decode in flight.
-    pending_thumbs: HashSet<PathBuf>,
-    /// Strip indices whose decode failed or did not fit the cache (no retry loop).
-    failed_thumbs: HashSet<(PathBuf, u32)>,
+    /// Bounded decode queue, keyed failure state and single-copy BGRA strip textures.
+    thumb_pipeline: ThumbPipeline,
     /// Folder and scan scope for which a scan is already in flight (prevents duplicates).
     strip_requested: Option<(PathBuf, ScanScope)>,
     /// Bumped for every new folder scan so stale async results are ignored.
@@ -663,9 +662,11 @@ impl ShellView {
             ),
             strip_scroll: ScrollHandle::new(),
             sidebar_scroll: ScrollHandle::new(),
-            thumb_images: HashMap::new(),
-            pending_thumbs: HashSet::new(),
-            failed_thumbs: HashSet::new(),
+            thumb_pipeline: ThumbPipeline::new(
+                theme::THUMBNAIL_SIZE as u32,
+                8 * 1024 * 1024,
+                MAX_INFLIGHT_THUMB_DECODES,
+            ),
             strip_requested: None,
             strip_epoch: 0,
             scan_cache: ScanCache::default(),
@@ -940,8 +941,8 @@ impl ShellView {
 
     /// Clears failed thumbnail markers so the next render pass retries decoding them.
     fn retry_failed_thumbnails(&mut self, cx: &mut Context<Self>) {
-        if !self.failed_thumbs.is_empty() {
-            self.failed_thumbs.clear();
+        if self.thumb_pipeline.failed_len() > 0 {
+            self.thumb_pipeline.retry_failed();
             cx.notify();
         }
     }
@@ -3268,16 +3269,14 @@ impl ShellView {
                 self.strip_requested = None;
                 self.scan_status = None;
                 self.strip_epoch = self.strip_epoch.wrapping_add(1);
-                self.pending_thumbs.clear();
-                self.failed_thumbs.clear();
+                self.thumb_pipeline.reset_folder();
                 cx.notify();
             } else {
                 self.strip_requested = Some((dir.clone(), scope));
                 self.strip_epoch = self.strip_epoch.wrapping_add(1);
                 let epoch = self.strip_epoch;
                 self.scan_status = Some(format!("正在扫描…{}", scope.label()));
-                self.pending_thumbs.clear();
-                self.failed_thumbs.clear();
+                self.thumb_pipeline.reset_folder();
                 let bg_dir = dir.clone();
                 let sort_mode = self.prefs.sort_mode();
                 let task = cx.spawn(async move |this, cx| {
@@ -3366,24 +3365,6 @@ impl ShellView {
             self.reveal_selection = false;
         }
 
-        // GPUI textures follow core cache entries; evicted or cleared entries drop theirs.
-        let live: HashSet<u64> = self
-            .state
-            .strip()
-            .map(|strip| strip.live_keys().into_iter().collect())
-            .unwrap_or_default();
-        let stale: Vec<u64> = self
-            .thumb_images
-            .keys()
-            .copied()
-            .filter(|key| !live.contains(key))
-            .collect();
-        for key in stale {
-            if let Some(old) = self.thumb_images.remove(&key) {
-                let _ = window.drop_image(old);
-            }
-        }
-
         let (range, thumb_px) = {
             let Some(strip) = self.state.strip() else {
                 return;
@@ -3394,43 +3375,33 @@ impl ShellView {
                 strip.thumb_px(),
             )
         };
+        self.thumb_pipeline.set_limits(thumb_px, quota);
+        for old in self.thumb_pipeline.take_evicted() {
+            let _ = window.drop_image(old);
+        }
 
         for index in range {
-            if let Some(key) = self.state.strip().and_then(|strip| strip.entry_key(index)) {
-                if !self.thumb_images.contains_key(&key) {
-                    let cached = self.state.strip_mut().and_then(|strip| {
-                        strip.cached(index).map(|(key, image)| {
-                            (key, image.width, image.height, image.rgba.clone())
-                        })
-                    });
-                    if let Some((key, width, height, mut pixels)) = cached {
-                        for pixel in pixels.as_chunks_mut::<4>().0 {
-                            pixel.swap(0, 2);
-                        }
-                        if let Some(buffer) =
-                            ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels)
-                        {
-                            self.thumb_images
-                                .insert(key, Arc::new(RenderImage::new(vec![Frame::new(buffer)])));
-                        }
-                    }
-                }
-                continue;
-            }
-            // Keyed by stable path (and pixel size for failures), never by strip index:
-            // grouping/sorting shifts indices, and a size change must re-try failures.
+            // Keyed by stable path + decode size, never by strip index: sorting and
+            // grouping shift indices, and a size change clears failures for retry.
             let Some(path) = self.state.strip().and_then(|strip| strip.path(index)) else {
                 continue;
             };
-            if self.pending_thumbs.contains(&path)
-                || self.failed_thumbs.contains(&(path.clone(), thumb_px))
-            {
+            let key = ThumbKey::new(path, thumb_px);
+            if self.thumb_pipeline.cached(&key).is_some() {
                 continue;
             }
-            self.pending_thumbs.insert(path.clone());
+            self.thumb_pipeline.enqueue(key);
+        }
+        self.start_ready_thumbnail_decodes(cx);
+    }
+
+    /// Starts up to `MAX_INFLIGHT_THUMB_DECODES` queued decodes on the background executor.
+    fn start_ready_thumbnail_decodes(&mut self, cx: &mut Context<Self>) {
+        while let Some(key) = self.thumb_pipeline.pop_ready() {
             let epoch = self.strip_epoch;
             let task = cx.spawn(async move |this, cx| {
-                let decode_path = path.clone();
+                let decode_path = key.path.clone();
+                let thumb_px = key.thumb_px;
                 let decoded = cx
                     .background_executor()
                     .spawn(async move {
@@ -3445,32 +3416,19 @@ impl ShellView {
                     if view.strip_epoch != epoch {
                         return;
                     }
-                    view.pending_thumbs.remove(&path);
-                    match decoded {
+                    let succeeded = match decoded {
                         Ok(image) => {
-                            let stored = view.state.strip_mut().and_then(|strip| {
-                                (strip.thumb_px() == thumb_px)
-                                    .then(|| strip.store_thumbnail(index, image))
-                                    .flatten()
-                            });
-                            if stored.is_none() {
-                                // A size change is retried on the next frame; a decode that
-                                // cannot fit the quota is not.
-                                if view
-                                    .state
-                                    .strip()
-                                    .is_some_and(|strip| strip.thumb_px() == thumb_px)
-                                {
-                                    view.failed_thumbs.insert((path, thumb_px));
-                                }
-                            } else {
-                                view.failed_thumbs.remove(&(path, thumb_px));
-                            }
+                            matches!(
+                                view.thumb_pipeline.insert_decoded(key.clone(), image),
+                                InsertOutcome::Stored
+                            )
                         }
-                        Err(_) => {
-                            view.failed_thumbs.insert((path, thumb_px));
-                        }
-                    }
+                        Err(_) => false,
+                    };
+                    // A size change is retried on the next frame (insert_decoded returns
+                    // StaleSize); a decode that cannot fit the quota becomes an explicit failure.
+                    view.thumb_pipeline.finish(&key, succeeded);
+                    view.start_ready_thumbnail_decodes(cx);
                     cx.notify();
                 })
                 .ok();
@@ -7642,7 +7600,7 @@ impl ShellView {
                     .text_color(rgb(theme::TEXT_TERTIARY))
                     .child(count),
             );
-        if !self.failed_thumbs.is_empty() {
+        if self.thumb_pipeline.failed_len() > 0 {
             label = label.child(
                 div()
                     .id("thumb-retry-failed")
@@ -7661,7 +7619,7 @@ impl ShellView {
                     .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                         this.retry_failed_thumbnails(cx);
                     }))
-                    .child(format!("重试失败 {}", self.failed_thumbs.len())),
+                    .child(format!("重试失败 {}", self.thumb_pipeline.failed_len())),
             );
         }
 
@@ -7678,12 +7636,13 @@ impl ShellView {
                 let mut items: Vec<AnyElement> = Vec::new();
                 for index in range.clone() {
                     let image = strip
-                        .entry_key(index)
-                        .and_then(|key| self.thumb_images.get(&key).cloned());
+                        .path(index)
+                        .and_then(|path| self.thumb_pipeline.peek(&ThumbKey::new(path, thumb_px)));
                     let is_selected = selected == Some(index);
                     let is_failed = image.is_none()
                         && strip.path(index).is_some_and(|path| {
-                            self.failed_thumbs.contains(&(path.to_path_buf(), thumb_px))
+                            self.thumb_pipeline
+                                .is_failed(&ThumbKey::new(path, thumb_px))
                         });
                     let thumb: AnyElement = match image {
                         Some(image) => div()
@@ -7898,19 +7857,6 @@ impl ShellView {
         };
         strip_div
     }
-}
-
-/// Converts core BGRA thumbnail pixels into a GPUI `RenderImage` (RGBA).
-fn render_image_from_rgba(
-    width: u32,
-    height: u32,
-    mut pixels: Vec<u8>,
-) -> Option<Arc<RenderImage>> {
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels)?;
-    Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
 }
 
 impl Drop for ShellView {
