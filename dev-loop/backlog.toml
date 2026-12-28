@@ -1846,7 +1846,13 @@ title = "CI gate for the GUI: build, smoke open, footprint and binary size on ma
 milestone = "INF"
 area = "infra"
 priority = "P2"
-status = "open"
+status = "done"
+session = "workbuddy-inf-07"
+claimed_at = "2026-12-29"
+verified_at = "2026-12-29"
+verified_head = "b16db19"
+done_at = "2026-12-29"
+notes = "Cross-platform CI GUI smoke gate (benches/gui_smoke.py) with generated prepared fixture, startup milestone check and per-platform GUI footprint ceiling; verified locally on macOS (milestone_complete true, 183.0 MB <= 240 MB)."
 source = "docs/CODE-REVIEW-2026-12-24.md §3.3; .github/workflows/ci.yml; benches/gui.ps1"
 acceptance = [
   "CI builds peekaboo-gui on macos-latest and windows-latest and opens a generated prepared directory in a smoke run or headless check",

@@ -424,6 +424,14 @@ The `check` job (Ubuntu, macOS, Windows) also runs `python3 benches/check_ceilin
 | `peekaboo-mcp` | ≤ 4.5 MiB | ≤ 7.0 MiB | ≤ 8.0 MiB |
 | `peekaboo-gui` | ≤ 6.5 MiB | ≤ 8.0 MiB | ≤ 8.0 MiB |
 
+GUI smoke gate (INF-07): the `check` job generates a 2048×1536 deterministic prepared directory with `benches/gen_prepared.py` and runs `python3 benches/gui_smoke.py` on all three platforms (`xvfb-run -a` on Linux). The GUI must emit `milestone_complete: true` (image pixels reached) and its peak footprint / working set must stay below the per-platform CI ceiling in `benches/ceilings.json` (`gui_footprint_mb`):
+
+| Surface | Metric | macOS CI (`Darwin`) | Linux CI (`Linux`) | Windows CI (`Windows`) |
+| --- | --- | --- | --- | --- |
+| GUI prepared 2048×1536 | `phys_footprint_peak` / `VmHWM` / peak working set | ≤ 240 MB | ≤ 240 MB | ≤ 240 MB |
+
+These are CI regression ceilings with runner/allocator headroom, not a lowering of the product-target `phys_footprint` gates (≤ 150 MB idle / ≤ 160 MB 50 MP) above. A GUI build or smoke failure fails the workflow.
+
 ### Stretch targets (超预期标准)
 
 The product bar is not "meets the gate" — every version should push toward these:
