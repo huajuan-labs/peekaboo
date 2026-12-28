@@ -340,6 +340,14 @@ The `memory-ceiling` job in `.github/workflows/ci.yml` builds the release CLI an
 
 Windows uses `benches/mem.ps1` when `check_ceilings.py` is run locally; it is not yet in the CI matrix because the runner's peak working set is noisier than the macOS/Linux RSS gate. Local verification on the reference Mac measured `info` 3.00 MB and `budget` 2.61 MB against the 6 MB ceilings (commit `4ad0284`); on GitHub's Ubuntu runner commit `4253d38` measured `info` 3.32 MB and `budget` 3.28 MB against the 12 MB ceilings; `--self-test` verifies that a violation is rejected.
 
+The `check` job (Ubuntu, macOS, Windows) also runs `python3 benches/check_ceilings.py --binary-sizes-only` after `cargo build --release`, asserting all three release binaries against per-platform ceilings in `benches/ceilings.json` (`binary_sizes_mib`). These are CI regression ceilings with runner/allocator headroom, **not** a lowering of the product-target sizes in the table above:
+
+| Binary | macOS CI (`Darwin`) | Linux CI (`Linux`) | Windows CI (`Windows`) |
+| --- | --- | --- | --- |
+| `peekaboo` | ≤ 5.0 MiB | ≤ 7.0 MiB | ≤ 8.0 MiB |
+| `peekaboo-mcp` | ≤ 4.5 MiB | ≤ 7.0 MiB | ≤ 8.0 MiB |
+| `peekaboo-gui` | ≤ 6.5 MiB | ≤ 8.0 MiB | ≤ 8.0 MiB |
+
 ### Stretch targets (超预期标准)
 
 The product bar is not "meets the gate" — every version should push toward these:
@@ -525,6 +533,20 @@ For the tool commands that produce these numbers (Instruments, samply, WPS/ETW, 
 | Strided census, stride 4 | **24.0 ms** (24.7 / 23.7 / 24.0) | **19.1 ms** (19.3 / 19.1 / 19.0) | **−20.4 %** | `6764902508033264` (identical) |
 
 `blit_tile_clipped` now uses one separable row plan for all four quarter-turn rotations (M1-22 covered `Rotation::None`; M1-32 extends the same hoisted per-column/per-row transform to `Cw90`/`Cw180`/`Cw270`), verified byte-identical to the generic `fb_to_image` + `put` reference by `rotated_row_plan_matches_the_per_pixel_reference`. GUI pan 300 % gate (`python3 benches/frame.py --binary target/release/peekaboo-gui --cache-dir target/fixtures/prepared-pan --runs 3 --secs 3 --gate`): frame p95 **5.09 ms** ≤ 16 ms PASS, render p95 **2.02 ms** ≤ 3 ms, upload p95 **3.10 ms**, 490.2 MB/s, 72.11 % coalesced; this is a gate check on a shared host, not a controlled isolated-host A/B against earlier pan numbers.
+
+### M1-33 GUI dependency bloat and binary-size gate (2026-12-28, macOS 27.0.1 Apple M4)
+
+`peekaboo-core` requests `image` with only `png` + `jpeg`, but `gpui 0.2.2` declares `image = "0.25.1"` with default features. Cargo feature unification therefore enables `image/default-formats` (including `avif` → `ravif` → `rav1e` / `avif-serialize`) for `peekaboo-gui`. To measure the real cost rather than guess, a **controlled local patch** copied `image 0.25.10` to `/tmp`, removed the single `"avif"` entry from `default-formats`, and built the release GUI with `[patch.crates-io]`; `Cargo.toml` and `Cargo.lock` were restored immediately afterwards and the baseline binary was rebuilt.
+
+| Release binary | macOS measured (commit `1988fc5`) | Windows historical (`67b6946`) | Linux |
+| --- | --- | --- | --- |
+| `peekaboo` | **3.77 MiB** (3,950,144 B) | not measured here | not measured here (CI gate active) |
+| `peekaboo-mcp` | **3.43 MiB** (3,599,632 B) | not measured here | not measured here (CI gate active) |
+| `peekaboo-gui` | **5.53 MiB** (5,800,384 B) | **4.58 MiB** (4,797,440 B) | not measured here (CI gate active) |
+
+`cargo tree -p peekaboo-app` diff (baseline minus AVIF-free patch): **30 external crates** disappear, including `ravif`, `rav1e`, `avif-serialize`, `av-scenechange`, `av1-grain`, `y4m`, `rgb`, `v_frame` and their numeric/simd helpers. `peekaboo-gui` shrinks from **5,800,384 B to 5,018,352 B** — **782,032 B / 0.75 MiB (−13.5 %)**.
+
+**Decision:** keep upstream `gpui 0.2.2` unpatched. Maintaining a forked windowing crate to drop one default feature costs more than 0.75 MiB, and Peekaboo's own AVIF decoding is already deliberately an opt-in sidecar ([CODECS.md](CODECS.md), M3-07). The exception is documented with its measured cost here and in [`benchmarks/m1-33-binary-sizes.json`](benchmarks/m1-33-binary-sizes.json), and the resulting GUI size is gated in CI so any further bloat fails loudly. The original **≤ 4.0 MiB GUI product target remains a recorded miss** (5.53 MiB on macOS, +1.53 MiB); it is not lowered to match the measurement.
 
 ## Publishing numbers
 

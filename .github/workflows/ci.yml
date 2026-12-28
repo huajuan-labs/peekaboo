@@ -38,6 +38,8 @@ jobs:
         run: cargo test
       - name: Build release
         run: cargo build --release
+      - name: Assert release binary size ceilings (M1-33)
+        run: python3 benches/check_ceilings.py --binary-sizes-only
 
   memory-ceiling:
     name: Assert CLI peak-RSS ceilings

@@ -1,7 +1,24 @@
 {
   "version": 1,
   "source": "docs/BENCHMARKS.md §Regression gates (ceilings)",
-  "notes": "Per-platform CI ceilings for the median peak RSS of CLI commands. They allow for runner/allocator variance above the macOS reference-machine gates while still catching large regressions. A version that exceeds one must either fix it or record the miss in docs/BENCHMARKS.md before shipping.",
+  "notes": "Per-platform CI ceilings for the median peak RSS of CLI commands and for release binary sizes (M1-33). They allow for runner/allocator variance above the macOS reference-machine gates while still catching large regressions. A version that exceeds one must either fix it or record the miss in docs/BENCHMARKS.md before shipping.",
+  "binary_sizes_mib": {
+    "peekaboo": {
+      "Darwin": 5.0,
+      "Linux": 7.0,
+      "Windows": 8.0
+    },
+    "peekaboo-mcp": {
+      "Darwin": 4.5,
+      "Linux": 7.0,
+      "Windows": 8.0
+    },
+    "peekaboo-gui": {
+      "Darwin": 6.5,
+      "Linux": 8.0,
+      "Windows": 8.0
+    }
+  },
   "commands": [
     {
       "id": "info_1024_png",
