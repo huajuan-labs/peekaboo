@@ -825,7 +825,7 @@ mod tests {
         assert!(removed > 0);
         assert_eq!(cache.lru.len(), cache.map.len());
         assert!(cache.resident_keys().iter().all(|(tx, _)| tx % 2 == 0));
-        for (tick, _) in cache.lru.iter() {
+        for tick in cache.lru.keys() {
             assert_eq!(
                 cache.map.values().filter(|t| t.last_used == *tick).count(),
                 1

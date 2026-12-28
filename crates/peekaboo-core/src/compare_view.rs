@@ -588,7 +588,7 @@ mod tests {
             None,
             full,
         );
-        assert!(dest.chunks_exact(4).all(|px| px == b_color));
+        assert!(dest.as_chunks::<4>().0.iter().all(|px| *px == b_color));
 
         // Split at 1.0: zero-width B side, everything stays A.
         let mut dest = solid_canvas(w, h, a_color);
@@ -604,7 +604,7 @@ mod tests {
             None,
             full,
         );
-        assert!(dest.chunks_exact(4).all(|px| px == a_color));
+        assert!(dest.as_chunks::<4>().0.iter().all(|px| *px == a_color));
 
         // Identical images: no differing pixels and no pixel changes with highlight on.
         let mut dest = solid_canvas(w, h, a_color);
