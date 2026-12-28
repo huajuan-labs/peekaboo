@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "requirement": "M1-29",
+  "measured_at": "2026-12-28T10:06:45+00:00",
+  "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+  "scope": "Release build of wb/m1-29. Footprint measured with footprint -p after 3 s and isolated PEEKABOO_CONFIG_DIR (2 runs each). Pan gate could not be captured in this session (frame.py: no rendered frames captured; macOS display locked / GUI window not visible), so no pan number is claimed for this commit; last measured pan on this host class is M1-31 (3.99 ms median frame p95).",
+  "binary_bytes": {
+    "peekaboo": 3950144,
+    "peekaboo-gui": 5800432,
+    "peekaboo-mcp": 3599632
+  },
+  "footprint_mb": {
+    "idle": [
+      [
+        70.0,
+        120.0
+      ],
+      [
+        84.0,
+        121.0
+      ]
+    ],
+    "prepared_4096x3072": [
+      [
+        83.0,
+        121.0
+      ],
+      [
+        84.0,
+        121.0
+      ]
+    ],
+    "note": "[steady, kernel_peak] per run; loaded shared host, not isolated"
+  },
+  "pan": {
+    "captured": false,
+    "reason": "benches/frame.py reported 'no rendered frames captured' on 3 attempts (display locked / GUI window not visible)"
+  },
+  "thumbnail_pipeline": {
+    "max_inflight": 8,
+    "textures_per_entry": 1,
+    "pixel_format": "BGRA"
+  },
+  "gates": {
+    "footprint_idle_under_140mb": true,
+    "pan_p95_under_16ms": null
+  }
+}

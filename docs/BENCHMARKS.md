@@ -315,6 +315,35 @@ What changed and what it costs (recorded honestly, gates not moved):
   (reclaimable by the OS) that are not counted against the `TileCache` quota, and assumes prepared
   tile files are immutable for their fingerprint key.
 
+### M1-29 bounded thumbnail decode queue and single BGRA copy check (2026-12-28, macOS M4, macOS 27.0.1)
+
+Release build of `wb/m1-29`. Raw data:
+[benchmarks/m1-29-thumb-pipeline.json](benchmarks/m1-29-thumb-pipeline.json).
+
+| Metric | Measured | Gate / stretch | Verdict |
+| --- | --- | --- | --- |
+| GUI idle `phys_footprint` | **70–84 MB** steady (120–121 MB kernel peak) | ≤ 150 MB idle gate | PASS (shared host, not isolated) |
+| GUI 4096×3072 prepared `phys_footprint` | **83–84 MB** steady (121 MB kernel peak) | ≤ 160 MB 50 MP gate | not comparable (12.6 MP fixture) |
+| Pan 300 % frame p95 | not captured | ≤ 16 ms ADR gate | **not measured** — `benches/frame.py` reported `no rendered frames captured` on 3 attempts (macOS display locked / window not visible); last measured pan on this host class is [M1-31](#m1-31-olog-n-tile-cache-eviction-and-bounded-mmap-reuse-check-2026-12-28-macos-m4-macos-2701) at 3.99 ms |
+| Release binaries (`peekaboo` / `peekaboo-mcp` / `peekaboo-gui`) | 3.77 / 3.43 / 5.53 MiB | ≤ 3.2 / ≤ 3.2 / ≤ 4.0 MiB | MISS (tracked by M1-33; gates not moved) |
+
+What changed and what it costs (recorded honestly, gates not moved):
+
+- **Bounded decode concurrency.** `crate::thumb_pipeline::ThumbPipeline` queues visible strip
+  requests FIFO and launches at most `MAX_INFLIGHT_THUMB_DECODES` (8) background decodes at a
+  time, pumping the next request as each slot completes instead of spawning one detached task
+  per visible index on every frame.
+- **Stable keyed state and explicit failures.** Pending and failed entries are keyed by
+  `ThumbKey { path, thumb_px }`, independent of strip index (sorting/grouping shifts indices).
+  A pixel-size or folder change clears queued, in-flight, failed and cached entries, so a
+  previously failed thumbnail is retried at the new size; failures still render as the
+  `! 失败` placeholder and the strip header's `重试失败 N` button.
+- **Single BGRA copy.** RGBA→BGRA happens once in `insert_decoded`; only the resulting
+  `RenderImage` is stored in the pipeline's quota-bounded LRU (evicted images are handed to
+  `window.drop_image` to release GPUI atlas entries). The GUI no longer calls
+  `ThumbnailStrip::cached` / `store_thumbnail`, eliminating the duplicated RGBA copy and the
+  clone on the render path.
+
 ### Regression gates (ceilings)
 
 These are hard ceilings for future versions on the same platform and command; a version that exceeds one must either fix it or record the miss here before shipping. On the macOS GUI 50 MP `phys_footprint` ceiling, the M3-03 histogram regression (189.0 MB vs ≤ 160 MB) is removed by M1-21: steady `phys_footprint` now measures 123.0 MB with the sidebar open and 133.0 MB hidden ([M1-21 check](#m1-21-lazy-sampled-gui-histogram-check-2026-12-25-macos-m4-macos-2701)); kernel lifetime `phys_footprint_peak` (162.0 MB sidebar open) and the remaining non-histogram canvas-buffer overhead over empty idle are still recorded honestly there. The Windows baseline records misses on the window-visible gates (idle 284.5 ms vs ≤ 200; 50 MP 253.2 ms vs ≤ 230) and on the `peekaboo-gui` binary-size gate (4.58 MiB vs ≤ 4.0 MiB) in [v0.1.0+post-M3 Windows](#v010post-m3--windows-gui-baseline-m1-14-windows); other gates pass on their measured platform.

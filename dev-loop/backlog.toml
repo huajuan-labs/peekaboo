@@ -1686,7 +1686,12 @@ title = "Thumbnail pipeline hygiene: bounded queue, key-based failure state, sin
 milestone = "M1"
 area = "app"
 priority = "P2"
-status = "open"
+status = "done"
+session = "workbuddy-m129"
+claimed_at = "2026-12-28"
+verified_at = "2026-12-28"
+verified_head = "1988fc5"
+done_at = "2026-12-28"
 source = "docs/CODE-REVIEW-2026-12-24.md §2.3; crates/peekaboo-app/src/shell.rs:199"
 acceptance = [
   "Thumbnail decodes run through a bounded queue or worker pool instead of one detached task per visible index per frame",
