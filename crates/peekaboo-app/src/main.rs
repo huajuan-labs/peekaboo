@@ -13,6 +13,7 @@
 
 mod assoc_handoff;
 mod browse_wall;
+mod canvas_layout;
 mod codec_bridge;
 mod compare;
 mod control;

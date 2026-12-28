@@ -16,7 +16,7 @@ use gpui::{
     FocusHandle, FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage,
     ScrollDelta, ScrollHandle, ScrollWheelEvent, SystemMenuType, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, hsla, img, point, prelude::*, px, rgb, size,
+    WindowBounds, WindowOptions, canvas, div, hsla, img, point, prelude::*, px, rgb, size,
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::compare_view::{CompareConfig, CompareMode, split_fraction_from_x, split_x};
@@ -33,6 +33,7 @@ use crate::browse_wall::{
     BrowseWall, WALL_CELL_H, WALL_CELL_W, WALL_PREVIEW_PX, WALL_THUMB_BUDGET, WALL_THUMB_PX,
     WallRelease, enrich_paths,
 };
+use crate::canvas_layout::CanvasLayout;
 use crate::codec_bridge;
 use crate::compare::{CompareLaunch, CompareSummary};
 use crate::edit_export;
@@ -607,6 +608,10 @@ struct ShellView {
     confirm_clear_recent: bool,
     /// Frame count for animated sources (GIF/WebP/APNG), `None` when static.
     frame_count: Option<usize>,
+    /// Last bounds reported by the laid-out canvas element (M1-28).
+    canvas_layout: Option<CanvasLayout>,
+    /// Shared with the layout probe so identical bounds do not re-notify.
+    canvas_layout_seen: Arc<std::sync::Mutex<Option<CanvasLayout>>>,
     /// Canvas origin in window logical pixels and physical scale for pointer mapping.
     canvas_origin_x: f32,
     canvas_origin_y: f32,
@@ -749,6 +754,8 @@ impl ShellView {
             last_drop_move: Instant::now(),
             confirm_clear_recent: false,
             frame_count: None,
+            canvas_layout: None,
+            canvas_layout_seen: Arc::new(std::sync::Mutex::new(None)),
             canvas_origin_x: 0.0,
             canvas_origin_y: 0.0,
             canvas_scale: 1.0,
@@ -6925,6 +6932,7 @@ impl ShellView {
             .bg(rgb(theme::BG_CANVAS))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
             .on_scroll_wheel(cx.listener(Self::on_canvas_scroll_wheel))
+            .child(self.canvas_bounds_probe(cx))
             .child(content);
 
         if overlay_plan.preview_badge {
@@ -7967,8 +7975,118 @@ fn file_url_to_path(url: &str) -> Option<PathBuf> {
     }
 }
 
-impl Render for ShellView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+/// Layout hints shared by `Render::render` and the post-layout sync (M1-28).
+/// Only the framebuffer dimensions are derived from the laid-out canvas bounds;
+/// these estimates are used for element-tree hints and the first frame.
+struct LayoutInputs {
+    win_w: f32,
+    win_h: f32,
+    immersive: bool,
+    strip_visible: bool,
+    strip_position: StripPosition,
+    tree_w: f32,
+    canvas_w_estimate: f32,
+    canvas_h_estimate: f32,
+    wall_visible: bool,
+}
+
+impl ShellView {
+    /// Pure layout hint computation (no uploads, resize or spawned tasks).
+    fn layout_inputs(&self, window: &Window) -> LayoutInputs {
+        let viewport = window.viewport_size();
+        let win_w = viewport.width.to_f64() as f32;
+        let win_h = viewport.height.to_f64() as f32;
+        let immersive = self.state.immersive();
+        let titlebar_h = if immersive && !self.immersive_reveal {
+            0.0
+        } else {
+            theme::TITLEBAR_HEIGHT
+        };
+        // UX-04: the welcome state is a clean panel; hide the `0 / 0` strip until an image opens.
+        let strip_visible = self.state.strip_visible() && !immersive && self.image.is_some();
+        let strip_position = self.state.strip_position();
+        let strip_side = if strip_visible && strip_position.is_vertical() {
+            theme::THUMBNAIL_STRIP_HEIGHT
+        } else {
+            0.0
+        };
+        let strip_bottom = if strip_visible && !strip_position.is_vertical() {
+            theme::THUMBNAIL_STRIP_HEIGHT
+        } else {
+            0.0
+        };
+        let tree_w = if self.tree_visible && !immersive && self.source_tree.is_some() {
+            theme::SIDEBAR_INFO_WIDTH
+        } else {
+            0.0
+        };
+        let sidebar_w = if self.state.sidebar_visible() && !immersive {
+            theme::SIDEBAR_INFO_WIDTH
+        } else {
+            0.0
+        };
+        let canvas_w_estimate = (win_w - tree_w - sidebar_w - strip_side).max(1.0);
+        let canvas_h_estimate = (win_h - titlebar_h - strip_bottom).max(1.0);
+        let wall_visible = self.prefs.workspace() == Some(Workspace::Wall) && !immersive;
+        LayoutInputs {
+            win_w,
+            win_h,
+            immersive,
+            strip_visible,
+            strip_position,
+            tree_w,
+            canvas_w_estimate,
+            canvas_h_estimate,
+            wall_visible,
+        }
+    }
+
+    /// A zero-paint GPUI element that observes the canvas element's real laid-out
+    /// bounds during prepaint and schedules the frame sync at the end of the cycle.
+    /// This keeps `Render::render` free of framebuffer resizes, texture uploads and
+    /// background tasks (M1-28).
+    fn canvas_bounds_probe(&self, cx: &Context<Self>) -> AnyElement {
+        let seen = self.canvas_layout_seen.clone();
+        let entity_id = cx.entity_id();
+        canvas(
+            move |bounds, window, cx| {
+                let layout = CanvasLayout::from_bounds(bounds, window.scale_factor());
+                let changed = match seen.lock() {
+                    Ok(mut guard) if *guard != Some(layout) => {
+                        *guard = Some(layout);
+                        true
+                    }
+                    _ => false,
+                };
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    if let Some(handle) = handle.downcast::<ShellView>() {
+                        handle
+                            .update(cx, |this, window, cx| {
+                                this.after_layout(layout, window, cx);
+                            })
+                            .ok();
+                    }
+                });
+                if changed {
+                    // Wake the effect cycle on the first layout and on resize so
+                    // the deferred sync runs even without pointer/keyboard input.
+                    cx.notify(entity_id);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .size_full()
+        .into_any_element()
+    }
+
+    /// Runs once per frame after Taffy has laid out the canvas element. Owns all
+    /// framebuffer sizing, GPU uploads, thumbnail/histogram work and task spawns
+    /// that used to live directly inside `Render::render` (M1-28).
+    fn after_layout(&mut self, layout: CanvasLayout, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_pending_magnify();
         if let Some(queue) = &self.os_open_paths {
             let paths = std::mem::take(&mut *queue.lock().expect("os open queue lock"));
@@ -8008,62 +8126,20 @@ impl Render for ShellView {
             self.immersive_reveal = false;
             self.immersive_reveal_hold_until = None;
         }
-
-        let scale = window.scale_factor();
-        let viewport = window.viewport_size();
-        let win_w = viewport.width.to_f64() as f32;
-        let win_h = viewport.height.to_f64() as f32;
-        let immersive = self.state.immersive();
-        let titlebar_h = if immersive && !self.immersive_reveal {
-            0.0
-        } else {
-            theme::TITLEBAR_HEIGHT
-        };
-        // UX-04: the welcome state is a clean panel; hide the `0 / 0` strip until an image opens.
-        let strip_visible = self.state.strip_visible() && !immersive && self.image.is_some();
-        let strip_position = self.state.strip_position();
-        let strip_side = if strip_visible && strip_position.is_vertical() {
-            theme::THUMBNAIL_STRIP_HEIGHT
-        } else {
-            0.0
-        };
-        let strip_bottom = if strip_visible && !strip_position.is_vertical() {
-            theme::THUMBNAIL_STRIP_HEIGHT
-        } else {
-            0.0
-        };
-        if self.tree_visible && !immersive {
+        if self.tree_visible && !self.state.immersive() {
             self.sync_source_tree();
         } else {
             self.source_tree = None;
         }
-        let tree_w = if self.tree_visible && !immersive && self.source_tree.is_some() {
-            theme::SIDEBAR_INFO_WIDTH
-        } else {
-            0.0
-        };
-        let sidebar_w = if self.state.sidebar_visible() && !immersive {
-            theme::SIDEBAR_INFO_WIDTH
-        } else {
-            0.0
-        };
-        let canvas_w = (win_w - tree_w - sidebar_w - strip_side).max(1.0);
-        let canvas_h = (win_h - titlebar_h - strip_bottom).max(1.0);
-        let wall_visible = self.prefs.workspace() == Some(Workspace::Wall) && !immersive;
-        let wall_viewport_h = (canvas_h - WALL_HEADER_H).max(1.0);
-        let fb_w = (canvas_w * scale).round().max(1.0) as u32;
-        let fb_h = (canvas_h * scale).round().max(1.0) as u32;
-        self.canvas_origin_x = tree_w
-            + if strip_visible && strip_position == StripPosition::Left {
-                strip_side
-            } else {
-                0.0
-            };
-        self.canvas_origin_y = titlebar_h;
-        self.canvas_scale = scale;
+        let inputs = self.layout_inputs(window);
+        let (fb_w, fb_h) = layout.framebuffer_size();
+        self.canvas_layout = Some(layout);
+        self.canvas_origin_x = layout.origin_x;
+        self.canvas_origin_y = layout.origin_y;
+        self.canvas_scale = layout.scale;
         self.canvas_fb_w = fb_w;
         self.canvas_fb_h = fb_h;
-        self.state.set_canvas(fb_w, fb_h, scale);
+        self.state.set_canvas(fb_w, fb_h, layout.scale);
         self.paint_dirty(window, cx);
         self.refresh_magnifier();
         self.ensure_magnifier_image();
@@ -8075,8 +8151,12 @@ impl Render for ShellView {
         if self.image.is_none() || self.settings_open {
             self.update_recent_thumbnails(cx);
         }
-        self.update_thumbnails(window, cx, win_w, win_h);
-        if wall_visible {
+        self.update_thumbnails(window, cx, inputs.win_w, inputs.win_h);
+        if inputs.wall_visible {
+            let canvas_w = self
+                .canvas_layout
+                .map_or(inputs.canvas_w_estimate, |l| l.width_px);
+            let wall_viewport_h = layout.wall_viewport_height(WALL_HEADER_H);
             self.wall
                 .set_columns(peekaboo_core::columns_for_width(canvas_w, WALL_CELL_W));
             let max_scroll = (self.wall.content_height(wall_viewport_h) - wall_viewport_h).max(0.0);
@@ -8086,28 +8166,65 @@ impl Render for ShellView {
             self.update_wall_thumbnails(window, cx, wall_viewport_h);
         }
         self.update_histogram(cx);
-        if self.state.sidebar_visible() && !immersive && !self.packs_loaded {
+        if self.state.sidebar_visible() && !inputs.immersive && !self.packs_loaded {
             self.packs_loaded = true;
             self.refresh_packs(cx);
         }
+    }
+}
+
+impl Render for ShellView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.tree_visible && !self.state.immersive() {
+            self.sync_source_tree();
+        } else {
+            self.source_tree = None;
+        }
+        let inputs = self.layout_inputs(window);
+        let strip_visible = inputs.strip_visible;
+        let strip_position = inputs.strip_position;
+        let win_w = inputs.win_w;
+        let win_h = inputs.win_h;
+        let canvas_w = self
+            .canvas_layout
+            .map_or(inputs.canvas_w_estimate, |l| l.width_px);
+        let canvas_h = self
+            .canvas_layout
+            .map_or(inputs.canvas_h_estimate, |l| l.height_px);
 
         let mut row_children: Vec<AnyElement> = Vec::new();
-        if tree_w > 0.0 {
+        if inputs.tree_w > 0.0 {
             row_children.push(self.source_tree_sidebar(cx).into_any_element());
         }
-        if strip_visible && strip_position == StripPosition::Left {
-            row_children.push(self.thumbnail_strip(cx, win_w, win_h).into_any_element());
+        if inputs.strip_visible && inputs.strip_position == StripPosition::Left {
+            row_children.push(
+                self.thumbnail_strip(cx, inputs.win_w, inputs.win_h)
+                    .into_any_element(),
+            );
         }
-        if wall_visible {
-            row_children.push(self.browse_wall_pane(cx, canvas_w, canvas_h));
+        if inputs.wall_visible {
+            row_children.push(
+                div()
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .child(self.canvas_bounds_probe(cx))
+                    .child(self.browse_wall_pane(cx, canvas_w, canvas_h))
+                    .into_any_element(),
+            );
         } else {
             row_children.push(self.canvas(cx).into_any_element());
         }
-        if self.state.sidebar_visible() && !immersive {
+        if self.state.sidebar_visible() && !inputs.immersive {
             row_children.push(self.sidebar(cx).into_any_element());
         }
-        if strip_visible && strip_position == StripPosition::Right {
-            row_children.push(self.thumbnail_strip(cx, win_w, win_h).into_any_element());
+        if inputs.strip_visible && inputs.strip_position == StripPosition::Right {
+            row_children.push(
+                self.thumbnail_strip(cx, inputs.win_w, inputs.win_h)
+                    .into_any_element(),
+            );
         }
 
         let mut root = div()
@@ -8604,6 +8721,51 @@ fn scan_explanation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source_between(start: &str, end: &str) -> &'static str {
+        let src = include_str!("shell.rs");
+        let from = src.find(start).expect("start marker present");
+        let rest = &src[from..];
+        let to = rest.find(end).unwrap_or(rest.len());
+        &rest[..to]
+    }
+
+    #[test]
+    fn shell_view_render_has_no_framebuffer_resize_upload_or_task_dispatch() {
+        // M1-28: all side effects live in `after_layout`, scheduled by the
+        // laid-out canvas bounds probe. Keep `Render::render` declarative.
+        let render = source_between("impl Render for ShellView {", "fn sync_prefs(");
+        for forbidden in [
+            "self.state.set_canvas(",
+            "self.paint_dirty(",
+            "self.upload(",
+            "cx.spawn(",
+            "self.update_thumbnails(",
+            "self.update_histogram(",
+            "self.start_pan_bench(",
+            "self.start_zoom_bench(",
+        ] {
+            assert!(
+                !render.contains(forbidden),
+                "Render::render must not call {forbidden}"
+            );
+        }
+        assert!(render.contains("self.canvas_bounds_probe(cx)"));
+    }
+
+    #[test]
+    fn sidebar_scrolls_vertically_to_keep_all_sections_reachable() {
+        // M1-28: short windows must still reach the memory-budget and shortcut
+        // sections through the sidebar's vertical scroll container.
+        let sidebar = source_between(
+            "    fn sidebar(&self, cx: &mut Context<Self>)",
+            "    fn thumbnail_strip(",
+        );
+        assert!(sidebar.contains("overflow_y_scroll()"));
+        assert!(sidebar.contains("track_scroll(&self.sidebar_scroll)"));
+        assert!(sidebar.contains("\"内存预算\""));
+        assert!(sidebar.contains("\"快捷键\""));
+    }
 
     #[test]
     fn system_menus_and_shortcuts_are_well_formed() {
