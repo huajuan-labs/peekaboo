@@ -67,6 +67,15 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: python3 benches/frame.py --binary target/release/peekaboo-gui.exe --cache-dir target/fixtures/gui-smoke-prepared --runs 3 --secs 3 --out target/fixtures/frame-pan-windows.json
+      - name: Build headless >100 MP benchmark (BENCH-05)
+        if: runner.os == 'Windows'
+        run: cargo build --release -p peekaboo-core --example bench_large
+      - name: Measure Windows >100 MP first frame, footprint, pan and zoom (BENCH-05)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python3 benches/large_image.py --gui-binary target/release/peekaboo-gui.exe --runs 3 --secs 3 --out target/fixtures/bench-05-windows.json
+          Get-Content target/fixtures/bench-05-windows.json
 
   memory-ceiling:
     name: Assert CLI peak-RSS ceilings

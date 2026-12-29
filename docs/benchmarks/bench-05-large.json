@@ -1,0 +1,172 @@
+{
+  "schema_version": 1,
+  "requirement": "BENCH-05",
+  "date_utc": "2026-12-29T06:54:23Z",
+  "commit": "14e1973",
+  "platform": "Darwin 27.0.0 (arm64)",
+  "fixture": {
+    "path": "/Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/fixtures/12000x9000.png",
+    "width": 12000,
+    "height": 9000,
+    "megapixels": 108.0,
+    "bytes": 12272868
+  },
+  "core": {
+    "cold_first_frame_ms": {
+      "median": 495.79,
+      "runs": [
+        495.79,
+        494.082,
+        516.198
+      ]
+    },
+    "framebuffer": [
+      2880,
+      1712
+    ],
+    "image": [
+      12000,
+      9000
+    ],
+    "megapixels": 108.0,
+    "mode": "core-large-image",
+    "overview": [
+      1024,
+      768
+    ],
+    "pan": {
+      "max_resident_tiles": 4,
+      "overview_steps": 0,
+      "render_max_ms": 8.292,
+      "render_p50_ms": 0.74,
+      "render_p95_ms": 1.266,
+      "render_p99_ms": 1.766,
+      "steps": 3721
+    },
+    "prepare_ms": 576.089,
+    "preview": [
+      1024,
+      768
+    ],
+    "profile": "default",
+    "requirement": "BENCH-05",
+    "runs": 3,
+    "scale_factor": 2.0,
+    "schema_version": 1,
+    "secs": 3,
+    "source": "/Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/fixtures/12000x9000.png",
+    "source_bytes": 12272868,
+    "tile_grid": [
+      24,
+      18
+    ],
+    "zoom": {
+      "max_resident_tiles": 22,
+      "overview_steps": 280,
+      "render_max_ms": 19.281,
+      "render_p50_ms": 5.91,
+      "render_p95_ms": 9.779,
+      "render_p99_ms": 11.728,
+      "steps": 506
+    },
+    "peak_rss_mb": 59.2,
+    "peak_rss_metric": "maximum resident set size",
+    "command": "bash /Users/wu/my_code/Peekaboo/.worktrees/bench-05/benches/mem.sh --runs 1 /Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/release/examples/bench_large /Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/fixtures/12000x9000.png --runs 3 --secs 3 --out /var/folders/cm/2v8qt1bn14vf6wrcj7x4xcr80000gn/T/peekaboo-large-n5eiqsli/core.json"
+  },
+  "gui": {
+    "prepared_dir": "/Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/fixtures/prepared12000x9000",
+    "startup": {
+      "milestone_complete": true,
+      "runs": 3,
+      "first_pixel_ms": 212.8,
+      "first_pixel_ms_runs": [
+        256.0,
+        212.8,
+        212.8
+      ],
+      "steady_mb": 253.0,
+      "steady_mb_runs": [
+        257.0,
+        247.0,
+        253.0
+      ],
+      "peak_mb": 253.0,
+      "peak_mb_runs": [
+        257.0,
+        247.0,
+        253.0
+      ],
+      "metric": "phys_footprint_peak"
+    },
+    "pan": {
+      "schema_version": 1,
+      "mode": "synthetic-pan-300pct",
+      "coalescing": "enabled",
+      "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+      "binary": "/Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/release/peekaboo-gui",
+      "fixture": "/Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/fixtures/prepared12000x9000",
+      "runs": 3,
+      "secs": 3,
+      "window_bounds": null,
+      "framebuffer": [
+        2880,
+        1520
+      ],
+      "zoom_percent": 285,
+      "median_alloc_bytes_per_sec": 507916005.0,
+      "median_uploaded_bytes_per_sec": 507916005.0,
+      "median_dirty_bytes_per_sec": 507913981.0,
+      "median_frame_p95_ms": 5.33,
+      "median_render_p95_ms": 1.65,
+      "median_upload_p95_ms": 3.92,
+      "median_interval_p95_ms": 13.07,
+      "median_frame_p99_ms": 6.06,
+      "median_render_p99_ms": 1.75,
+      "median_upload_p99_ms": 4.31,
+      "median_interval_p99_ms": 16.67,
+      "hitch_count": 0,
+      "hitch_threshold_ms": 33.0,
+      "total_frames": 981,
+      "total_deferred_frames": 719,
+      "coalesced_fraction": 0.7329,
+      "gate_max_frame_p95_ms": 16.0,
+      "gate_pass": true,
+      "command": "/Users/wu/.workbuddy-ai/binaries/python/versions/3.13.12/bin/python3 /Users/wu/my_code/Peekaboo/.worktrees/bench-05/benches/frame.py --binary /Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/release/peekaboo-gui --cache-dir /Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/fixtures/prepared12000x9000 --mode pan --runs 3 --secs 3 --gate --out /var/folders/cm/2v8qt1bn14vf6wrcj7x4xcr80000gn/T/peekaboo-large-n5eiqsli/frame-pan.json"
+    },
+    "zoom": {
+      "schema_version": 1,
+      "mode": "synthetic-zoom-anchored",
+      "coalescing": "enabled",
+      "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+      "binary": "/Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/release/peekaboo-gui",
+      "fixture": "/Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/fixtures/prepared12000x9000",
+      "runs": 3,
+      "secs": 3,
+      "window_bounds": null,
+      "framebuffer": [
+        2880,
+        1520
+      ],
+      "zoom_percent": 82,
+      "median_alloc_bytes_per_sec": 511766184.0,
+      "median_uploaded_bytes_per_sec": 511766184.0,
+      "median_dirty_bytes_per_sec": 511084646.0,
+      "median_frame_p95_ms": 11.94,
+      "median_render_p95_ms": 8.61,
+      "median_upload_p95_ms": 3.34,
+      "median_interval_p95_ms": 14.62,
+      "median_frame_p99_ms": 12.69,
+      "median_render_p99_ms": 9.89,
+      "median_upload_p99_ms": 3.5,
+      "median_interval_p99_ms": 17.61,
+      "hitch_count": 0,
+      "hitch_threshold_ms": 33.0,
+      "total_frames": 842,
+      "total_deferred_frames": 580,
+      "coalesced_fraction": 0.6888,
+      "gate_max_frame_p95_ms": 16.0,
+      "gate_pass": true,
+      "command": "/Users/wu/.workbuddy-ai/binaries/python/versions/3.13.12/bin/python3 /Users/wu/my_code/Peekaboo/.worktrees/bench-05/benches/frame.py --binary /Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/release/peekaboo-gui --cache-dir /Users/wu/my_code/Peekaboo/.worktrees/bench-05/target/fixtures/prepared12000x9000 --mode zoom --runs 3 --secs 3 --gate --out /var/folders/cm/2v8qt1bn14vf6wrcj7x4xcr80000gn/T/peekaboo-large-n5eiqsli/frame-zoom.json"
+    }
+  }
+}

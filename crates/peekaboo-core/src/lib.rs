@@ -36,6 +36,9 @@ pub mod viewport;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+#[cfg(test)]
+mod resample_quality;
+
 pub use analysis::{
     ColorSample, CompareResult, PixelDiff, compare_images, compare_images_region_with_profile,
     compare_images_with_profile, compare_images_with_quota, pick_color,

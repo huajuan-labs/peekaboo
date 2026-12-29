@@ -438,6 +438,70 @@ One interval hitch (33.03 ms) appeared in the middle run on a shared host; all t
 | Windows (`windows-latest` CI) | `412ef5a`, `python benches/frame.py --binary target\release\peekaboo-gui.exe --cache-dir target\fixtures\gui-smoke-prepared --runs 3 --secs 3 --out target\fixtures\frame-pan-windows.json` | Pending CI run | Pending CI run | Instrumented in `.github/workflows/ci.yml`; no Windows number is estimated on this macOS host |
 | Linux (Xvfb, Debian 13 arm64) | `412ef5a`, `xvfb-run -a python3 benches/frame.py --binary target/release/peekaboo-gui --cache-dir /tmp/peekaboo-m128-fixture --runs 3 --secs 3 --gate` | Not collectible | Not collectible | Verified `frames: 0` / `uploads: 0` even with explicit `refresh_windows()`: headless Xvfb provides no display-link/vsync or window-manager visibility events; `frame.py` fails loudly rather than reporting a false pass |
 
+#### Very large image (> 100 MP) benchmark (BENCH-05)
+
+The deterministic > 100 MP fixture is a 12000×9000 (108 MP) RGB PNG produced by
+`python3 benches/gen_fixture.py --width 12000 --height 9000 --out target/fixtures/12000x9000.png`
+(12,272,868 B; the generator refuses > 100 MP outputs outside `target/`, never committed).
+`benches/large_image.py` drives the headless core harness
+(`crates/peekaboo-core/examples/bench_large.rs`) on that PNG — cold `ingest_first_frame`
+(inspect + content fingerprint + reduced preview decode), `IngestCache::prepare` (streamed
+tiles + overview), and core pan / zoom `PreparedImage::render_dirty` — with process peak RSS
+from `mem.sh` / `mem.ps1`, then the release GUI on a deterministic 12000×9000 prepared
+directory (`gen_prepared.py`): startup first pixel and `phys_footprint` / working set, plus
+`frame.py` pan and zoom frame p95/p99. Raw JSON:
+[benchmarks/bench-05-large.json](benchmarks/bench-05-large.json) (macOS) and
+[benchmarks/bench-05-windows.json](benchmarks/bench-05-windows.json) (Windows CI).
+
+macOS reference run — macOS 27.0.0, Apple M4 (arm64), release build, measured HEAD
+`14e1973` (BENCH-05 adds only benchmark, test and doc files on top), 2026-12-29, command:
+
+```bash
+cargo build --release --workspace
+cargo build --release -p peekaboo-core --example bench_large
+python3 benches/large_image.py --gui-binary target/release/peekaboo-gui --runs 3 --secs 3 \
+    --out docs/benchmarks/bench-05-large.json
+```
+
+| Metric (12000×9000 = 108 MP) | Measured | Gate / budget | Verdict |
+| --- | --- | --- | --- |
+| Core cold first frame (`ingest_first_frame`, 3 fresh-cache runs) | **495.79 ms** median (494.08–516.20 ms) | reported | — |
+| Core tile preparation (`IngestCache::prepare`) | **576.09 ms** (one run; a cold-page-cache invocation measured 1991.91 ms) | one-time open cost, not a frame gate | reported |
+| Core peak RSS (whole headless harness, `mem.sh`) | **59.20 MB** | default profile total 140 MB | PASS |
+| Core pan render (300 %, 2880×1712, 3721 steps) | p50 **0.74 ms** / p95 **1.27 ms** / p99 **1.77 ms** | ≤ 16 ms p95 | PASS |
+| Core zoom render (anchored, 506 steps, 280 overview steps) | p50 **5.91 ms** / p95 **9.78 ms** / p99 **11.73 ms** | ≤ 16 ms p95 | PASS |
+| GUI first pixel (prepared 12000×9000, 3 runs) | **212.8 ms** median (212.8–256.0 ms) | 50 MP reference ≤ 800 ms | PASS |
+| GUI peak `phys_footprint` (prepared 12000×9000, 3 runs) | **253.0 MB** median (247–257 MB) | default profile total 140 MB / 50 MP ≤ 160 MB gate | **MISS** (recorded, not adjusted) |
+| GUI pan frame (300 %, 981 frames) | p95 **5.33 ms**, p99 **6.06 ms**; render p95 1.65 ms, upload p95 3.92 ms, interval p95 13.07 / p99 16.67 ms, hitches 0 | ≤ 16 ms p95 (ADR 0001) | PASS (`gate_pass: true`) |
+| GUI zoom frame (anchored, 842 frames) | p95 **11.94 ms**, p99 **12.69 ms**; render p95 8.61 ms, upload p95 3.34 ms, interval p95 14.62 / p99 17.61 ms, hitches 0 | ≤ 16 ms p95 (ADR 0001) | PASS (`gate_pass: true`) |
+
+Windows (`windows-latest` CI) — pending the first CI run of the new `BENCH-05` step
+(`benches/large_image.py --gui-binary target\release\peekaboo-gui.exe --runs 3 --secs 3`),
+which records cold first frame, core peak RSS, GUI first pixel / peak working set and pan /
+zoom frame p95/p99 into `target/fixtures/bench-05-windows.json`; the measured row will be
+filled from that run (no Windows number is estimated on this macOS host).
+
+Resample-quality regression: the test
+`peekaboo_core::resample_quality::downscaled_preview_matches_box_and_lanczos_references_and_rejects_point_sampling`
+compares the production box-filter preview / overview downscale of a 768×512 multi-scale
+pattern against an exact f64 area-average reference (mean abs error ≤ 0.75, max ≤ 2) and a
+separable Lanczos-3 reference (mean abs error ≤ 6.0, PSNR ≥ 30 dB), checks the
+`PreparedImage` overview blit at fit zoom stays within tolerance, and requires a
+point-sampled nearest-neighbour shortcut to exceed 3× those errors — so a faster blit that
+drops the filter fails the test.
+
+Interpretation and revisit-trigger note: the ≤ 16 ms gate passes for pan and zoom, and the
+headless default-profile peak RSS (59.20 MB) fits the 140 MB profile total. The GUI
+`phys_footprint` median **253.0 MB** on the 108 MP prepared fixture exceeds the default
+profile total and the 50 MP ≤ 160 MB footprint gate; this is recorded as a **miss** without
+moving gates. On this shared host the 50 MP prepared fixture measured 222–386 MB across
+three runs of the same startup check while the 108 MP fixture measured 226–236 MB in a
+companion check, so host / GPU accounting variance exceeds the fixture-size difference
+here and the figure is not an isolated-host ceiling. Per ADR 0002 trigger 3 (> 100 MP
+source class), tile build is a one-time 0.58–1.99 s cold-open cost and pan / zoom frame p95
+stay at 5.33 / 11.94 ms, so the tile-build-dominates trigger is **not** fired; the footprint
+miss is recorded for the ADR 0001 / INF-11 review without changing the decision.
+
 ### CI enforcement
 
 The `memory-ceiling` job in `.github/workflows/ci.yml` builds the release CLI and runs `python3 benches/check_ceilings.py --binary target/release/peekaboo[.exe] --runs 5` on Ubuntu, macOS and Windows (INF-08). It asserts the **median** peak RSS reported by `benches/mem.sh` (macOS/Linux) or peak working set reported by `benches/mem.ps1` (Windows) against the per-command ceilings in `benches/ceilings.json`; any breach fails CI. The CI ceilings allow for runner/allocator variance above the reference-machine gates above — they are not new product targets, and they still catch large RSS regressions:
