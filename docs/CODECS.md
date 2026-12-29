@@ -377,9 +377,17 @@ reporting the capability.
   enforces this as check M3-07).
 - Dependencies: `heifer` 1.9 (`default-features = false`, features `heic`, `avif`),
   `jxl-oxide` 0.12, `png` 0.18, `serde`/`serde_json` — all MIT/Apache-2.0.
-- Protocol: `ping`, `info` (header-only width/height) and `decode` (`path` → `out` PNG, plus
-  optional `max_pixels`, default 50 MP, hard cap 200 MP). Errors are structured replies and
+- Protocol: `ping` / `capabilities` (FMT-02 handshake: formats, `region_decode`,
+  `scaled_decode`, `tile_stream`, version, `DecodeLimits` ceilings, licence and patent note),
+  `info` (header-only width/height), `decode` (`path` → `out` PNG, plus optional `max_pixels`,
+  default 50 MP, hard cap 200 MP) and `decode_region` (region + target size + `DecodeLimits`
+  → bounded base64 RGBA8 `tile` lines followed by `done`). Errors are structured replies and
   never crash the sidecar; a decode above the pixel budget fails before anything is written.
+  `peekaboo-codecs::region` validates each tile (bounds, channels, base64, tile edge and
+  output bytes) and kills the child on timeout, crash or malformed output, so the viewer never
+  shows a black canvas. Contract tests in `crates/peekaboo-codecs/tests/contract.rs` cover the
+  handshake, a region stream, an unsupported format, a crashed pack and a missing pack;
+  per-pack licence and patent isolation is documented in [PACKS.md](PACKS.md#licence-and-patent-isolation-per-pack-fmt-02).
 - Build/install: `bash packs/codec/build.sh` (macOS/Linux) or `powershell -File
   packs\codec\build.ps1` (Windows) → `cargo build --release` → merge manifest → `peekaboo
   pack install codec --allow-writes --from-local`. Details and the verified transcript are

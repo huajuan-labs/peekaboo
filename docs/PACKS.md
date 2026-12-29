@@ -199,6 +199,27 @@ It speaks the line-JSON protocol on stdin/stdout:
 | `{"op":"decode","path":"photo.heic","out":"photo.png"}` | `{"schema_version":1,"op":"decode","format":"HEIC","width":4032,"height":3024,"color_type":"rgb","out":"photo.png","png_bytes":…}` |
 | `{"op":"decode",…,"max_pixels":N}` | optional pixel budget; default 50 000 000, hard cap 200 000 000 |
 
+### FMT-02 capability handshake and bounded region/tile stream
+
+`ping` now returns the full capability handshake, and `{"op":"capabilities"}` returns the
+same object (FMT-02): formats, `region_decode`, `scaled_decode`, `tile_stream`, `version`,
+`max_pixels`, `max_alloc_bytes`, `max_output_bytes`, `max_tile_edge`, `licence` and
+`patent_note`. The host validates the handshake before sending region work; older shims
+that only answer `ping` degrade to a handshake with region/scaled/tile streaming disabled.
+
+| Request | Reply |
+| --- | --- |
+| `{"op":"decode_region","path":"/abs/photo.heic","region":{"x":0,"y":0,"w":64,"h":48},"target":{"width":32,"height":24},"limits":{"max_alloc_bytes":…,"max_pixels":…,"max_output_bytes":…},"tile_size":256,"format":"rgba8"}` | one `{"schema_version":1,"event":"tile","pack":"codec","x":…,"y":…,"width":…,"height":…,"channels":4,"encoding":"base64","data":"…"}` line per bounded tile, then `{"schema_version":1,"event":"done","width":…,"height":…,"tiles":N,"wall_ms":…}` |
+
+Every tile is at most `tile_size` (default 256, hard cap 1024) on a side and validated by
+`peekaboo-codecs::region::decode_region_stream` before reaching the viewer (RGBA8 length,
+base64, bounds, `DecodeLimits`, total output bytes). The pack decodes the source internally
+within the pixel budget, but the viewer never allocates a full frame. Timeouts, crashes and
+malformed lines produce `{"schema_version":1,"event":"error","pack":"codec","error":"…"}`
+or a structured `decode_error` naming the pack; the viewer keeps its current frame instead
+of drawing a black canvas. Contract tests in `crates/peekaboo-codecs/tests/contract.rs` cover
+the handshake, a region stream, an unsupported format, a crashed pack and a missing pack.
+
 Failures (invalid JSON, unknown op, missing file, unsupported bytes, pixel budget exceeded,
 malformed image) reply `{"schema_version":1,"error":"…"}` and keep the process alive for the
 supervisor to reuse. `out` must differ from `path` and is only written after the decode
@@ -265,6 +286,22 @@ peekaboo ocr photo.jpg                                     # thin CLI alias
 peekaboo pack run ocr --request '{"op":"ocr","path":"photo.jpg"}'
 # MCP tool `ocr` (auto-discovers the installed pack or PEEKABOO_OCR_BIN)
 ```
+
+## Licence and patent isolation per pack (FMT-02)
+
+No optional codec or AI dependency is linked into `peekaboo-core`, `peekaboo-gui` or
+`peekaboo-mcp`; every pack is a separate local process on the M4-04 lifecycle (explicit
+install with SHA-256 verification or `--allow-download` opt-in, idle reaping, no telemetry).
+`dev-loop/audit.py` enforces these boundaries on every run.
+
+| Pack | Implementation / licence | Patent and distribution note |
+| --- | --- | --- |
+| `codec` | standalone `packs/codec` crate: `heifer` 1.9 + `jxl-oxide` 0.12 (MIT OR Apache-2.0), sidecar Apache-2.0 | **HEIC (HEVC) and AVIF (AV1) are patent-encumbered** and `heifer` grants no patent rights; opt-in/internal distribution only. JPEG XL has no known patent pool. |
+| `platform-codec` | system ImageIO (macOS) / Windows WIC + Store extensions, local shims Apache-2.0 | Uses the OS/Store codec licence already accepted by the user; Peekaboo ships no decoder and grants no patent rights. Store extensions are optional and probed at runtime. |
+| `ocr` | Apple Vision (`packs/ocr`) / `Windows.Media.Ocr` (`packs/ocr-windows`), local shims Apache-2.0 | OS framework only, no downloaded model weights, no third-party codec. |
+| `upscale` | macOS CPU Core Image (`packs/upscale`), Apache-2.0 | System framework, no shipped model; `deblur` is a sharpening approximation. |
+| `bgremove` | macOS CPU Vision person segmentation (`packs/bgremove`), Apache-2.0 | System framework, no shipped model; person segmentation only. |
+| `retouch` / `agent` | offline line-JSON adapters (`packs/retouch`, `packs/agent`), Apache-2.0 | No model weights, no network client; any local LLM/backend is supplied and licensed by the user. |
 
 ## Verification
 

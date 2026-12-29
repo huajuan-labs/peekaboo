@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 use peekaboo_core::formats::OptionalFormat;
 use serde_json::{Value, json};
 
+pub mod region;
+
 /// Explicit local backend override (a platform shim or the `codec` pack executable).
 pub const CODEC_BIN_ENV: &str = "PEEKABOO_CODEC_BIN";
 /// Preferred platform decoder pack name (macOS ImageIO / Windows WIC).
