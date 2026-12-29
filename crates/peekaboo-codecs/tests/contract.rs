@@ -3,6 +3,9 @@
 //! Covers the capability handshake, a bounded region/tile request, an unsupported
 //! format, a crashed pack and a missing pack. Every failure must name the pack and
 //! never deliver a partial or black frame to the viewer.
+//!
+//! Uses POSIX shell fixtures, so the entire contract crate is Unix-only.
+#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,6 +15,7 @@ use peekaboo_codecs::region::{
 };
 use peekaboo_codecs::{Backend, CodecHostError};
 
+#[cfg(unix)]
 fn temp_dir(tag: &str) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -42,6 +46,7 @@ fn fake_backend(dir: &Path, name: &str, body: &str) -> Backend {
     }
 }
 
+#[cfg(unix)]
 fn request_in(dir: &Path) -> RegionRequest {
     RegionRequest {
         path: dir.join("photo.heic"),
