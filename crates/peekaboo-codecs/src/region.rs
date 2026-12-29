@@ -391,7 +391,7 @@ pub fn decode_region_stream(
         return Err(err(format!("cannot write decode region request: {e}")));
     }
     let (tx, rx) = mpsc::channel::<Result<String, String>>();
-    let stdout_reader = child.stdout.take().map(|stdout| {
+    let mut stdout_reader = child.stdout.take().map(|stdout| {
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines() {
                 let item = line.map_err(|e| format!("stdout read failed: {e}"));
@@ -413,6 +413,54 @@ pub fn decode_region_stream(
     let mut tiles = 0_usize;
     let mut total_bytes = 0_u64;
     let mut result: Option<RegionResult> = None;
+    let mut process_line = |line: &str,
+                            tiles: &mut usize,
+                            total_bytes: &mut u64,
+                            result: &mut Option<RegionResult>|
+     -> Result<bool, CodecHostError> {
+        if line.trim().is_empty() {
+            return Ok(false);
+        }
+        let value = parse_event_line(backend, line)?;
+        match value.get("event").and_then(Value::as_str) {
+            Some("tile") => {
+                let parsed = parse_tile(
+                    &value,
+                    out_w,
+                    out_h,
+                    caps.max_tile_edge,
+                    request.limits.max_output_bytes - *total_bytes,
+                )
+                .map_err(&err);
+                let tile = parsed?;
+                *total_bytes += tile.data.len() as u64;
+                on_tile(tile)?;
+                *tiles += 1;
+                Ok(false)
+            }
+            Some("done") => {
+                let width = value.get("width").and_then(Value::as_u64);
+                let height = value.get("height").and_then(Value::as_u64);
+                let reported = value.get("tiles").and_then(Value::as_u64);
+                if width != Some(u64::from(out_w))
+                    || height != Some(u64::from(out_h))
+                    || reported != Some(*tiles as u64)
+                {
+                    return Err(err(
+                        "done line dimensions or tile count disagree with the stream".to_string(),
+                    ));
+                }
+                *result = Some(RegionResult {
+                    width: out_w,
+                    height: out_h,
+                    tiles: *tiles,
+                    wall_ms: value.get("wall_ms").and_then(Value::as_u64).unwrap_or(0),
+                });
+                Ok(true)
+            }
+            _ => Err(err("unexpected event in region decode stream".to_string())),
+        }
+    };
     loop {
         if Instant::now() >= deadline {
             stop_child(&mut child, stdout_reader, stderr_reader);
@@ -422,69 +470,14 @@ pub fn decode_region_stream(
             )));
         }
         match rx.recv_timeout(Duration::from_millis(10)) {
-            Ok(Ok(line)) => {
-                if line.trim().is_empty() {
-                    continue;
+            Ok(Ok(line)) => match process_line(&line, &mut tiles, &mut total_bytes, &mut result) {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(e) => {
+                    stop_child(&mut child, stdout_reader, stderr_reader);
+                    return Err(e);
                 }
-                let value = match parse_event_line(backend, &line) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        stop_child(&mut child, stdout_reader, stderr_reader);
-                        return Err(e);
-                    }
-                };
-                match value.get("event").and_then(Value::as_str) {
-                    Some("tile") => {
-                        let parsed = parse_tile(
-                            &value,
-                            out_w,
-                            out_h,
-                            caps.max_tile_edge,
-                            request.limits.max_output_bytes - total_bytes,
-                        );
-                        match parsed {
-                            Ok(tile) => {
-                                total_bytes += tile.data.len() as u64;
-                                if let Err(e) = on_tile(tile) {
-                                    stop_child(&mut child, stdout_reader, stderr_reader);
-                                    return Err(e);
-                                }
-                                tiles += 1;
-                            }
-                            Err(e) => {
-                                stop_child(&mut child, stdout_reader, stderr_reader);
-                                return Err(err(e));
-                            }
-                        }
-                    }
-                    Some("done") => {
-                        let width = value.get("width").and_then(Value::as_u64);
-                        let height = value.get("height").and_then(Value::as_u64);
-                        let reported = value.get("tiles").and_then(Value::as_u64);
-                        if width != Some(u64::from(out_w))
-                            || height != Some(u64::from(out_h))
-                            || reported != Some(tiles as u64)
-                        {
-                            stop_child(&mut child, stdout_reader, stderr_reader);
-                            return Err(err(
-                                "done line dimensions or tile count disagree with the stream"
-                                    .to_string(),
-                            ));
-                        }
-                        result = Some(RegionResult {
-                            width: out_w,
-                            height: out_h,
-                            tiles,
-                            wall_ms: value.get("wall_ms").and_then(Value::as_u64).unwrap_or(0),
-                        });
-                        break;
-                    }
-                    _ => {
-                        stop_child(&mut child, stdout_reader, stderr_reader);
-                        return Err(err("unexpected event in region decode stream".to_string()));
-                    }
-                }
-            }
+            },
             Ok(Err(e)) => {
                 stop_child(&mut child, stdout_reader, stderr_reader);
                 return Err(err(e));
@@ -493,22 +486,27 @@ pub fn decode_region_stream(
         }
         match child.try_wait() {
             Ok(Some(_)) => {
-                while let Ok(Ok(line)) = rx.recv_timeout(Duration::from_millis(20)) {
-                    if line.trim().is_empty() {
-                        continue;
-                    }
-                    let value: Value = serde_json::from_str(line.trim())
-                        .map_err(|e| err(format!("malformed trailing JSON: {e}")))
-                        .unwrap_or_else(|_| json!({}));
-                    if value.get("event").and_then(Value::as_str) == Some("error")
-                        || value.get("error").is_some()
-                    {
-                        stop_child(&mut child, stdout_reader, stderr_reader);
-                        return Err(err(value
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown backend error")
-                            .to_string()));
+                // Join the stdout reader first so every line the child emitted is queued
+                // before draining; a 20 ms timeout alone can miss lines on slower runners.
+                if let Some(handle) = stdout_reader.take() {
+                    let _ = handle.join();
+                }
+                while let Ok(item) = rx.try_recv() {
+                    match item {
+                        Ok(line) => {
+                            match process_line(&line, &mut tiles, &mut total_bytes, &mut result) {
+                                Ok(true) => break,
+                                Ok(false) => {}
+                                Err(e) => {
+                                    stop_child(&mut child, stdout_reader, stderr_reader);
+                                    return Err(e);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            stop_child(&mut child, stdout_reader, stderr_reader);
+                            return Err(err(e));
+                        }
                     }
                 }
                 break;
