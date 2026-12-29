@@ -113,6 +113,8 @@ pub struct FrameCache {
 
 impl FrameCache {
     pub fn new(cap: usize) -> Self {
+        #[cfg(not(target_os = "macos"))]
+        let _ = cap;
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
