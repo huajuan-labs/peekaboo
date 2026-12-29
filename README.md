@@ -140,6 +140,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 | [docs/PRINTING.md](docs/PRINTING.md) | macOS system print panel shortcuts, fit vs 1:1 behaviour, read-only source guarantee |
 | [docs/RETOUCH.md](docs/RETOUCH.md) | local AI retouch line-JSON protocol, backend setup, cancellation and output safety |
 | [docs/AGENT-EDIT.md](docs/AGENT-EDIT.md) | local AI chat-edit agent plan protocol, validation, undo and offline default |
+| [docs/UPSCALE.md](docs/UPSCALE.md) | on-demand upscale / denoise / deblur sidecar protocol and output guarantees |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | artifacts, signing, package managers, release checklist |
 | [dev-loop/README.md](dev-loop/README.md) | requirement backlog, iteration protocol, `dev_loop.py` commands |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | hard rules and PR workflow |

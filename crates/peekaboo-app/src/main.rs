@@ -58,6 +58,7 @@ mod state;
 mod theme;
 mod thumb_pipeline;
 mod tile_prefetch;
+mod upscale;
 mod welcome;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

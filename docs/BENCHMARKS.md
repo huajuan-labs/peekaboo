@@ -675,6 +675,18 @@ For the tool commands that produce these numbers (Instruments, samply, WPS/ETW, 
 
 **Decision:** keep upstream `gpui 0.2.2` unpatched. Maintaining a forked windowing crate to drop one default feature costs more than 0.75 MiB, and Peekaboo's own AVIF decoding is already deliberately an opt-in sidecar ([CODECS.md](CODECS.md), M3-07). The exception is documented with its measured cost here and in [`benchmarks/m1-33-binary-sizes.json`](benchmarks/m1-33-binary-sizes.json), and the resulting GUI size is gated in CI so any further bloat fails loudly. The original **≤ 4.0 MiB GUI product target remains a recorded miss** (5.53 MiB on macOS, +1.53 MiB); it is not lowered to match the measurement.
 
+### M4-02 first successful enhancement run (2026-12-29, macOS 27.0.1 Apple M4, CPU Core Image sidecar)
+
+On-demand, single-image run of `packs/upscale/peekaboo-upscale.swift` (built with `swiftc -O`) on a deterministic 256×192 RGBA8 PNG generated locally; each mode was invoked once with one line-JSON request. Backend reported `gpu: false` (CPU Core Image) in every run.
+
+| Mode | Input | Output | Wall time | GPU reported |
+| --- | --- | --- | --- | --- |
+| `denoise` (`CINoiseReduction`) | 256×192, 157,170 B | 256×192, 7,710 B | **286 ms** | `false` |
+| `upscale` 2× (`CILanczosScaleTransform`) | 256×192, 157,170 B | 512×384, 58,727 B | **99 ms** | `false` |
+| `deblur` (`CISharpenLuminance`) | 256×192, 157,170 B | 256×192, 9,667 B | **470 ms** | `false` |
+
+These are single-run timings for the bundled CPU sidecar, not a controlled A/B or a claim about learned AI super-resolution; a user-supplied backend may report `gpu: true` and its own wall time. The viewer does not gate on enhancement time and never runs this work on live frames.
+
 ## Publishing numbers
 
 1. Record platform, commit, build profile and the exact command.

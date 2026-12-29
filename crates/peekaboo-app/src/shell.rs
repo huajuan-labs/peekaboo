@@ -62,6 +62,7 @@ use crate::thumb_pipeline::{
     InsertOutcome, MAX_INFLIGHT_THUMB_DECODES, ThumbKey, ThumbPipeline, render_image_from_rgba,
 };
 use crate::tile_prefetch::TilePrefetch;
+use crate::upscale::{self, UpscaleMetrics, UpscaleMode, UpscaleRequest};
 use crate::welcome;
 
 /// Thumbnails rendered beyond the visible strip window on each side.
@@ -280,6 +281,17 @@ enum AgentPanelState {
     Idle,
     Running(Arc<AtomicBool>),
     Ready(EditPlan),
+    Error(String),
+}
+
+/// State of one on-demand upscale/denoise/deblur run (M4-02).
+enum UpscalePanelState {
+    Idle,
+    Running(Arc<RetouchControl>),
+    Ready {
+        output: PathBuf,
+        metrics: UpscaleMetrics,
+    },
     Error(String),
 }
 
@@ -581,6 +593,10 @@ struct ShellView {
     agent_epoch: u64,
     agent_instruction: String,
     agent_instruction_focused: bool,
+    /// On-demand enhancement panel state (M4-02).
+    upscale: UpscalePanelState,
+    upscale_epoch: u64,
+    upscale_mode: UpscaleMode,
     /// Left source-navigation folder tree (BRW-02); `None` until a folder is open.
     source_tree: Option<SourceTree>,
     /// Whether the left source tree panel is shown; part of workspace presets.
@@ -777,6 +793,9 @@ impl ShellView {
             agent_epoch: 0,
             agent_instruction: String::new(),
             agent_instruction_focused: false,
+            upscale: UpscalePanelState::Idle,
+            upscale_epoch: 0,
+            upscale_mode: UpscaleMode::Denoise,
             source_tree: None,
             tree_visible: false,
             wall: BrowseWall::from_items(
@@ -2545,6 +2564,16 @@ impl ShellView {
         self.agent_epoch = self.agent_epoch.wrapping_add(1);
         self.agent = AgentPanelState::Idle;
         self.agent_instruction_focused = false;
+        self.reset_upscale();
+    }
+
+    /// Cancels any in-flight enhancement run and resets the panel.
+    fn reset_upscale(&mut self) {
+        if let UpscalePanelState::Running(control) = &self.upscale {
+            control.cancel();
+        }
+        self.upscale_epoch = self.upscale_epoch.wrapping_add(1);
+        self.upscale = UpscalePanelState::Idle;
     }
 
     /// Runs the local OCR pack on the current image on the background executor.
@@ -2835,6 +2864,98 @@ impl ShellView {
             self.retouch = RetouchPanelState::Idle;
         }
         self.agent = AgentPanelState::Idle;
+        cx.notify();
+    }
+
+    /// Selects the enhancement operation (denoise / upscale / deblur).
+    fn set_upscale_mode(&mut self, mode: UpscaleMode, cx: &mut Context<Self>) {
+        if matches!(self.upscale, UpscalePanelState::Running(_)) {
+            return;
+        }
+        self.upscale_mode = mode;
+        cx.notify();
+    }
+
+    /// Runs the local enhancement backend on demand; never live per-frame (M4-02).
+    fn start_upscale(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.upscale, UpscalePanelState::Running(_)) {
+            return;
+        }
+        let Some(info) = self.state.info.as_ref() else {
+            return;
+        };
+        let image = PathBuf::from(&info.path);
+        let output = match UpscaleRequest::unique_output(&image, self.upscale_mode) {
+            Ok(output) => output,
+            Err(err) => {
+                self.upscale = UpscalePanelState::Error(err);
+                cx.notify();
+                return;
+            }
+        };
+        let request =
+            UpscaleRequest::new(self.upscale_mode, image, output, info.width, info.height);
+        if let Err(err) = upscale::validate_request(&request) {
+            self.upscale = UpscalePanelState::Error(err);
+            cx.notify();
+            return;
+        }
+        self.upscale_epoch = self.upscale_epoch.wrapping_add(1);
+        let epoch = self.upscale_epoch;
+        let control = Arc::new(RetouchControl::new());
+        self.upscale = UpscalePanelState::Running(Arc::clone(&control));
+        cx.notify();
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(upscale::PROGRESS_POLL_MS))
+                    .await;
+                let active = this
+                    .update(cx, |view, cx| {
+                        if view.upscale_epoch != epoch
+                            || !matches!(view.upscale, UpscalePanelState::Running(_))
+                        {
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+            }
+        });
+        poll.detach();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    upscale::run_upscale(&request, upscale::UPSCALE_TIMEOUT, control.as_ref())
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.upscale_epoch != epoch {
+                    return;
+                }
+                view.upscale = match result {
+                    Ok((output, metrics)) => UpscalePanelState::Ready { output, metrics },
+                    Err(err) => UpscalePanelState::Error(err),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Cancels an in-flight enhancement run.
+    fn cancel_upscale(&mut self, cx: &mut Context<Self>) {
+        if let UpscalePanelState::Running(control) = &self.upscale {
+            control.cancel();
+        }
+        self.upscale_epoch = self.upscale_epoch.wrapping_add(1);
+        self.upscale = UpscalePanelState::Idle;
         cx.notify();
     }
 
@@ -7130,6 +7251,202 @@ impl ShellView {
         body.into_any_element()
     }
 
+    /// On-demand enhancement controls (M4-02): denoise, upscale or deblur via a
+    /// separate local process; progress, cancel and a new PNG output only.
+    fn upscale_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_image = self.state.info.is_some();
+        let running = matches!(self.upscale, UpscalePanelState::Running(_));
+        let quarantine = upscale::upscale_quarantine_reason();
+        let backend = upscale::find_upscale_binary();
+        let ready = backend.is_some() && quarantine.is_none();
+
+        let mut modes = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_1))
+            .items_center();
+        for mode in [
+            UpscaleMode::Denoise,
+            UpscaleMode::Upscale { scale: 2 },
+            UpscaleMode::Deblur,
+        ] {
+            let selected = self.upscale_mode == mode;
+            let label = if selected {
+                format!(
+                    "● {}{}",
+                    mode.label(),
+                    if mode.scale() > 1 {
+                        format!(" {}×", mode.scale())
+                    } else {
+                        String::new()
+                    }
+                )
+            } else {
+                format!(
+                    "{}{}",
+                    mode.label(),
+                    if mode.scale() > 1 {
+                        format!(" {}×", mode.scale())
+                    } else {
+                        String::new()
+                    }
+                )
+            };
+            modes = modes.child(self.sidebar_action(
+                match mode {
+                    UpscaleMode::Denoise => "upscale-mode-denoise",
+                    UpscaleMode::Upscale { .. } => "upscale-mode-upscale",
+                    UpscaleMode::Deblur => "upscale-mode-deblur",
+                },
+                label,
+                !running,
+                cx,
+                move |this, _window, cx| this.set_upscale_mode(mode, cx),
+            ));
+        }
+
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .items_center()
+            .child(self.sidebar_action(
+                "upscale-run",
+                if running {
+                    "处理中…"
+                } else {
+                    "开始处理"
+                },
+                has_image && !running && ready,
+                cx,
+                |this, _window, cx| this.start_upscale(cx),
+            ));
+        if running {
+            controls = controls.child(self.sidebar_action(
+                "upscale-cancel",
+                "取消",
+                true,
+                cx,
+                |this, _window, cx| this.cancel_upscale(cx),
+            ));
+        }
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(modes)
+            .child(controls);
+
+        if !has_image {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
+                    .child("未打开图片"),
+            );
+        } else if let Some(reason) = &quarantine {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.status_warn))
+                            .child("本地放大/降噪插件已隔离（连续崩溃）"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
+                            .child(reason.clone()),
+                    ),
+            );
+        } else if !ready {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_secondary))
+                            .child("未配置本地放大/降噪后端 · 不联网、不下载模型"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
+                            .child(format!(
+                                "运行 bash packs/upscale/build.sh，或设置 PEEKABOO_UPSCALE_BIN（参见 {}）",
+                                upscale::UPSCALE_INSTALL_HINT
+                            )),
+                    ),
+            );
+        } else {
+            match &self.upscale {
+                UpscalePanelState::Idle => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_tertiary))
+                            .child("按需单张处理 · 不承诺实时逐帧放大；结果另存新 PNG"),
+                    );
+                }
+                UpscalePanelState::Running(control) => {
+                    let (percent, stage) = control.snapshot();
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_secondary))
+                            .child(if stage.is_empty() {
+                                format!("本地后端处理中… {percent}%")
+                            } else {
+                                format!("本地后端处理中… {percent}% · {stage}")
+                            }),
+                    );
+                }
+                UpscalePanelState::Ready { output, metrics } => {
+                    let open_target = output.clone();
+                    body = body
+                        .child(
+                            div()
+                                .text_size(px(theme::TYPE_CAPTION))
+                                .text_color(rgb(self.palette.status_ok))
+                                .child(format!(
+                                    "已生成 {}（{} ms · {}）",
+                                    output
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| output.display().to_string()),
+                                    metrics.wall_ms,
+                                    if metrics.gpu { "GPU" } else { "CPU" }
+                                )),
+                        )
+                        .child(self.sidebar_action(
+                            "upscale-open-result",
+                            "打开结果",
+                            true,
+                            cx,
+                            move |this, _window, cx| this.request_open(open_target.clone(), cx),
+                        ));
+                }
+                UpscalePanelState::Error(message) => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.status_warn))
+                            .child(upscale_error_display(message)),
+                    );
+                }
+            }
+        }
+        body.into_any_element()
+    }
+
     /// User-facing guidance when the optional OCR sidecar pack is missing. Instead of
     /// dumping a bare shell command into a tiny caption, explains that viewing is
     /// unaffected and offers a one-click copy of the source build command.
@@ -8921,6 +9238,10 @@ impl ShellView {
                 .into_any_element(),
         );
         sections.push(
+            self.section("放大 / 降噪", self.upscale_section_body(cx))
+                .into_any_element(),
+        );
+        sections.push(
             self.section("本地插件", self.packs_section_body(cx))
                 .into_any_element(),
         );
@@ -10102,6 +10423,25 @@ fn agent_error_display(message: &str) -> String {
     }
 }
 
+/// User-facing guidance for local enhancement failures (M4-02).
+fn upscale_error_display(message: &str) -> String {
+    if message.contains("quarantined") {
+        "本地放大/降噪插件已隔离（连续崩溃），可运行 `peekaboo pack reset upscale` 后重试。"
+            .to_string()
+    } else if message.contains("is not installed") {
+        "未配置本地放大/降噪后端。运行 `bash packs/upscale/build.sh` 或设置 PEEKABOO_UPSCALE_BIN，不联网、不下载模型。"
+            .to_string()
+    } else if message.contains("missing or not executable") {
+        "本地放大/降噪后端不存在或不可执行，请检查 PEEKABOO_UPSCALE_BIN 路径后重试。".to_string()
+    } else if message.contains("timed out") {
+        "本地放大/降噪超时，已终止后端进程；原图和画布未改动。".to_string()
+    } else if message.contains("cancelled") {
+        "已取消本地放大/降噪；原图和画布未改动。".to_string()
+    } else {
+        message.to_string()
+    }
+}
+
 fn focusable_action(
     el: gpui::Stateful<gpui::Div>,
     tab_stop: bool,
@@ -10400,6 +10740,26 @@ mod tests {
         assert_eq!(
             agent_error_display("invalid edit plan: bad op"),
             "invalid edit plan: bad op"
+        );
+    }
+
+    #[test]
+    fn upscale_error_display_is_user_friendly() {
+        assert!(
+            upscale_error_display("local enhancement backend 'upscale' is not installed")
+                .contains("packs/upscale/build.sh")
+        );
+        assert!(
+            upscale_error_display("upscale quarantined: crashed 3 times")
+                .contains("pack reset upscale")
+        );
+        assert!(
+            upscale_error_display("enhancement timed out after 180000 ms")
+                .contains("原图和画布未改动")
+        );
+        assert_eq!(
+            upscale_error_display("custom backend error"),
+            "custom backend error"
         );
     }
 
