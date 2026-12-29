@@ -475,11 +475,22 @@ python3 benches/large_image.py --gui-binary target/release/peekaboo-gui --runs 3
 | GUI pan frame (300 %, 981 frames) | p95 **5.33 ms**, p99 **6.06 ms**; render p95 1.65 ms, upload p95 3.92 ms, interval p95 13.07 / p99 16.67 ms, hitches 0 | ≤ 16 ms p95 (ADR 0001) | PASS (`gate_pass: true`) |
 | GUI zoom frame (anchored, 842 frames) | p95 **11.94 ms**, p99 **12.69 ms**; render p95 8.61 ms, upload p95 3.34 ms, interval p95 14.62 / p99 17.61 ms, hitches 0 | ≤ 16 ms p95 (ADR 0001) | PASS (`gate_pass: true`) |
 
-Windows (`windows-latest` CI) — pending the first CI run of the new `BENCH-05` step
-(`benches/large_image.py --gui-binary target\release\peekaboo-gui.exe --runs 3 --secs 3`),
-which records cold first frame, core peak RSS, GUI first pixel / peak working set and pan /
-zoom frame p95/p99 into `target/fixtures/bench-05-windows.json`; the measured row will be
-filled from that run (no Windows number is estimated on this macOS host).
+Windows (`windows-latest` CI, Windows Server 2025, commit `c8883c9`) — measured by the
+`BENCH-05` CI step (`python3 benches/large_image.py --gui-binary target\release\peekaboo-gui.exe
+--runs 3 --secs 3`), raw JSON:
+[benchmarks/bench-05-windows.json](benchmarks/bench-05-windows.json).
+
+| Metric (12000×9000 = 108 MP) | Measured | Gate / budget | Verdict |
+| --- | --- | --- | --- |
+| Core cold first frame (`ingest_first_frame`, 3 fresh-cache runs) | **869.63 ms** median (861.22–873.52 ms) | reported | — |
+| Core tile preparation (`IngestCache::prepare`) | **766.32 ms** | one-time open cost, not a frame gate | reported |
+| Core peak working set (whole headless harness, `mem.ps1`) | **43.25 MB** | default profile total 140 MB | PASS |
+| Core pan render (300 %, 3250 steps) | p50 **0.88 ms** / p95 **1.17 ms** / p99 **1.46 ms** | ≤ 16 ms p95 | PASS |
+| Core zoom render (anchored, 250 steps, 142 overview steps) | p50 **15.96 ms** / p95 **16.57 ms** / p99 **18.40 ms** | ≤ 16 ms p95 | **MISS** (render only) |
+| GUI first pixel (prepared 12000×9000, 3 runs) | **109.9 ms** (milestone complete) | 50 MP reference ≤ 800 ms | PASS |
+| GUI peak working set (prepared 12000×9000, 3 runs) | **65.84 MB** | default profile total 140 MB / 50 MP ≤ 160 MB gate | PASS |
+| GUI pan frame (300 %, 329 frames, 3 runs) | p95 **3.50 ms**, p99 **4.01 ms**; render p95 0.84 ms, upload p95 2.83 ms, interval p95 47.49 / p99 50.17 ms, hitches 28 | ≤ 16 ms p95 (ADR 0001) | PASS (`gate_pass: true`) |
+| GUI zoom frame (anchored, 267 frames, 3 runs) | p95 **25.0 ms**, p99 **25.0 ms**; render p95 23.01 ms, upload p95 14.98 ms, interval p95 40.65 / p99 62.62 ms, hitches 9 | ≤ 16 ms p95 (ADR 0001) | **MISS** (`gate_pass: false`, recorded) |
 
 Resample-quality regression: the test
 `peekaboo_core::resample_quality::downscaled_preview_matches_box_and_lanczos_references_and_rejects_point_sampling`
@@ -501,6 +512,16 @@ here and the figure is not an isolated-host ceiling. Per ADR 0002 trigger 3 (> 1
 source class), tile build is a one-time 0.58–1.99 s cold-open cost and pan / zoom frame p95
 stay at 5.33 / 11.94 ms, so the tile-build-dominates trigger is **not** fired; the footprint
 miss is recorded for the ADR 0001 / INF-11 review without changing the decision.
+
+Windows CI result: the `windows-latest` job stays within the headless (43.25 MB) and GUI
+(65.84 MB) working-set budgets and passes the pan gate (3.50 ms p95, `gate_pass: true`), but
+the anchored zoom frame on the 108 MP prepared fixture **misses** the ≤ 16 ms gate at
+**25.0 ms p95 / p99** (`gate_pass: false`; render p95 23.01 ms, upload p95 14.98 ms, core
+zoom render p95 16.57 ms). The miss is recorded without moving the gate and is fed into the
+INF-11 revisit trigger: the identical p95/p99 value of 25.0 ms coincides with the shared
+runner's frame pacing (interval p95 40.65 ms), and there is no physical Windows reference
+machine zoom number yet, so this is an open Windows zoom-cost signal rather than a closed
+regression.
 
 ### CI enforcement
 

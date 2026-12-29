@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "requirement": "BENCH-05",
+  "date_utc": "2026-12-29T07:41:54Z",
+  "commit": "c8883c9",
+  "platform": "Windows 2025Server (AMD64)",
+  "fixture": {
+    "path": "D:\\a\\peekaboo\\peekaboo\\target\\fixtures\\12000x9000.png",
+    "width": 12000,
+    "height": 9000,
+    "megapixels": 108.0,
+    "bytes": 12272868
+  },
+  "core": {
+    "cold_first_frame_ms": {
+      "median": 869.626,
+      "runs": [
+        873.52,
+        861.223,
+        869.626
+      ]
+    },
+    "framebuffer": [
+      2880,
+      1712
+    ],
+    "image": [
+      12000,
+      9000
+    ],
+    "megapixels": 108.0,
+    "mode": "core-large-image",
+    "overview": [
+      1024,
+      768
+    ],
+    "pan": {
+      "max_resident_tiles": 4,
+      "overview_steps": 0,
+      "render_max_ms": 4.061,
+      "render_p50_ms": 0.879,
+      "render_p95_ms": 1.165,
+      "render_p99_ms": 1.462,
+      "steps": 3250
+    },
+    "prepare_ms": 766.319,
+    "preview": [
+      1024,
+      768
+    ],
+    "profile": "default",
+    "requirement": "BENCH-05",
+    "runs": 3,
+    "scale_factor": 2.0,
+    "schema_version": 1,
+    "secs": 3,
+    "source": "D:\\a\\peekaboo\\peekaboo\\target\\fixtures\\12000x9000.png",
+    "source_bytes": 12272868,
+    "tile_grid": [
+      24,
+      18
+    ],
+    "zoom": {
+      "max_resident_tiles": 22,
+      "overview_steps": 142,
+      "render_max_ms": 18.688,
+      "render_p50_ms": 15.964,
+      "render_p95_ms": 16.571,
+      "render_p99_ms": 18.403,
+      "steps": 250
+    },
+    "peak_rss_mb": 43.25,
+    "peak_rss_metric": "peak working set",
+    "command": "& 'D:\\a\\peekaboo\\peekaboo\\benches\\mem.ps1' -Binary 'D:\\a\\peekaboo\\peekaboo\\target\\release\\examples\\bench_large.exe' -Runs 1 -ProgramArgs @('D:\\a\\peekaboo\\peekaboo\\target\\fixtures\\12000x9000.png','--runs','3','--secs','3','--out','C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\peekaboo-large-ox4r6q4n\\core.json')"
+  },
+  "gui": {
+    "prepared_dir": "D:\\a\\peekaboo\\peekaboo\\target\\fixtures\\prepared12000x9000",
+    "startup": {
+      "milestone_complete": true,
+      "first_pixel_ms_median": 109.9,
+      "visible_ms_median": 79.1,
+      "steady_mb": 65.84,
+      "peak_mb": 65.84,
+      "metric": "peak_working_set_mb"
+    },
+    "pan": {
+      "schema_version": 1,
+      "mode": "synthetic-pan-300pct",
+      "coalescing": "enabled",
+      "platform": "Windows-2025Server-10.0.26100-SP0",
+      "binary": "D:\\a\\peekaboo\\peekaboo\\target\\release\\peekaboo-gui.exe",
+      "fixture": "D:\\a\\peekaboo\\peekaboo\\target\\fixtures\\prepared12000x9000",
+      "runs": 3,
+      "secs": 3,
+      "window_bounds": null,
+      "framebuffer": [
+        1028,
+        639
+      ],
+      "zoom_percent": 306,
+      "median_alloc_bytes_per_sec": 54213789.0,
+      "median_uploaded_bytes_per_sec": 54213789.0,
+      "median_dirty_bytes_per_sec": 54213789.0,
+      "median_frame_p95_ms": 3.5,
+      "median_render_p95_ms": 0.84,
+      "median_upload_p95_ms": 2.83,
+      "median_interval_p95_ms": 47.49,
+      "median_frame_p99_ms": 4.01,
+      "median_render_p99_ms": 0.94,
+      "median_upload_p99_ms": 2.85,
+      "median_interval_p99_ms": 50.17,
+      "hitch_count": 28,
+      "hitch_threshold_ms": 33.0,
+      "total_frames": 329,
+      "total_deferred_frames": 142,
+      "coalesced_fraction": 0.4316,
+      "gate_max_frame_p95_ms": 16.0,
+      "gate_pass": true,
+      "command": "C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\python3.exe D:\\a\\peekaboo\\peekaboo\\benches\\frame.py --binary D:\\a\\peekaboo\\peekaboo\\target\\release\\peekaboo-gui.exe --cache-dir D:\\a\\peekaboo\\peekaboo\\target\\fixtures\\prepared12000x9000 --mode pan --runs 3 --secs 3 --gate --out C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\peekaboo-large-ox4r6q4n\\frame-pan.json"
+    },
+    "zoom": {
+      "schema_version": 1,
+      "mode": "synthetic-zoom-anchored",
+      "coalescing": "enabled",
+      "platform": "Windows-2025Server-10.0.26100-SP0",
+      "binary": "D:\\a\\peekaboo\\peekaboo\\target\\release\\peekaboo-gui.exe",
+      "fixture": "D:\\a\\peekaboo\\peekaboo\\target\\fixtures\\prepared12000x9000",
+      "runs": 3,
+      "secs": 3,
+      "window_bounds": null,
+      "framebuffer": [
+        1028,
+        639
+      ],
+      "zoom_percent": 50,
+      "median_alloc_bytes_per_sec": 41867901.0,
+      "median_uploaded_bytes_per_sec": 41867901.0,
+      "median_dirty_bytes_per_sec": 41867901.0,
+      "median_frame_p95_ms": 25.0,
+      "median_render_p95_ms": 23.01,
+      "median_upload_p95_ms": 14.98,
+      "median_interval_p95_ms": 40.65,
+      "median_frame_p99_ms": 25.0,
+      "median_render_p99_ms": 23.01,
+      "median_upload_p99_ms": 14.98,
+      "median_interval_p99_ms": 62.62,
+      "hitch_count": 9,
+      "hitch_threshold_ms": 33.0,
+      "total_frames": 267,
+      "total_deferred_frames": 126,
+      "coalesced_fraction": 0.4719,
+      "gate_max_frame_p95_ms": 16.0,
+      "gate_pass": false,
+      "command": "C:\\hostedtoolcache\\windows\\Python\\3.12.10\\x64\\python3.exe D:\\a\\peekaboo\\peekaboo\\benches\\frame.py --binary D:\\a\\peekaboo\\peekaboo\\target\\release\\peekaboo-gui.exe --cache-dir D:\\a\\peekaboo\\peekaboo\\target\\fixtures\\prepared12000x9000 --mode zoom --runs 3 --secs 3 --gate --out C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\peekaboo-large-ox4r6q4n\\frame-zoom.json"
+    }
+  }
+}
