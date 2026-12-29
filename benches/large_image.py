@@ -90,6 +90,10 @@ def ensure_prepared(path: Path) -> Path:
     return path
 
 
+def _ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
 def run_core(example: Path, fixture: Path, runs: int, secs: int, tmp: Path, system: str) -> dict:
     core_out = tmp / "core.json"
     program_args = [
@@ -105,7 +109,15 @@ def run_core(example: Path, fixture: Path, runs: int, secs: int, tmp: Path, syst
         cmd = ["bash", str(BENCHES / "mem.sh"), "--runs", "1", str(example), *program_args]
         metric = "maximum resident set size"
     elif system == "Windows":
-        cmd = ["pwsh", str(BENCHES / "mem.ps1"), "-Binary", str(example), "-Runs", "1", *program_args]
+        # PowerShell parameter names are case-insensitive and accept a `--` prefix, so a
+        # bare `--runs` would be bound to mem.ps1's own `-Runs` parameter. Pass the
+        # harness flags as an explicit string array through `-ProgramArgs` instead.
+        program_array = ",".join(_ps_quote(arg) for arg in program_args)
+        script = (
+            f"& {_ps_quote(str(BENCHES / 'mem.ps1'))} -Binary {_ps_quote(str(example))} "
+            f"-Runs 1 -ProgramArgs @({program_array})"
+        )
+        cmd = ["pwsh", "-NoProfile", "-Command", script]
         metric = "peak working set"
     else:
         raise SystemExit(f"unsupported platform for core benchmark: {system}")
@@ -116,7 +128,7 @@ def run_core(example: Path, fixture: Path, runs: int, secs: int, tmp: Path, syst
     report = json.loads(core_out.read_text(encoding="utf-8"))
     report["peak_rss_mb"] = summary.get("peak_rss_mb_median")
     report["peak_rss_metric"] = metric
-    report["command"] = " ".join(cmd)
+    report["command"] = " ".join(cmd) if system != "Windows" else script
     return report
 
 
