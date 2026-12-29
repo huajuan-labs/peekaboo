@@ -824,6 +824,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn find_binary_prefers_env_then_newest_pack_then_path() {
         let dir = temp_dir("find");
