@@ -201,8 +201,10 @@ fn nearest_downscale(rgba: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Vec<u8> {
 fn mean_abs_error(a: &[u8], b: &[u8]) -> f64 {
     assert_eq!(a.len(), b.len());
     let total: u64 = a
-        .chunks_exact(4)
-        .zip(b.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0.iter())
         .map(|(pa, pb)| {
             (0..3)
                 .map(|c| u64::from(pa[c].abs_diff(pb[c])))
@@ -213,8 +215,10 @@ fn mean_abs_error(a: &[u8], b: &[u8]) -> f64 {
 }
 
 fn max_abs_error(a: &[u8], b: &[u8]) -> u8 {
-    a.chunks_exact(4)
-        .zip(b.chunks_exact(4))
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0.iter())
         .flat_map(|(pa, pb)| (0..3).map(move |c| pa[c].abs_diff(pb[c])))
         .max()
         .unwrap_or(0)
@@ -222,8 +226,10 @@ fn max_abs_error(a: &[u8], b: &[u8]) -> u8 {
 
 fn psnr(a: &[u8], b: &[u8]) -> f64 {
     let mse: f64 = a
-        .chunks_exact(4)
-        .zip(b.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0.iter())
         .map(|(pa, pb)| {
             (0..3)
                 .map(|c| {
