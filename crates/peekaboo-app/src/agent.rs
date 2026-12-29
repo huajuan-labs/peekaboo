@@ -547,8 +547,10 @@ fn join_reader<R: Send + Default + 'static>(reader: Option<std::thread::JoinHand
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::UNIX_EPOCH;
 
+    #[cfg(unix)]
     fn temp_dir(tag: &str) -> PathBuf {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)

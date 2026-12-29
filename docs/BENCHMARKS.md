@@ -687,6 +687,18 @@ On-demand, single-image run of `packs/upscale/peekaboo-upscale.swift` (built wit
 
 These are single-run timings for the bundled CPU sidecar, not a controlled A/B or a claim about learned AI super-resolution; a user-supplied backend may report `gpu: true` and its own wall time. The viewer does not gate on enhancement time and never runs this work on live frames.
 
+### M4-03 first successful background-removal run (2026-12-29, macOS 27.0.1 Apple M4, CPU Vision sidecar)
+
+On-demand, single-image run of `packs/bgremove/peekaboo-bgremove.swift` (built with `swiftc -O`) on a deterministic 256×192 RGBA8 PNG generated locally; each background fill was invoked once with one line-JSON request. Backend reported `gpu: false` (`VNGeneratePersonSegmentationRequest.usesCPUOnly = true`) in every run.
+
+| Background | Input | Output | Wall time | GPU reported |
+| --- | --- | --- | --- | --- |
+| `transparent` | 256×192, 1,484 B | 256×192 RGBA, 1,050 B | **471 ms** | `false` |
+| `white` | 256×192, 1,484 B | 256×192 RGBA, 1,595 B | **222 ms** | `false` |
+| `black` | 256×192, 1,484 B | 256×192 RGBA, 1,362 B | **231 ms** | `false` |
+
+The synthetic test image is a circle and a rectangle, not a person, so Vision's person segmentation produced an almost empty mask (max alpha 2/255); these numbers therefore validate the protocol, PNG compositing and wall time only, **not** segmentation accuracy on real portraits. They are single-run timings, not a controlled A/B or a claim about general object matting. The viewer never runs this work on live frames.
+
 ## Publishing numbers
 
 1. Record platform, commit, build profile and the exact command.

@@ -14,6 +14,7 @@
 mod agent;
 mod animation;
 mod assoc_handoff;
+mod bgremove;
 mod browse_wall;
 mod canvas_layout;
 mod codec_bridge;

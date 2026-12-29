@@ -32,6 +32,7 @@ use peekaboo_core::{
 
 use crate::agent::{self, AgentRequest, EditPlan, PlanAction};
 use crate::animation::{AnimationState, FrameCache, MAX_CACHED_FRAMES, PLAYBACK_INTERVAL_MS};
+use crate::bgremove::{self, BackgroundFill, BgRemoveMetrics, BgRemoveRequest};
 use crate::browse_wall::{
     BrowseWall, WALL_CELL_H, WALL_CELL_W, WALL_PREVIEW_PX, WALL_THUMB_BUDGET, WALL_THUMB_PX,
     WallRelease, enrich_paths,
@@ -291,6 +292,17 @@ enum UpscalePanelState {
     Ready {
         output: PathBuf,
         metrics: UpscaleMetrics,
+    },
+    Error(String),
+}
+
+/// State of one on-demand background removal run (M4-03).
+enum BgRemovePanelState {
+    Idle,
+    Running(Arc<RetouchControl>),
+    Ready {
+        output: PathBuf,
+        metrics: BgRemoveMetrics,
     },
     Error(String),
 }
@@ -597,6 +609,10 @@ struct ShellView {
     upscale: UpscalePanelState,
     upscale_epoch: u64,
     upscale_mode: UpscaleMode,
+    /// On-demand background removal panel state (M4-03).
+    bgremove: BgRemovePanelState,
+    bgremove_epoch: u64,
+    bgremove_fill: BackgroundFill,
     /// Left source-navigation folder tree (BRW-02); `None` until a folder is open.
     source_tree: Option<SourceTree>,
     /// Whether the left source tree panel is shown; part of workspace presets.
@@ -796,6 +812,9 @@ impl ShellView {
             upscale: UpscalePanelState::Idle,
             upscale_epoch: 0,
             upscale_mode: UpscaleMode::Denoise,
+            bgremove: BgRemovePanelState::Idle,
+            bgremove_epoch: 0,
+            bgremove_fill: BackgroundFill::Transparent,
             source_tree: None,
             tree_visible: false,
             wall: BrowseWall::from_items(
@@ -2574,6 +2593,16 @@ impl ShellView {
         }
         self.upscale_epoch = self.upscale_epoch.wrapping_add(1);
         self.upscale = UpscalePanelState::Idle;
+        self.reset_bgremove();
+    }
+
+    /// Cancels any in-flight background removal run and resets the panel.
+    fn reset_bgremove(&mut self) {
+        if let BgRemovePanelState::Running(control) = &self.bgremove {
+            control.cancel();
+        }
+        self.bgremove_epoch = self.bgremove_epoch.wrapping_add(1);
+        self.bgremove = BgRemovePanelState::Idle;
     }
 
     /// Runs the local OCR pack on the current image on the background executor.
@@ -2956,6 +2985,98 @@ impl ShellView {
         }
         self.upscale_epoch = self.upscale_epoch.wrapping_add(1);
         self.upscale = UpscalePanelState::Idle;
+        cx.notify();
+    }
+
+    /// Selects what replaces the removed background (M4-03).
+    fn set_bgremove_fill(&mut self, fill: BackgroundFill, cx: &mut Context<Self>) {
+        if matches!(self.bgremove, BgRemovePanelState::Running(_)) {
+            return;
+        }
+        self.bgremove_fill = fill;
+        cx.notify();
+    }
+
+    /// Runs the local background removal backend on demand; never live per-frame (M4-03).
+    fn start_bgremove(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.bgremove, BgRemovePanelState::Running(_)) {
+            return;
+        }
+        let Some(info) = self.state.info.as_ref() else {
+            return;
+        };
+        let image = PathBuf::from(&info.path);
+        let output = match BgRemoveRequest::unique_output(&image, self.bgremove_fill) {
+            Ok(output) => output,
+            Err(err) => {
+                self.bgremove = BgRemovePanelState::Error(err);
+                cx.notify();
+                return;
+            }
+        };
+        let request =
+            BgRemoveRequest::new(image, output, self.bgremove_fill, info.width, info.height);
+        if let Err(err) = bgremove::validate_request(&request) {
+            self.bgremove = BgRemovePanelState::Error(err);
+            cx.notify();
+            return;
+        }
+        self.bgremove_epoch = self.bgremove_epoch.wrapping_add(1);
+        let epoch = self.bgremove_epoch;
+        let control = Arc::new(RetouchControl::new());
+        self.bgremove = BgRemovePanelState::Running(Arc::clone(&control));
+        cx.notify();
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(bgremove::PROGRESS_POLL_MS))
+                    .await;
+                let active = this
+                    .update(cx, |view, cx| {
+                        if view.bgremove_epoch != epoch
+                            || !matches!(view.bgremove, BgRemovePanelState::Running(_))
+                        {
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+            }
+        });
+        poll.detach();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    bgremove::run_bgremove(&request, bgremove::BGREMOVE_TIMEOUT, control.as_ref())
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.bgremove_epoch != epoch {
+                    return;
+                }
+                view.bgremove = match result {
+                    Ok((output, metrics)) => BgRemovePanelState::Ready { output, metrics },
+                    Err(err) => BgRemovePanelState::Error(err),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Cancels an in-flight background removal run.
+    fn cancel_bgremove(&mut self, cx: &mut Context<Self>) {
+        if let BgRemovePanelState::Running(control) = &self.bgremove {
+            control.cancel();
+        }
+        self.bgremove_epoch = self.bgremove_epoch.wrapping_add(1);
+        self.bgremove = BgRemovePanelState::Idle;
         cx.notify();
     }
 
@@ -7447,6 +7568,186 @@ impl ShellView {
         body.into_any_element()
     }
 
+    /// On-demand background removal controls (M4-03): transparent / white / black
+    /// replacement via a separate local process; progress, cancel and a new PNG output only.
+    fn bgremove_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_image = self.state.info.is_some();
+        let running = matches!(self.bgremove, BgRemovePanelState::Running(_));
+        let quarantine = bgremove::bgremove_quarantine_reason();
+        let backend = bgremove::find_bgremove_binary();
+        let ready = backend.is_some() && quarantine.is_none();
+
+        let mut fills = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_1))
+            .items_center();
+        for fill in [
+            BackgroundFill::Transparent,
+            BackgroundFill::White,
+            BackgroundFill::Black,
+        ] {
+            let selected = self.bgremove_fill == fill;
+            let label = if selected {
+                format!("● {}", fill.label())
+            } else {
+                fill.label().to_string()
+            };
+            fills = fills.child(self.sidebar_action(
+                match fill {
+                    BackgroundFill::Transparent => "bgremove-fill-transparent",
+                    BackgroundFill::White => "bgremove-fill-white",
+                    BackgroundFill::Black => "bgremove-fill-black",
+                },
+                label,
+                !running,
+                cx,
+                move |this, _window, cx| this.set_bgremove_fill(fill, cx),
+            ));
+        }
+
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .items_center()
+            .child(self.sidebar_action(
+                "bgremove-run",
+                if running {
+                    "处理中…"
+                } else {
+                    "去除背景"
+                },
+                has_image && !running && ready,
+                cx,
+                |this, _window, cx| this.start_bgremove(cx),
+            ));
+        if running {
+            controls = controls.child(self.sidebar_action(
+                "bgremove-cancel",
+                "取消",
+                true,
+                cx,
+                |this, _window, cx| this.cancel_bgremove(cx),
+            ));
+        }
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(fills)
+            .child(controls);
+
+        if !has_image {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
+                    .child("未打开图片"),
+            );
+        } else if let Some(reason) = &quarantine {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.status_warn))
+                            .child("本地去除背景插件已隔离（连续崩溃）"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
+                            .child(reason.clone()),
+                    ),
+            );
+        } else if !ready {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_secondary))
+                            .child("未配置本地去除背景后端 · 不联网、不下载模型"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
+                            .child(format!(
+                                "运行 bash packs/bgremove/build.sh，或设置 PEEKABOO_BGREMOVE_BIN（参见 {}）",
+                                bgremove::BGREMOVE_INSTALL_HINT
+                            )),
+                    ),
+            );
+        } else {
+            match &self.bgremove {
+                BgRemovePanelState::Idle => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_tertiary))
+                            .child("按需单张处理 · 不承诺实时逐帧抠图；结果另存新 PNG"),
+                    );
+                }
+                BgRemovePanelState::Running(control) => {
+                    let (percent, stage) = control.snapshot();
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_secondary))
+                            .child(if stage.is_empty() {
+                                format!("本地后端处理中… {percent}%")
+                            } else {
+                                format!("本地后端处理中… {percent}% · {stage}")
+                            }),
+                    );
+                }
+                BgRemovePanelState::Ready { output, metrics } => {
+                    let open_target = output.clone();
+                    body = body
+                        .child(
+                            div()
+                                .text_size(px(theme::TYPE_CAPTION))
+                                .text_color(rgb(self.palette.status_ok))
+                                .child(format!(
+                                    "已生成 {}（{} ms · {}）",
+                                    output
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| output.display().to_string()),
+                                    metrics.wall_ms,
+                                    if metrics.gpu { "GPU" } else { "CPU" }
+                                )),
+                        )
+                        .child(self.sidebar_action(
+                            "bgremove-open-result",
+                            "打开结果",
+                            true,
+                            cx,
+                            move |this, _window, cx| this.request_open(open_target.clone(), cx),
+                        ));
+                }
+                BgRemovePanelState::Error(message) => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.status_warn))
+                            .child(bgremove_error_display(message)),
+                    );
+                }
+            }
+        }
+        body.into_any_element()
+    }
+
     /// User-facing guidance when the optional OCR sidecar pack is missing. Instead of
     /// dumping a bare shell command into a tiny caption, explains that viewing is
     /// unaffected and offers a one-click copy of the source build command.
@@ -9242,6 +9543,10 @@ impl ShellView {
                 .into_any_element(),
         );
         sections.push(
+            self.section("去除背景", self.bgremove_section_body(cx))
+                .into_any_element(),
+        );
+        sections.push(
             self.section("本地插件", self.packs_section_body(cx))
                 .into_any_element(),
         );
@@ -10423,6 +10728,25 @@ fn agent_error_display(message: &str) -> String {
     }
 }
 
+/// User-facing guidance for local background removal failures (M4-03).
+fn bgremove_error_display(message: &str) -> String {
+    if message.contains("quarantined") {
+        "本地去除背景插件已隔离（连续崩溃），可运行 `peekaboo pack reset bgremove` 后重试。"
+            .to_string()
+    } else if message.contains("is not installed") {
+        "未配置本地去除背景后端。运行 `bash packs/bgremove/build.sh` 或设置 PEEKABOO_BGREMOVE_BIN，不联网、不下载模型。"
+            .to_string()
+    } else if message.contains("missing or not executable") {
+        "本地去除背景后端不存在或不可执行，请检查 PEEKABOO_BGREMOVE_BIN 路径后重试。".to_string()
+    } else if message.contains("timed out") {
+        "本地去除背景超时，已终止后端进程；原图和画布未改动。".to_string()
+    } else if message.contains("cancelled") {
+        "已取消本地去除背景；原图和画布未改动。".to_string()
+    } else {
+        message.to_string()
+    }
+}
+
 /// User-facing guidance for local enhancement failures (M4-02).
 fn upscale_error_display(message: &str) -> String {
     if message.contains("quarantined") {
@@ -10740,6 +11064,26 @@ mod tests {
         assert_eq!(
             agent_error_display("invalid edit plan: bad op"),
             "invalid edit plan: bad op"
+        );
+    }
+
+    #[test]
+    fn bgremove_error_display_is_user_friendly() {
+        assert!(
+            bgremove_error_display("local background removal backend 'bgremove' is not installed")
+                .contains("packs/bgremove/build.sh")
+        );
+        assert!(
+            bgremove_error_display("bgremove quarantined: crashed 3 times")
+                .contains("pack reset bgremove")
+        );
+        assert!(
+            bgremove_error_display("background removal timed out after 180000 ms")
+                .contains("原图和画布未改动")
+        );
+        assert_eq!(
+            bgremove_error_display("custom backend error"),
+            "custom backend error"
         );
     }
 

@@ -141,6 +141,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 | [docs/RETOUCH.md](docs/RETOUCH.md) | local AI retouch line-JSON protocol, backend setup, cancellation and output safety |
 | [docs/AGENT-EDIT.md](docs/AGENT-EDIT.md) | local AI chat-edit agent plan protocol, validation, undo and offline default |
 | [docs/UPSCALE.md](docs/UPSCALE.md) | on-demand upscale / denoise / deblur sidecar protocol and output guarantees |
+| [docs/BG-REMOVE.md](docs/BG-REMOVE.md) | on-demand background removal sidecar protocol, fill options and output guarantees |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | artifacts, signing, package managers, release checklist |
 | [dev-loop/README.md](dev-loop/README.md) | requirement backlog, iteration protocol, `dev_loop.py` commands |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | hard rules and PR workflow |
@@ -157,7 +158,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 | M1 | GPUI shell + software tile renderer, quota manager, file association | **in progress** — macOS and Windows shells (M1-16), gestures, file associations, theme generation, arbitrary-image ingest (M1-18) and streaming pixel commands + quota reservations (M1-19) landed, and EXIF orientation is normalised (M1-20); Linux GUI uses x11/wayland GPUI backend (M1-17) |
 | M2 | CLI + MCP server and agent-native tooling | **in progress** — JSON CLI (including `view`, `exif`, `formats`, `index`, `cache`, `collection`), MCP stdio server (11 read-only + 8 opt-in write tools) and streaming JPEG decode landed |
 | M3 | Batch convert/rename, EXIF, histogram, format support | **in progress** — batch dry-run/journal/resume, EXIF viewer, histogram, optional-format sniffing (`formats`), codec sidecar pack and logical grouping / virtual collections (IDX-04) landed; colour management and remaining packs open |
-| M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | **in progress** — pack lifecycle (M4-04), local macOS Vision and Windows OCR sidecars (M4-01/M4-05) and codec pack (M3-07) landed; upscale/cutout packs open |
+| M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | **in progress** — pack lifecycle (M4-04), local macOS Vision and Windows OCR sidecars (M4-01/M4-05), codec pack (M3-07), on-demand upscale/denoise/deblur (M4-02) and background removal (M4-03) landed; remaining optional packs open |
 
 Every roadmap item is tracked with acceptance criteria and verification commands in [`dev-loop/backlog.toml`](dev-loop/backlog.toml); `python3 dev-loop/dev_loop.py next` picks the next one.
 
