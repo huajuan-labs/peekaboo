@@ -524,6 +524,12 @@ struct ShellView {
     /// Source file currently being opened (prevents duplicate background work).
     opening_path: Option<PathBuf>,
     image: Option<Arc<RenderImage>>,
+    /// Bounded ring of recently replaced canvas images. GPUI 0.2.2's Windows
+    /// DirectX atlas takes an atlas texture slot out immediately on `drop_image`,
+    /// so releasing an image still referenced by a cached/pending scene can panic
+    /// in `directx_atlas.rs` `texture()`. Retiring a few generations keeps every
+    /// live scene's atlas index occupied while bounding GPU memory to 4 frames.
+    retired_images: VecDeque<Arc<RenderImage>>,
     /// Coalesces rapid dirty frames and records per-second upload/allocation bytes (M1-22).
     frames: FrameCoalescer,
     /// True while a deferred-upload notification timer is in flight.
@@ -751,6 +757,7 @@ impl ShellView {
             open_epoch: 0,
             opening_path: None,
             image: None,
+            retired_images: VecDeque::new(),
             frames: FrameCoalescer::default(),
             upload_flush_scheduled: false,
             bench: crate::BenchOptions::default(),
@@ -3388,9 +3395,16 @@ impl ShellView {
             }
         };
         let new_image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
-        // GPUI keeps one GPU texture per RenderImage id; drop the previous frame's entry.
+        // GPUI keeps one GPU texture per RenderImage id; retire older generations
+        // before dropping their atlas entries so a cached scene never sees a
+        // missing DirectX atlas slot.
         if let Some(old) = self.image.replace(new_image) {
-            let _ = window.drop_image(old);
+            self.retired_images.push_back(old);
+            while self.retired_images.len() > 4 {
+                if let Some(retired) = self.retired_images.pop_front() {
+                    let _ = window.drop_image(retired);
+                }
+            }
         }
         Some(UploadReport {
             alloc_bytes,
