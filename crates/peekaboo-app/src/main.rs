@@ -11,6 +11,7 @@
 // console-attached for logs. Piped stderr from `peekaboo view` still inherits handles.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod agent;
 mod animation;
 mod assoc_handoff;
 mod browse_wall;

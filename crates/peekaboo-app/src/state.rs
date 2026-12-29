@@ -2532,6 +2532,29 @@ impl ShellState {
         self.edit_adjust != DEFAULT_ADJUST || !self.edit_ops.is_empty()
     }
 
+    /// Applies one validated batch of edit ops as a single undoable step (PLUG-04).
+    ///
+    /// Rejects the whole batch if the combined stack would be invalid, leaving
+    /// the current canvas and edit history untouched.
+    pub fn push_edit_ops(&mut self, ops: Vec<EditOp>) -> Result<(), String> {
+        let Some(info) = self.info.as_ref() else {
+            return Err("未打开图片".to_string());
+        };
+        let mut combined = self.all_edit_ops();
+        combined.extend(ops.iter().cloned());
+        let mut stack = peekaboo_core::EditStack::new();
+        for op in combined {
+            stack.push(op);
+        }
+        stack
+            .validate(info.width, info.height)
+            .map_err(|err| format!("编辑方案无效：{err}"))?;
+        self.push_edit_history();
+        self.edit_ops.extend(ops);
+        self.mark_edits_changed();
+        Ok(())
+    }
+
     /// Full ordered op list for export: a single Adjust op (when non-neutral) followed by
     /// the crop/mosaic ops in the order they were added.
     pub fn all_edit_ops(&self) -> Vec<EditOp> {

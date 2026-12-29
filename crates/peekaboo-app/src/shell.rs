@@ -30,6 +30,7 @@ use peekaboo_core::{
     minimap_layout, read_exif,
 };
 
+use crate::agent::{self, AgentRequest, EditPlan, PlanAction};
 use crate::animation::{AnimationState, FrameCache, MAX_CACHED_FRAMES, PLAYBACK_INTERVAL_MS};
 use crate::browse_wall::{
     BrowseWall, WALL_CELL_H, WALL_CELL_W, WALL_PREVIEW_PX, WALL_THUMB_BUDGET, WALL_THUMB_PX,
@@ -271,6 +272,14 @@ enum RetouchPanelState {
     Idle,
     Running(Arc<RetouchControl>),
     Ready { output: PathBuf, bytes: u64 },
+    Error(String),
+}
+
+/// State of one local AI chat-edit plan (PLUG-04).
+enum AgentPanelState {
+    Idle,
+    Running(Arc<AtomicBool>),
+    Ready(EditPlan),
     Error(String),
 }
 
@@ -567,6 +576,11 @@ struct ShellView {
     retouch_mode: RetouchMode,
     retouch_prompt: String,
     retouch_prompt_focused: bool,
+    /// Local AI chat-edit agent state for the current image (PLUG-04).
+    agent: AgentPanelState,
+    agent_epoch: u64,
+    agent_instruction: String,
+    agent_instruction_focused: bool,
     /// Left source-navigation folder tree (BRW-02); `None` until a folder is open.
     source_tree: Option<SourceTree>,
     /// Whether the left source tree panel is shown; part of workspace presets.
@@ -759,6 +773,10 @@ impl ShellView {
             retouch_mode: RetouchMode::Erase,
             retouch_prompt: RetouchMode::Erase.default_prompt().to_string(),
             retouch_prompt_focused: false,
+            agent: AgentPanelState::Idle,
+            agent_epoch: 0,
+            agent_instruction: String::new(),
+            agent_instruction_focused: false,
             source_tree: None,
             tree_visible: false,
             wall: BrowseWall::from_items(
@@ -2516,6 +2534,17 @@ impl ShellView {
         self.retouch_epoch = self.retouch_epoch.wrapping_add(1);
         self.retouch = RetouchPanelState::Idle;
         self.retouch_prompt_focused = false;
+        self.reset_agent();
+    }
+
+    /// Cancels any in-flight chat-edit plan and resets the panel for a new image.
+    fn reset_agent(&mut self) {
+        if let AgentPanelState::Running(cancel) = &self.agent {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.agent_epoch = self.agent_epoch.wrapping_add(1);
+        self.agent = AgentPanelState::Idle;
+        self.agent_instruction_focused = false;
     }
 
     /// Runs the local OCR pack on the current image on the background executor.
@@ -2694,6 +2723,118 @@ impl ShellView {
         }
         self.retouch_epoch = self.retouch_epoch.wrapping_add(1);
         self.retouch = RetouchPanelState::Idle;
+        cx.notify();
+    }
+
+    /// Appends one character to the chat-edit instruction (bounded, no newlines).
+    fn push_agent_instruction_char(&mut self, ch: char, cx: &mut Context<Self>) {
+        if ch.is_control() || self.agent_instruction.chars().count() >= agent::MAX_INSTRUCTION_LEN {
+            return;
+        }
+        self.agent_instruction.push(ch);
+        cx.notify();
+    }
+
+    /// Removes the last character from the chat-edit instruction.
+    fn pop_agent_instruction_char(&mut self, cx: &mut Context<Self>) {
+        if self.agent_instruction.pop().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Asks a user-supplied local agent for a structured edit plan (PLUG-04).
+    fn start_agent(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.agent, AgentPanelState::Running(_)) {
+            return;
+        }
+        let Some(info) = self.state.info.as_ref() else {
+            return;
+        };
+        let instruction = self.agent_instruction.trim().to_string();
+        if instruction.is_empty() {
+            self.agent = AgentPanelState::Error("请输入改图指令".to_string());
+            cx.notify();
+            return;
+        }
+        let request = AgentRequest::new(
+            instruction,
+            PathBuf::from(&info.path),
+            info.width,
+            info.height,
+            self.state
+                .view_selection()
+                .map(|rect| [rect.x, rect.y, rect.w, rect.h]),
+            self.state.all_edit_ops(),
+        );
+        self.agent_epoch = self.agent_epoch.wrapping_add(1);
+        let epoch = self.agent_epoch;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.agent = AgentPanelState::Running(Arc::clone(&cancel));
+        self.agent_instruction_focused = false;
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let result =
+                cx.background_executor()
+                    .spawn(async move {
+                        agent::run_agent(&request, agent::AGENT_TIMEOUT, cancel.as_ref())
+                    })
+                    .await;
+            this.update(cx, |view, cx| {
+                if view.agent_epoch != epoch {
+                    return;
+                }
+                view.agent = match result {
+                    Ok(plan) => AgentPanelState::Ready(plan),
+                    Err(err) => AgentPanelState::Error(err),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Cancels an in-flight local agent request.
+    fn cancel_agent(&mut self, cx: &mut Context<Self>) {
+        if let AgentPanelState::Running(cancel) = &self.agent {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.agent_epoch = self.agent_epoch.wrapping_add(1);
+        self.agent = AgentPanelState::Idle;
+        cx.notify();
+    }
+
+    /// Applies a validated edit plan as a single undoable step; retouch actions
+    /// are staged into the retouch panel for an explicit second user action.
+    fn apply_agent_plan(&mut self, cx: &mut Context<Self>) {
+        let AgentPanelState::Ready(plan) = &self.agent else {
+            return;
+        };
+        let mut core_ops = Vec::new();
+        let mut staged_retouch: Option<(crate::retouch::RetouchMode, String)> = None;
+        for action in &plan.actions {
+            match action {
+                PlanAction::Core(op) => core_ops.push(*op),
+                PlanAction::Retouch { mode, prompt } => {
+                    if staged_retouch.is_none() {
+                        staged_retouch = Some((*mode, prompt.clone()));
+                    }
+                }
+            }
+        }
+        if !core_ops.is_empty()
+            && let Err(err) = self.state.push_edit_ops(core_ops)
+        {
+            self.agent = AgentPanelState::Error(err);
+            cx.notify();
+            return;
+        }
+        if let Some((mode, prompt)) = staged_retouch {
+            self.retouch_mode = mode;
+            self.retouch_prompt = prompt;
+            self.retouch = RetouchPanelState::Idle;
+        }
+        self.agent = AgentPanelState::Idle;
         cx.notify();
     }
 
@@ -4154,6 +4295,29 @@ impl ShellView {
                     .and_then(|s| s.chars().next())
             {
                 self.push_retouch_prompt_char(ch, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if self.agent_instruction_focused {
+            if event.keystroke.key == "escape" || event.keystroke.key == "enter" {
+                self.agent_instruction_focused = false;
+                cx.stop_propagation();
+                return;
+            }
+            if bare_mods && event.keystroke.key == "backspace" {
+                self.pop_agent_instruction_char(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if bare_mods
+                && let Some(ch) = event
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .and_then(|s| s.chars().next())
+            {
+                self.push_agent_instruction_char(ch, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -6776,6 +6940,196 @@ impl ShellView {
         body.into_any_element()
     }
 
+    /// Local AI chat-edit panel (PLUG-04): describe the edit in natural language,
+    /// review the validated plan, then apply it as one undoable step.
+    fn agent_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_image = self.state.info.is_some();
+        let running = matches!(self.agent, AgentPanelState::Running(_));
+        let quarantine = agent::agent_quarantine_reason();
+        let backend = agent::find_agent_binary();
+        let ready = backend.is_some() && quarantine.is_none();
+
+        let instruction_border = if self.agent_instruction_focused {
+            self.palette.focus_ring
+        } else {
+            self.palette.border_subtle
+        };
+        let instruction_text = if self.agent_instruction.is_empty() {
+            "点击输入改图指令（Enter 确认）".to_string()
+        } else {
+            self.agent_instruction.clone()
+        };
+        let instruction_color = if self.agent_instruction.is_empty() {
+            self.palette.text_tertiary_accessible
+        } else {
+            self.palette.text_primary
+        };
+        let instruction_box = div()
+            .id("agent-instruction")
+            .w_full()
+            .p(px(theme::SPACE_2))
+            .rounded_md()
+            .bg(rgb(self.palette.bg_control))
+            .border_1()
+            .border_color(rgb(instruction_border))
+            .text_size(px(theme::TYPE_CAPTION))
+            .text_color(rgb(instruction_color))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.agent_instruction_focused = !this.agent_instruction_focused;
+                cx.notify();
+            }))
+            .child(instruction_text);
+
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .items_center()
+            .child(self.sidebar_action(
+                "agent-plan",
+                if running {
+                    "规划中…"
+                } else {
+                    "生成方案"
+                },
+                has_image && !running && ready,
+                cx,
+                |this, _window, cx| this.start_agent(cx),
+            ));
+        if running {
+            controls = controls.child(self.sidebar_action(
+                "agent-cancel",
+                "取消",
+                true,
+                cx,
+                |this, _window, cx| this.cancel_agent(cx),
+            ));
+        }
+        if matches!(self.agent, AgentPanelState::Ready(_)) {
+            controls = controls.child(self.sidebar_action(
+                "agent-apply",
+                "应用方案",
+                true,
+                cx,
+                |this, _window, cx| this.apply_agent_plan(cx),
+            ));
+        }
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(instruction_box)
+            .child(controls);
+
+        if !has_image {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
+                    .child("未打开图片"),
+            );
+        } else if let Some(reason) = &quarantine {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.status_warn))
+                            .child("本地 AI 对话插件已隔离（连续崩溃）"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
+                            .child(reason.clone()),
+                    ),
+            );
+        } else if !ready {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_secondary))
+                            .child("未配置本地 AI 对话后端 · 不联网、不下载模型"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
+                            .child(format!(
+                                "设置 PEEKABOO_AGENT_BIN 指向本地可执行文件，参见 {}",
+                                agent::AGENT_INSTALL_HINT
+                            )),
+                    ),
+            );
+        } else {
+            match &self.agent {
+                AgentPanelState::Idle => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_tertiary))
+                            .child("自然语言 → 可撤销编辑方案 · 仅调用本地模型"),
+                    );
+                }
+                AgentPanelState::Running(_) => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_secondary))
+                            .child("本地后端正在规划编辑步骤…"),
+                    );
+                }
+                AgentPanelState::Ready(plan) => {
+                    let rows = plan.actions.iter().enumerate().map(|(index, action)| {
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(self.palette.text_secondary))
+                            .child(format!("{}. {}", index + 1, action.label()))
+                    });
+                    body = body
+                        .child(
+                            div()
+                                .text_size(px(theme::TYPE_CAPTION))
+                                .text_color(rgb(self.palette.status_ok))
+                                .child(plan.explanation.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(theme::SPACE_1))
+                                .children(rows),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(theme::TYPE_MICRO))
+                                .text_color(rgb(self.palette.text_tertiary_accessible))
+                                .child("应用后可一次撤销；导出仍只写新文件"),
+                        );
+                }
+                AgentPanelState::Error(message) => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.status_warn))
+                            .child(agent_error_display(message)),
+                    );
+                }
+            }
+        }
+        body.into_any_element()
+    }
+
     /// User-facing guidance when the optional OCR sidecar pack is missing. Instead of
     /// dumping a bare shell command into a tiny caption, explains that viewing is
     /// unaffected and offers a one-click copy of the source build command.
@@ -8563,6 +8917,10 @@ impl ShellView {
                 .into_any_element(),
         );
         sections.push(
+            self.section("AI 对话改图", self.agent_section_body(cx))
+                .into_any_element(),
+        );
+        sections.push(
             self.section("本地插件", self.packs_section_body(cx))
                 .into_any_element(),
         );
@@ -9725,6 +10083,25 @@ fn retouch_error_display(message: &str) -> String {
     }
 }
 
+/// User-facing guidance for local chat-edit failures (PLUG-04).
+fn agent_error_display(message: &str) -> String {
+    if message.contains("quarantined") {
+        "本地 AI 对话插件已隔离（连续崩溃），可运行 `peekaboo pack reset agent` 后重试。"
+            .to_string()
+    } else if message.contains("is not installed") {
+        "未配置本地 AI 对话后端。设置 PEEKABOO_AGENT_BIN 指向本地模型可执行文件即可使用，不联网、不下载模型。"
+            .to_string()
+    } else if message.contains("missing or not executable") {
+        "本地 AI 对话后端不存在或不可执行，请检查 PEEKABOO_AGENT_BIN 路径后重试。".to_string()
+    } else if message.contains("timed out") {
+        "本地 AI 对话规划超时，已终止后端进程；画布未改动。".to_string()
+    } else if message.contains("cancelled") {
+        "已取消本地 AI 对话规划；画布未改动。".to_string()
+    } else {
+        message.to_string()
+    }
+}
+
 fn focusable_action(
     el: gpui::Stateful<gpui::Div>,
     tab_stop: bool,
@@ -10008,6 +10385,21 @@ mod tests {
         assert_eq!(
             retouch_error_display("custom backend error"),
             "custom backend error"
+        );
+    }
+
+    #[test]
+    fn agent_error_display_is_user_friendly() {
+        assert!(
+            agent_error_display("local agent backend 'agent' is not installed").contains("不联网")
+        );
+        assert!(
+            agent_error_display("agent quarantined: crashed 3 times").contains("pack reset agent")
+        );
+        assert!(agent_error_display("agent timed out after 120000 ms").contains("画布未改动"));
+        assert_eq!(
+            agent_error_display("invalid edit plan: bad op"),
+            "invalid edit plan: bad op"
         );
     }
 

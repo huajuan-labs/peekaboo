@@ -139,6 +139,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 | [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | GPUI 外壳的设计令牌：颜色、字体、间距、尺寸与无障碍说明 |
 | [docs/PRINTING.md](docs/PRINTING.md) | macOS 系统打印面板快捷键、适应纸张与实际大小行为、只读源文件保证 |
 | [docs/RETOUCH.md](docs/RETOUCH.md) | 本地 AI 修复 line-JSON 协议、后端配置、取消与输出安全保证 |
+| [docs/AGENT-EDIT.md](docs/AGENT-EDIT.md) | 本地 AI 对话改图方案协议、校验、撤销与默认离线行为 |
 | [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) | 发行产物、签名、包管理器与发布检查清单 |
 | [dev-loop/README.md](dev-loop/README.md) | 需求 backlog、迭代协议与 `dev_loop.py` 命令 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 硬性规则与 PR 流程（含 CLA） |
