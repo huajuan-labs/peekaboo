@@ -8,7 +8,7 @@
 
 **A tiny, clean, agent-native image viewer written in Rust.**
 
-> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS, Windows and Linux (X11/Wayland, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. Open work is tracked in [ROADMAP.md](ROADMAP.md); the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All measured numbers, regression gates, framework floors and recorded target misses live in [BENCHMARKS.md](docs/BENCHMARKS.md) and the frozen JSON baselines under `docs/benchmarks/`.
+> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS, Windows and Linux (X11/Wayland, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. The current public release is **v0.2.0** (all 151 tracked requirements done); completed work is tracked in [ROADMAP.md](ROADMAP.md), and the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All measured numbers, regression gates, framework floors and recorded target misses live in [BENCHMARKS.md](docs/BENCHMARKS.md) and the frozen JSON baselines under `docs/benchmarks/`.
 
 <details>
 <summary>Measurement history and gate results (macOS M4 and Windows, December 2026)</summary>
@@ -20,6 +20,8 @@
 > **Post-M3 macOS baseline** (`d551d65`, frozen in [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)): recorded idle-window, 50 MP peak and cold-start misses are listed without lowering the targets.
 >
 > **Windows GUI baseline** (`67b6946`, frozen in [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json)): recorded working-set, binary-size and window-visible misses are listed without lowering the targets.
+>
+> **v0.2.0 baseline** (`ae8bd19`, release, frozen in [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)): binaries 3.80 / 3.46 / 5.68 MiB, CLI `info` 3.92 MB / 6.43 ms, MCP round-trip 3.20 MB / 8.36 ms, idle footprint 174.0 MB, 50 MP footprint 208.0 MB; recorded misses (idle window 217.0 ms, 50 MP footprint, GUI binary size) are listed without lowering the targets.
 >
 > **M1-23 window-first async startup:** prepared tiles, header info and EXIF load on background executors only after the window exists; the histogram stays lazy. Windows release `peekaboo-gui` uses the GUI subsystem (no console flash) while `peekaboo view` captures stderr into structured error JSON. Idle and 50 MP targets are recorded per platform as an absolute ceiling plus a framework-baseline delta (`benches/startup.py`).
 
@@ -95,7 +97,7 @@ Toolchain prerequisites are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); every
 
 Built-in pixel decoding covers **PNG and JPEG** (full JPEG decode streams through `zune-jpeg`; thumbnails use reduced-IDCT decoding). `peekaboo info` and `peekaboo formats` also recognise HEIC/HEIF, AVIF, JPEG XL and common camera RAW signatures from headers, and report each format's capability status; HEIC/AVIF/JXL pixel decoding is offered by an optional local sidecar pack ([`packs/codec`](packs/codec), M3-07) that decodes to PNG. EXIF orientation (1–8) is normalised on decode, thumbnails, conversion and inspection (M1-20); embedded ICC profiles are parsed header-only for `color` metadata, `--color-space srgb` normalisation of matrix + TRC profiles (M3-04), and a generation-tagged display colour pass that transforms each tile once into a derived cache while raw tiles and the disk cache stay colour-neutral (M3-09); and an opt-in PQ/HLG → SDR tone map in the derived tile pass (M3-10); rendering intent remains open. Full field reference: [docs/CLI.md](docs/CLI.md); format policy and licences: [docs/CODECS.md](docs/CODECS.md).
 
-Release binaries, CLI/MCP round-trips and GUI footprint are measured on macOS and Windows with reproducible commands; see [BENCHMARKS.md](docs/BENCHMARKS.md) for tables, gates, stretch targets and the optimization log, plus [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json) for the frozen v0.1.0 data.
+Release binaries, CLI/MCP round-trips and GUI footprint are measured on macOS and Windows with reproducible commands; see [BENCHMARKS.md](docs/BENCHMARKS.md) for tables, gates, stretch targets and the optimization log, plus [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json) and [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json) for the frozen v0.1.0 and v0.2.0 data.
 
 ## Design principles
 
@@ -152,13 +154,13 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| M0 | Repo, CLI skeleton, benchmarks, CI | **done** (public Apache-2.0 [`v0.1.0` release](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) published; manifests refreshed with real release checksums) |
+| M0 | Repo, CLI skeleton, benchmarks, CI | **done** (public Apache-2.0 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) and [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) releases published; manifests refreshed with real release checksums) |
 | M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switched to GPUI** |
 | M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame-time and image-working-set gates passed, window-visible gate failed; see [BENCHMARKS.md](docs/BENCHMARKS.md)) |
-| M1 | GPUI shell + software tile renderer, quota manager, file association | **in progress** — macOS and Windows shells (M1-16), gestures, file associations, theme generation, arbitrary-image ingest (M1-18) and streaming pixel commands + quota reservations (M1-19) landed, and EXIF orientation is normalised (M1-20); Linux GUI uses x11/wayland GPUI backend (M1-17) |
-| M2 | CLI + MCP server and agent-native tooling | **in progress** — JSON CLI (including `view`, `exif`, `formats`, `index`, `cache`, `collection`), MCP stdio server (11 read-only + 8 opt-in write tools) and streaming JPEG decode landed |
-| M3 | Batch convert/rename, EXIF, histogram, format support | **in progress** — batch dry-run/journal/resume, EXIF viewer, histogram, optional-format sniffing (`formats`), codec sidecar pack, offline platform decoder shims + CLI/MCP host route (M3-05) and logical grouping / virtual collections (IDX-04) landed; colour management and remaining packs open |
-| M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | **in progress** — pack lifecycle (M4-04), local macOS Vision and Windows OCR sidecars (M4-01/M4-05), codec pack (M3-07), on-demand upscale/denoise/deblur (M4-02) and background removal (M4-03) landed; remaining optional packs open |
+| M1 | GPUI shell + software tile renderer, quota manager, file association | **done** — macOS, Windows and Linux (x11/wayland) GPUI shells, gestures and zoom bounds, settings page, light chrome, magnifier / minimap / channel view, A/B compare, animated image playback, shared view state, thumbnail pipeline, tile prefetch, lazy startup, arbitrary-image ingest and EXIF orientation landed |
+| M2 | CLI + MCP server and agent-native tooling | **done** — JSON CLI (including `view`, `exif`, `formats`, `index`, `cache`, `collection`, `measure`, `watch`), MCP stdio server with read-only and opt-in write tools, batch journal/resume, streaming pixel commands and stable Image Info Schema v1 landed |
+| M3 | Batch convert/rename, EXIF, histogram, format support | **done** — batch dry-run/journal/resume, EXIF viewer, histogram, colour metadata, display colour pass, opt-in HDR tone mapping, optional-format sniffing (`formats`), codec pack capability contract, offline platform decoder shims + CLI/MCP host route (M3-05) and logical grouping / virtual collections (IDX-04) landed |
+| M4 | Optional AI packs (OCR, upscale, cutout) as sidecar processes | **done** — pack lifecycle (M4-04) and quarantine (M4-06), local macOS Vision and Windows OCR sidecars (M4-01/M4-05), codec pack (M3-07), on-demand upscale/denoise/deblur (M4-02), background removal (M4-03), local retouch (PLUG-03) and chat-edit (PLUG-04) packs landed |
 
 Every roadmap item is tracked with acceptance criteria and verification commands in [`dev-loop/backlog.toml`](dev-loop/backlog.toml); `python3 dev-loop/dev_loop.py next` picks the next one.
 

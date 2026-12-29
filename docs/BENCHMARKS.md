@@ -71,6 +71,27 @@ python3 benches/baseline.py --label v0.1.0 --runs 5   # writes docs/benchmarks/v
 
 ## Version baselines
 
+### v0.2.0 — second frozen baseline
+
+macOS 27.0.0 (Darwin, arm64), Apple M4, release build (workspace version `0.2.0`, measured on commit `ae8bd19`), 5 runs, 2026-12-30. Raw data: [docs/benchmarks/v0.2.0.json](benchmarks/v0.2.0.json).
+
+| Surface | Metric | Baseline |
+| --- | --- | --- |
+| Binaries | `peekaboo` / `peekaboo-mcp` / `peekaboo-gui` | 3.80 MiB / 3.46 MiB / 5.68 MiB |
+| CLI | `info` on 1024×1024 PNG, peak RSS / wall | **3.92 MB** / **6.43 ms** (first run 538.3 ms, cold FS) |
+| CLI | `budget`, peak RSS / wall | **3.53 MB** / **5.97 ms** |
+| CLI | `thumb --size 128` on 50 MP JPEG, peak RSS / wall | **21.20 MB** / **175.2 ms** |
+| MCP | `initialize` + `tools/list` stdio round-trip, peak RSS / wall | **3.20 MB** / **8.36 ms** (first run 327.3 ms, cold FS) |
+| GUI | bare window floor, process start → window visible | **195.6 ms** (min 174.7) |
+| GUI | bare window floor, `phys_footprint` steady / peak | **92.0 MB** / 143.0 MB |
+| GUI | process start → window visible, idle | **217.0 ms** (min 189.4; +21.4 ms over bare) |
+| GUI | idle `phys_footprint` | **174.0 MB** |
+| GUI | process start → window visible, 50 MP prepared tiles | **185.8 ms** (min 182.1) |
+| GUI | 50 MP `phys_footprint` steady / peak | **208.0 MB** (+34.0 MB over idle) / 272.0 MB |
+| GUI | 50 MP `phys_footprint`, sidebar open steady / peak | 198.0 MB / 260.0 MB |
+
+Recorded misses are not hidden: on this host the idle and 50 MP window-visible medians (217.0 ms / 185.8 ms) sit above the ≤ 150 ms / ≤ 230 ms gates (bare GPUI window floor itself measured 195.6 ms here), the 50 MP steady footprint (208.0 MB) exceeds the ≤ 160 MB gate, and `peekaboo-gui` (5.68 MiB) exceeds the ≤ 4.0 MiB product target; see the gates and optimization log below for the recorded misses and triggers.
+
 ### v0.1.0 — first frozen baseline
 
 macOS 27.0.1, Apple M4, Retina 3024×1964 (scale 2.0), release build, commit `dcdbadb`, 5 runs, 2026-12-23. Raw data: [docs/benchmarks/v0.1.0.json](benchmarks/v0.1.0.json).

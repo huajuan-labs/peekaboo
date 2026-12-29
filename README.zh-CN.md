@@ -8,7 +8,7 @@
 
 **极省资源、零广告零弹窗、为 AI agent 时代而生的 Rust 看图工具。**
 
-> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS、Windows 与 Linux（X11/Wayland，M1-17）上构建运行，可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。待办进展见[路线图](ROADMAP.md)；带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。所有实测数字、回归门槛、框架基线与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md) 及 `docs/benchmarks/` 下的冻结 JSON。
+> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS、Windows 与 Linux（X11/Wayland，M1-17）上构建运行，可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。当前公开正式版为 **v0.2.0**（151 条跟踪需求全部完成）；已完成工作见[路线图](ROADMAP.md)，带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。所有实测数字、回归门槛、框架基线与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md) 及 `docs/benchmarks/` 下的冻结 JSON。
 
 <details>
 <summary>测量历史与门槛结果（macOS M4 与 Windows，2026 年 12 月）</summary>
@@ -20,6 +20,8 @@
 > **M3 后 macOS 基线**（`d551d65`，冻结于 [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)）：空闲窗口、50 MP 峰值与冷启动的未达标项如实记录，不调低目标。
 >
 > **Windows GUI 基线**（`67b6946`，冻结于 [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json)）：工作集、二进制体积与窗口可见时间的未达标项如实记录，不调低目标。
+>
+> **v0.2.0 基线**（`ae8bd19`，release，冻结于 [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)）：二进制 3.80 / 3.46 / 5.68 MiB，CLI `info` 3.92 MB / 6.43 ms，MCP 往返 3.20 MB / 8.36 ms，空闲 footprint 174.0 MB，50 MP footprint 208.0 MB；未达标项（空闲窗口 217.0 ms、50 MP footprint、GUI 二进制体积）如实记录，不调低目标。
 >
 > **M1-23 先建窗口再异步加载：** 预制瓦片、文件头信息与 EXIF 现在都在窗口创建之后由后台执行器加载；直方图保持按需懒算。Windows release 版 `peekaboo-gui` 使用 GUI 子系统（不再弹黑色控制台窗口），`peekaboo view` 仍将 stderr 诊断转换为结构化错误 JSON。空闲与 50 MP 目标按平台记为「绝对上限 + 框架基线差值」（`benches/startup.py`）。
 
@@ -95,7 +97,7 @@ cargo build --release
 
 内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL 和常见相机 RAW 特征，并报告各格式的支持能力状态；HEIC/AVIF/JXL 的像素解码由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07，解码输出为 PNG）。EXIF 方向（1–8）已归一化（M1-20）；内嵌 ICC 配置从文件头解析用于 `color` 元数据、矩阵 + TRC 配置的 `--color-space srgb` 归一化（M3-04），以及按显示器代次标记的生成式显示色彩变换：每块图块只转换一次并写入派生缓存，原始图块与磁盘缓存保持色彩中性（M3-09）；并支持可选的 PQ/HLG → SDR 色调映射（默认关闭，M3-10）；渲染意图仍待完成。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
 
-macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占用均可按可复现命令测量；数值表、门槛、冲刺目标与优化日志见 [BENCHMARKS.md](docs/BENCHMARKS.md)，v0.1.0 冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json)。
+macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占用均可按可复现命令测量；数值表、门槛、冲刺目标与优化日志见 [BENCHMARKS.md](docs/BENCHMARKS.md)，v0.1.0 与 v0.2.0 冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json) 与 [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)。
 
 ## 设计原则
 
@@ -154,13 +156,13 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 
 | 阶段 | 范围 | 状态 |
 | --- | --- | --- |
-| M0 | 仓库、CLI 骨架、基准、CI | **已完成**（首个公开 Apache-2.0 正式版 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) 已发布；包管理清单已填入真实 Release 校验和） |
+| M0 | 仓库、CLI 骨架、基准、CI | **已完成**（公开 Apache-2.0 正式版 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) 与 [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) 已发布；包管理清单已填入真实 Release 校验和） |
 | M0.5 | CPUI 外壳 spike：50 MP 图像、平移缩放、内存与帧时间门槛 | **已完成 —— Retina 上未过门槛，外壳切换到 GPUI** |
 | M0.5b | GPUI 基线 + 画布移植，重跑门槛 | **已完成 —— 确认 GPUI**（帧时间与图像工作集门槛通过，窗口可见时间门槛未通过；见 [BENCHMARKS.md](docs/BENCHMARKS.md)） |
-| M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联、主题生成、任意原图导入（M1-18）以及流式像素命令与配额预留（M1-19）已落地，EXIF 方向归一化已完成（M1-20）；Linux GUI 使用 x11/wayland GPUI 后端（M1-17） |
-| M2 | CLI + MCP 服务与 agent 原生工具 | **进行中** —— JSON CLI（含 `view`、`exif`、`formats`、`index`、`cache`、`collection`）、MCP stdio 服务（11 个只读 + 8 个需显式开启的写入工具）与流式 JPEG 解码已落地 |
-| M3 | 批量转换/重命名、EXIF、直方图、格式支持 | **进行中** —— 批量 dry-run/日志/续跑、EXIF 查看器、直方图、可选格式嗅探（`formats`）、编解码扩展包、离线平台解码器 shim 与 CLI/MCP 宿主路由（M3-05）以及逻辑分组/虚拟集合（IDX-04）已落地；色彩管理与剩余扩展包待完成 |
-| M4 | 可选 AI 扩展包（OCR、超分、抠图）以独立 sidecar 运行 | **进行中** —— 扩展包生命周期（M4-04）、本地 macOS Vision 与 Windows OCR sidecar（M4-01/M4-05）、编解码扩展包（M3-07）、按需放大/降噪/去模糊（M4-02）与去除背景（M4-03）已落地；其余可选扩展包待完成 |
+| M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **已完成** —— macOS、Windows 与 Linux（x11/wayland）GPUI 外壳、手势与缩放上下限、设置页、浅色界面、放大镜/小地图/通道视图、A/B 对比、动图播放、人机共享视图状态、缩略图流水线、瓦片预取、懒启动、任意原图导入与 EXIF 方向归一化均已落地 |
+| M2 | CLI + MCP 服务与 agent 原生工具 | **已完成** —— JSON CLI（含 `view`、`exif`、`formats`、`index`、`cache`、`collection`、`measure`、`watch`）、MCP stdio 服务（只读与需显式开启的写入工具）、批量日志/续跑、流式像素命令与稳定版 Image Info Schema v1 已落地 |
+| M3 | 批量转换/重命名、EXIF、直方图、格式支持 | **已完成** —— 批量 dry-run/日志/续跑、EXIF 查看器、直方图、色彩元数据、显示色彩转换、可选 HDR 色调映射、可选格式嗅探（`formats`）、编解码扩展包能力契约、离线平台解码器 shim 与 CLI/MCP 宿主路由（M3-05）以及逻辑分组/虚拟集合（IDX-04）已落地 |
+| M4 | 可选 AI 扩展包（OCR、超分、抠图）以独立 sidecar 运行 | **已完成** —— 扩展包生命周期（M4-04）与崩溃隔离（M4-06）、本地 macOS Vision 与 Windows OCR sidecar（M4-01/M4-05）、编解码扩展包（M3-07）、按需放大/降噪/去模糊（M4-02）、去除背景（M4-03）、本地 AI 修复（PLUG-03）与对话改图（PLUG-04）已落地 |
 
 每条路线图需求都在 [`dev-loop/backlog.toml`](dev-loop/backlog.toml) 中记录验收标准与验证命令；运行 `python3 dev-loop/dev_loop.py next` 可查看下一个待办。
 

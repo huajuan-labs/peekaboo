@@ -1,6 +1,6 @@
 # Roadmap
 
-## M0 — Foundation (in progress)
+## M0 — Foundation (done)
 
 - [x] Repository, LICENSE (MIT at M0, relicensed to Apache-2.0 before public release), README
 - [x] `peekaboo info` — header-only inspection with JSON output
@@ -66,18 +66,18 @@
 - [x] Logical archiving and virtual collections (IDX-04): `index groups` by original directory with capture-date / format / resolution / camera / tag overlays, index-stored virtual collections, and batch `copy` export (dry-run unless `--allow-writes`, no overwrite without `--force`)
 - [x] EXIF viewer (M3-02): bounded pure-stdlib JPEG EXIF reader in `core`, `peekaboo exif` JSON and GUI sidebar rows
 - [x] Histogram (M3-03): tile-bounded RGB + luma histogram in `core`, `peekaboo histogram` JSON and GUI sidebar chart computed from prepared tiles
-- [ ] Color metadata in info, index L1, MCP and GUI (M3-04)
-- [ ] Display color pass: ICC transform with generation-tagged derived tile cache (M3-09)
-- [ ] HDR tone mapping in the streaming tile path, opt-in and bounded (M3-10)
-- [ ] RAW / HEIC / AVIF / JPEG XL codecs as optional plugins or platform decoders
+- [x] Color metadata in info, index L1, MCP and GUI (M3-04)
+- [x] Display color pass: ICC transform with generation-tagged derived tile cache (M3-09)
+- [x] HDR tone mapping in the streaming tile path, opt-in and bounded (M3-10)
+- [x] RAW / HEIC / AVIF / JPEG XL codecs as optional plugins or platform decoders
   - [x] M3-06: magic-number sniffing, `unsupported_format` error and `peekaboo formats` capability report ([CODECS.md](docs/CODECS.md))
-  - [x] M3-07: local codec pack sidecar (`packs/codec`: HEIC/AVIF via heifer, JPEG XL via jxl-oxide to PNG; [PACKS.md](docs/PACKS.md#local-codec-pack-m3-07)); platform decoders and RAW remain open (M3-05)
+  - [x] M3-07: local codec pack sidecar (`packs/codec`: HEIC/AVIF via heifer, JPEG XL via jxl-oxide to PNG; [PACKS.md](docs/PACKS.md#local-codec-pack-m3-07)); M3-05: offline platform decoder shims (macOS ImageIO, Windows WIC) and the CLI/MCP host route — RAW depends on an OS decoder being installed
 
 ## M4 — Optional AI packs (sidecar processes)
 
 - [x] Local OCR pack (M4-01): macOS Vision sidecar in `packs/ocr/`, offline, no model download; `peekaboo pack run ocr` and MCP `ocr` tool
-- [ ] Upscale / denoise pack
-- [ ] Background removal pack
+- [x] Upscale / denoise pack (M4-02)
+- [x] Background removal pack (M4-03)
 - [x] Idle shutdown, on-demand download, no telemetry (M4-04): `peekaboo-packs` sidecar lifecycle + `peekaboo pack` CLI; core viewer stays offline
 
 ## Design review follow-ups (2026-12-24)
@@ -85,50 +85,50 @@
 Full evidence, consequences and recommendations: [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md). All are recorded in `dev-loop/backlog.toml`.
 
 - [x] Open arbitrary image files in the GUI through a bounded image-to-tile ingest pipeline (M1-18, P0)
-- [ ] Streaming tile decode for agent commands and real `QuotaManager` enforcement (M1-19, P0)
-- [ ] Normalise EXIF orientation across viewer, thumbnails and write paths (M1-20, P0)
+- [x] Streaming tile decode for agent commands and real `QuotaManager` enforcement (M1-19, P0)
+- [x] Normalise EXIF orientation across viewer, thumbnails and write paths (M1-20, P0)
 - [x] Bound histogram cost: lazy sampling instead of scanning every tile on open (M1-21, P1)
-- [ ] Reduce GPU upload churn: partial texture update or frame coalescing (M1-22, P1)
-- [ ] Create the window first, load image/EXIF/histogram asynchronously; amend per-platform targets (M1-23, P1)
+- [x] Reduce GPU upload churn: partial texture update or frame coalescing (M1-22, P1)
+- [x] Create the window first, load image/EXIF/histogram asynchronously; amend per-platform targets (M1-23, P1)
 - [x] MCP parity: `exif`, `histogram`, `formats` read tools, opt-in `batch`, tool annotations (M2-14, P1)
 - [x] Windows OCR sidecar using offline `Windows.Media.Ocr` (M4-05, P1): `packs/ocr-windows/`, `peekaboo ocr` alias, per-platform availability matrix
-- [ ] Documentation truth pass and known-limitations section (INF-06, P1)
+- [x] Documentation truth pass and known-limitations section (INF-06, P1)
 
 ## Code review follow-ups (2026-12-24)
 
 Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVIEW-2026-12-24.md](docs/CODE-REVIEW-2026-12-24.md). All are recorded in `dev-loop/backlog.toml`.
 
-- [ ] Surface render/decode failures in the GUI instead of swallowing them (M1-24, P1)
-- [ ] Viewport-aware pan clamping keeps image edges at viewport edges (M1-25, P1)
-- [ ] Harden prepared manifests and overview against corrupt or hostile input (M1-26, P1)
+- [x] Surface render/decode failures in the GUI instead of swallowing them (M1-24, P1)
+- [x] Viewport-aware pan clamping keeps image edges at viewport edges (M1-25, P1)
+- [x] Harden prepared manifests and overview against corrupt or hostile input (M1-26, P1)
 - [x] Stop the thumbnail strip behaving like dead navigation before M1-18 lands (M1-27, P1)
-- [ ] Move side effects out of `Render::render` and derive canvas size from laid-out bounds (M1-28, P2)
-- [ ] Thumbnail pipeline hygiene: bounded queue, key-based failure state, single BGRA copy (M1-29, P2)
-- [ ] Streaming renderer: tile-level dirty repaint, background prefetch, keep tiles across overview (M1-30, P2)
-- [ ] O(log n)/O(1) tile-cache eviction and reused tile fd or mmap (M1-31, P2)
-- [ ] Vectorised histogram accumulation and row-wise blit fast path (M1-32, P2)
-- [ ] Trim `peekaboo-gui` dependency bloat and gate GUI binary size (M1-33, P2)
-- [ ] Batch plans: typed validated ops, preflight, consistent overwrite policy, atomic writes (M2-15, P2)
+- [x] Move side effects out of `Render::render` and derive canvas size from laid-out bounds (M1-28, P2)
+- [x] Thumbnail pipeline hygiene: bounded queue, key-based failure state, single BGRA copy (M1-29, P2)
+- [x] Streaming renderer: tile-level dirty repaint, background prefetch, keep tiles across overview (M1-30, P2)
+- [x] O(log n)/O(1) tile-cache eviction and reused tile fd or mmap (M1-31, P2)
+- [x] Vectorised histogram accumulation and row-wise blit fast path (M1-32, P2)
+- [x] Trim `peekaboo-gui` dependency bloat and gate GUI binary size (M1-33, P2)
+- [x] Batch plans: typed validated ops, preflight, consistent overwrite policy, atomic writes (M2-15, P2)
 - [x] Implement the watermark batch operation promised by M3-01 (M3-08, P2)
 - [x] Measurement and sampling tools: ruler, palette, region statistics, diff export (VIEW-06, P2)
-- [ ] CI gate for the GUI: build, smoke open, footprint and binary size on macOS/Windows (INF-07, P2)
-- [ ] Windows CLI ceilings and cross-platform pan frame-time benchmark (`benches/frame.rs`) (INF-08, P2)
+- [x] CI gate for the GUI: build, smoke open, footprint and binary size on macOS/Windows (INF-07, P2)
+- [x] Windows CLI ceilings and cross-platform pan frame-time benchmark (`benches/frame.rs`) (INF-08, P2)
 
 ## Design follow-ups (2026-12-26)
 
-- [ ] Cache budgets and thumbnail store: index-side LRU, fingerprint validation, hysteresis eviction, rename migration, placeholder colours and disk floor (IDX-03)
-- [ ] Deterministic natural-order filename sorting shared by strip, list and MCP (BRW-03)
-- [ ] Layered neighbour-image prefetch with a dedicated quota bucket (M1-34)
-- [ ] Batch write journal, resume and receipts with hardened staging (M2-16)
+- [x] Cache budgets and thumbnail store: index-side LRU, fingerprint validation, hysteresis eviction, rename migration, placeholder colours and disk floor (IDX-03)
+- [x] Deterministic natural-order filename sorting shared by strip, list and MCP (BRW-03)
+- [x] Layered neighbour-image prefetch with a dedicated quota bucket (M1-34)
+- [x] Batch write journal, resume and receipts with hardened staging (M2-16)
 - [x] Pack capability status, crash quarantine and manifest path validation (M4-06)
-- [ ] Stable Image Info Schema v1 shared by CLI, MCP, index L1 and GUI (INF-09)
+- [x] Stable Image Info Schema v1 shared by CLI, MCP, index L1 and GUI (INF-09)
 
 ## Performance practice follow-ups (2026-12-26)
 
-- [ ] ADR 0002: GPU is the compositor, not the compute engine — record the compute boundary and revisit triggers (INF-11, P2)
-- [ ] Profiling playbook: per-platform CPU and frame tools, and the boundary against GPU kernel profilers (INF-10, P2)
-- [ ] Report tail frame latency in GUI benchmarks: frame and interval p99 plus a hitch count (BENCH-04, P2)
-- [ ] Very large image benchmark (>100 MP): first frame, zoom frame interval, peak RSS, plus a resample-quality regression (BENCH-05, P2)
+- [x] ADR 0002: GPU is the compositor, not the compute engine — record the compute boundary and revisit triggers (INF-11, P2)
+- [x] Profiling playbook: per-platform CPU and frame tools, and the boundary against GPU kernel profilers (INF-10, P2)
+- [x] Report tail frame latency in GUI benchmarks: frame and interval p99 plus a hitch count (BENCH-04, P2)
+- [x] Very large image benchmark (>100 MP): first frame, zoom frame interval, peak RSS, plus a resample-quality regression (BENCH-05, P2)
 
 ## Working the roadmap
 

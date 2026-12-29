@@ -1,0 +1,233 @@
+{
+  "label": "v0.2.0",
+  "date_utc": "2026-12-29T16:41:28Z",
+  "commit": "ae8bd19",
+  "platform": "Darwin 27.0.0 (arm64)",
+  "cargo_profile": "release",
+  "runs_count": 5,
+  "binaries": {
+    "peekaboo": {
+      "bytes": 3983488,
+      "mib": 3.8
+    },
+    "peekaboo-mcp": {
+      "bytes": 3633152,
+      "mib": 3.46
+    },
+    "peekaboo-gui": {
+      "bytes": 5950784,
+      "mib": 5.68
+    }
+  },
+  "scenarios": {
+    "cli_info_1024_png": {
+      "runs_count": 5,
+      "wall_ms_median": 6.427,
+      "wall_ms_min": 5.352,
+      "peak_rss_mb_median": 3.92,
+      "peak_rss_mb_min": 3.91,
+      "wall_ms_runs": [
+        538.261,
+        6.48,
+        6.221,
+        5.352,
+        6.427
+      ],
+      "peak_rss_mb_runs": [
+        3.92,
+        3.92,
+        3.95,
+        3.94,
+        3.91
+      ]
+    },
+    "cli_budget": {
+      "runs_count": 5,
+      "wall_ms_median": 5.972,
+      "wall_ms_min": 5.276,
+      "peak_rss_mb_median": 3.53,
+      "peak_rss_mb_min": 3.5,
+      "wall_ms_runs": [
+        6.091,
+        7.084,
+        5.276,
+        5.972,
+        5.927
+      ],
+      "peak_rss_mb_runs": [
+        3.52,
+        3.55,
+        3.5,
+        3.53,
+        3.55
+      ]
+    },
+    "cli_thumb_50mp_jpeg": {
+      "runs_count": 5,
+      "wall_ms_median": 175.194,
+      "wall_ms_min": 168.721,
+      "peak_rss_mb_median": 21.2,
+      "peak_rss_mb_min": 21.17,
+      "wall_ms_runs": [
+        181.174,
+        168.721,
+        176.544,
+        175.194,
+        171.729
+      ],
+      "peak_rss_mb_runs": [
+        21.19,
+        21.22,
+        21.2,
+        21.22,
+        21.17
+      ]
+    },
+    "mcp_initialize_tools_list": {
+      "runs_count": 5,
+      "wall_ms_median": 8.357,
+      "wall_ms_min": 6.462,
+      "peak_rss_mb_median": 3.2,
+      "peak_rss_mb_min": 3.2,
+      "wall_ms_runs": [
+        327.303,
+        8.787,
+        8.357,
+        7.343,
+        6.462
+      ],
+      "peak_rss_mb_runs": [
+        3.2,
+        3.23,
+        3.22,
+        3.2,
+        3.2
+      ]
+    }
+  },
+  "gui": {
+    "bare_window_floor": {
+      "runs_count": 5,
+      "visible_ms_median": 195.6,
+      "visible_ms_min": 174.7,
+      "visible_ms_runs": [
+        748.5,
+        195.6,
+        176.0,
+        174.7,
+        221.0
+      ],
+      "window_area_pt2": 1256348,
+      "first_pixel_ms_median": 157.7,
+      "first_pixel_ms_runs": [
+        337.0,
+        157.7,
+        137.8,
+        132.5,
+        188.2
+      ],
+      "window_created_ms_median": 157.7,
+      "window_created_ms_runs": [
+        336.9,
+        157.7,
+        137.8,
+        132.5,
+        188.2
+      ],
+      "first_render_ms_median": 157.7,
+      "first_render_ms_runs": [
+        337.0,
+        157.7,
+        137.8,
+        132.5,
+        188.2
+      ],
+      "first_pixel_minus_window_visible_ms_median": -38.2
+    },
+    "bare_window_footprint_mb": 92.0,
+    "bare_window_footprint_peak_mb": 143.0,
+    "window_visible_idle": {
+      "runs_count": 5,
+      "visible_ms_median": 217.0,
+      "visible_ms_min": 189.4,
+      "visible_ms_runs": [
+        256.1,
+        189.4,
+        217.0,
+        227.9,
+        202.3
+      ],
+      "window_area_pt2": 1245384,
+      "first_pixel_ms_median": 175.8,
+      "first_pixel_ms_runs": [
+        222.1,
+        151.5,
+        175.8,
+        187.0,
+        160.2
+      ],
+      "window_created_ms_median": 157.9,
+      "window_created_ms_runs": [
+        188.0,
+        135.3,
+        157.9,
+        165.2,
+        142.4
+      ],
+      "first_render_ms_median": 175.8,
+      "first_render_ms_runs": [
+        222.1,
+        151.5,
+        175.8,
+        187.0,
+        160.2
+      ],
+      "first_pixel_minus_window_visible_ms_median": -40.9
+    },
+    "idle_window_visible_delta_over_bare_ms": 21.4,
+    "footprint_idle_mb": 174.0,
+    "footprint_idle_peak_mb": 174.0,
+    "window_visible_50mp": {
+      "runs_count": 5,
+      "visible_ms_median": 185.8,
+      "visible_ms_min": 182.1,
+      "visible_ms_runs": [
+        211.4,
+        185.8,
+        182.1,
+        184.6,
+        193.1
+      ],
+      "window_area_pt2": 1249976,
+      "first_pixel_ms_median": 233.9,
+      "first_pixel_ms_runs": [
+        267.0,
+        239.4,
+        224.2,
+        219.5,
+        233.9
+      ],
+      "window_created_ms_median": 135.3,
+      "window_created_ms_runs": [
+        154.3,
+        135.3,
+        130.1,
+        129.1,
+        138.4
+      ],
+      "first_render_ms_median": 151.6,
+      "first_render_ms_runs": [
+        170.5,
+        151.6,
+        146.0,
+        145.2,
+        154.7
+      ],
+      "first_pixel_minus_window_visible_ms_median": 42.1
+    },
+    "footprint_50mp_mb": 208.0,
+    "footprint_50mp_peak_mb": 272.0,
+    "footprint_50mp_sidebar_mb": 198.0,
+    "footprint_50mp_sidebar_peak_mb": 260.0
+  }
+}
