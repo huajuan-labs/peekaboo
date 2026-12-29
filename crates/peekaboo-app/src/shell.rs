@@ -46,6 +46,7 @@ use crate::neighbour_prefetch::NeighbourPrefetch;
 use crate::parent_dir;
 use crate::pinch;
 use crate::plugins;
+use crate::retouch::{self, RetouchControl, RetouchMode, RetouchRequest};
 use crate::scan_cache::{CachedScan, ScanCache, ScanKey, SpotlightCache};
 use crate::settings::{self, SettingsSection};
 use crate::source_tree::{SourceTree, TreeRow};
@@ -262,6 +263,14 @@ enum OcrPanelState {
     Idle,
     Running,
     Ready(plugins::OcrResult),
+    Error(String),
+}
+
+/// State of one local AI retouch request (PLUG-03).
+enum RetouchPanelState {
+    Idle,
+    Running(Arc<RetouchControl>),
+    Ready { output: PathBuf, bytes: u64 },
     Error(String),
 }
 
@@ -552,6 +561,12 @@ struct ShellView {
     /// Locally declared packs shown in the sidebar; refreshed on sidebar open / 刷新.
     packs: plugins::PackDiscovery,
     packs_loaded: bool,
+    /// Local AI retouch panel state for the current image (PLUG-03).
+    retouch: RetouchPanelState,
+    retouch_epoch: u64,
+    retouch_mode: RetouchMode,
+    retouch_prompt: String,
+    retouch_prompt_focused: bool,
     /// Left source-navigation folder tree (BRW-02); `None` until a folder is open.
     source_tree: Option<SourceTree>,
     /// Whether the left source tree panel is shown; part of workspace presets.
@@ -739,6 +754,11 @@ impl ShellView {
             plugin_hint_copied_at: None,
             packs: plugins::PackDiscovery::default(),
             packs_loaded: false,
+            retouch: RetouchPanelState::Idle,
+            retouch_epoch: 0,
+            retouch_mode: RetouchMode::Erase,
+            retouch_prompt: RetouchMode::Erase.default_prompt().to_string(),
+            retouch_prompt_focused: false,
             source_tree: None,
             tree_visible: false,
             wall: BrowseWall::from_items(
@@ -2485,6 +2505,17 @@ impl ShellView {
         self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
         self.ocr = OcrPanelState::Idle;
         self.ocr_scroll = ScrollHandle::new();
+        self.reset_retouch();
+    }
+
+    /// Cancels any in-flight retouch job and resets the panel for a new image.
+    fn reset_retouch(&mut self) {
+        if let RetouchPanelState::Running(control) = &self.retouch {
+            control.cancel();
+        }
+        self.retouch_epoch = self.retouch_epoch.wrapping_add(1);
+        self.retouch = RetouchPanelState::Idle;
+        self.retouch_prompt_focused = false;
     }
 
     /// Runs the local OCR pack on the current image on the background executor.
@@ -2536,6 +2567,133 @@ impl ShellView {
         self.ocr_cancel = Arc::new(AtomicBool::new(false));
         self.ocr_epoch = self.ocr_epoch.wrapping_add(1);
         self.ocr = OcrPanelState::Idle;
+        cx.notify();
+    }
+
+    /// Switches the local retouch operation and resets the default prompt (PLUG-03).
+    fn set_retouch_mode(&mut self, mode: RetouchMode, cx: &mut Context<Self>) {
+        self.retouch_mode = mode;
+        self.retouch_prompt = mode.default_prompt().to_string();
+        self.retouch_prompt_focused = false;
+        cx.notify();
+    }
+
+    /// Appends one character to the retouch prompt (bounded, no newlines).
+    fn push_retouch_prompt_char(&mut self, ch: char, cx: &mut Context<Self>) {
+        if ch.is_control() || self.retouch_prompt.chars().count() >= retouch::MAX_PROMPT_LEN {
+            return;
+        }
+        self.retouch_prompt.push(ch);
+        cx.notify();
+    }
+
+    /// Removes the last character from the retouch prompt.
+    fn pop_retouch_prompt_char(&mut self, cx: &mut Context<Self>) {
+        if self.retouch_prompt.pop().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Runs the local retouch backend on the current image and optional selection.
+    ///
+    /// The backend receives only a read-only path and writes a new PNG beside the
+    /// source; the canvas and source file are never modified (PLUG-03).
+    fn start_retouch(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.retouch, RetouchPanelState::Running(_)) {
+            return;
+        }
+        let Some(info) = self.state.info.as_ref() else {
+            return;
+        };
+        let image = PathBuf::from(&info.path);
+        let rect = self
+            .state
+            .view_selection()
+            .map(|rect| [rect.x, rect.y, rect.w, rect.h]);
+        let output = match RetouchRequest::unique_output(&image) {
+            Ok(output) => output,
+            Err(err) => {
+                self.retouch = RetouchPanelState::Error(err);
+                cx.notify();
+                return;
+            }
+        };
+        let request = RetouchRequest::new(
+            self.retouch_mode,
+            image,
+            rect,
+            self.retouch_prompt.clone(),
+            output,
+            info.width,
+            info.height,
+        );
+        if let Err(err) = retouch::validate_request(&request) {
+            self.retouch = RetouchPanelState::Error(err);
+            cx.notify();
+            return;
+        }
+        self.retouch_epoch = self.retouch_epoch.wrapping_add(1);
+        let epoch = self.retouch_epoch;
+        let control = Arc::new(RetouchControl::new());
+        self.retouch = RetouchPanelState::Running(Arc::clone(&control));
+        self.retouch_prompt_focused = false;
+        cx.notify();
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(retouch::PROGRESS_POLL_MS))
+                    .await;
+                let active = this
+                    .update(cx, |view, cx| {
+                        if view.retouch_epoch != epoch
+                            || !matches!(view.retouch, RetouchPanelState::Running(_))
+                        {
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !active {
+                    break;
+                }
+            }
+        });
+        poll.detach();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    retouch::run_retouch(&request, retouch::RETOUCH_TIMEOUT, control.as_ref())
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.retouch_epoch != epoch {
+                    return;
+                }
+                view.retouch = match result {
+                    Ok(output) => {
+                        let bytes = std::fs::metadata(&output)
+                            .map(|meta| meta.len())
+                            .unwrap_or(0);
+                        RetouchPanelState::Ready { output, bytes }
+                    }
+                    Err(err) => RetouchPanelState::Error(err),
+                };
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    /// Cancels an in-flight local retouch run from the sidebar.
+    fn cancel_retouch(&mut self, cx: &mut Context<Self>) {
+        if let RetouchPanelState::Running(control) = &self.retouch {
+            control.cancel();
+        }
+        self.retouch_epoch = self.retouch_epoch.wrapping_add(1);
+        self.retouch = RetouchPanelState::Idle;
         cx.notify();
     }
 
@@ -3976,6 +4134,30 @@ impl ShellView {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mods = event.keystroke.modifiers;
         let bare_mods = !mods.platform && !mods.control && !mods.alt;
+        // The local retouch prompt box captures bare typing while focused (PLUG-03).
+        if self.retouch_prompt_focused {
+            if event.keystroke.key == "escape" || event.keystroke.key == "enter" {
+                self.retouch_prompt_focused = false;
+                cx.stop_propagation();
+                return;
+            }
+            if bare_mods && event.keystroke.key == "backspace" {
+                self.pop_retouch_prompt_char(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if bare_mods
+                && let Some(ch) = event
+                    .keystroke
+                    .key_char
+                    .as_deref()
+                    .and_then(|s| s.chars().next())
+            {
+                self.push_retouch_prompt_char(ch, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         // The settings dialog is modal: Esc closes it, Tab / Shift+Tab traverse controls
         // inside the dialog, arrows switch sections and viewer shortcuts never fire
         // behind it (UX-02).
@@ -6380,6 +6562,220 @@ impl ShellView {
         body.into_any_element()
     }
 
+    /// Local AI retouch controls (PLUG-03): choose an operation, edit the prompt,
+    /// then run a user-supplied local backend on the current image/selection.
+    fn retouch_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let has_image = self.state.info.is_some();
+        let running = matches!(self.retouch, RetouchPanelState::Running(_));
+        let quarantine = retouch::retouch_quarantine_reason();
+        let backend = retouch::find_retouch_binary();
+        let ready = backend.is_some() && quarantine.is_none();
+
+        let mut modes = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_1))
+            .items_center();
+        for mode in RetouchMode::ALL {
+            let selected = self.retouch_mode == mode;
+            let label = if selected {
+                format!("● {}", mode.label())
+            } else {
+                mode.label().to_string()
+            };
+            modes = modes.child(self.sidebar_action(
+                match mode {
+                    RetouchMode::Erase => "retouch-mode-erase",
+                    RetouchMode::Inpaint => "retouch-mode-inpaint",
+                    RetouchMode::TextEdit => "retouch-mode-text-edit",
+                },
+                label,
+                !running,
+                cx,
+                move |this, _window, cx| this.set_retouch_mode(mode, cx),
+            ));
+        }
+
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .items_center()
+            .child(self.sidebar_action(
+                "retouch-run",
+                if running { "修复中…" } else { "AI 修复" },
+                has_image && !running && ready,
+                cx,
+                |this, _window, cx| this.start_retouch(cx),
+            ));
+        if running {
+            controls = controls.child(self.sidebar_action(
+                "retouch-cancel",
+                "取消",
+                true,
+                cx,
+                |this, _window, cx| this.cancel_retouch(cx),
+            ));
+        }
+
+        let prompt_border = if self.retouch_prompt_focused {
+            self.palette.focus_ring
+        } else {
+            self.palette.border_subtle
+        };
+        let prompt_text = if self.retouch_prompt.is_empty() {
+            "点击输入提示词（Enter 确认）".to_string()
+        } else {
+            self.retouch_prompt.clone()
+        };
+        let prompt_color = if self.retouch_prompt.is_empty() {
+            self.palette.text_tertiary_accessible
+        } else {
+            self.palette.text_primary
+        };
+        let prompt_box = div()
+            .id("retouch-prompt")
+            .w_full()
+            .p(px(theme::SPACE_2))
+            .rounded_md()
+            .bg(rgb(self.palette.bg_control))
+            .border_1()
+            .border_color(rgb(prompt_border))
+            .text_size(px(theme::TYPE_CAPTION))
+            .text_color(rgb(prompt_color))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _event, _window, cx| {
+                this.retouch_prompt_focused = !this.retouch_prompt_focused;
+                cx.notify();
+            }))
+            .child(prompt_text);
+
+        let selection_label = match self.state.view_selection() {
+            Some(rect) => format!("选区 {}×{} @ ({}, {})", rect.w, rect.h, rect.x, rect.y),
+            None => "未选区（整张图）".to_string(),
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(modes)
+            .child(prompt_box)
+            .child(controls)
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
+                    .child(selection_label),
+            );
+
+        if !has_image {
+            body = body.child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
+                    .child("未打开图片"),
+            );
+        } else if let Some(reason) = &quarantine {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.status_warn))
+                            .child("本地 AI 修复插件已隔离（连续崩溃）"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
+                            .child(reason.clone()),
+                    ),
+            );
+        } else if !ready {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_1))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_secondary))
+                            .child("未配置本地 AI 修复后端 · 不联网、不下载模型"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_MICRO))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
+                            .child(format!(
+                                "设置 PEEKABOO_RETOUCH_BIN 指向本地可执行文件，参见 {}",
+                                retouch::RETOUCH_INSTALL_HINT
+                            )),
+                    ),
+            );
+        } else {
+            match &self.retouch {
+                RetouchPanelState::Idle => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_tertiary))
+                            .child("消除 / 修复 / 改字 · 结果另存为新 PNG，源文件不变"),
+                    );
+                }
+                RetouchPanelState::Running(control) => {
+                    let (percent, stage) = control.snapshot();
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_secondary))
+                            .child(if stage.is_empty() {
+                                format!("本地后端运行中… {percent}%")
+                            } else {
+                                format!("本地后端运行中… {percent}% · {stage}")
+                            }),
+                    );
+                }
+                RetouchPanelState::Ready { output, bytes } => {
+                    let open_target = output.clone();
+                    body = body
+                        .child(
+                            div()
+                                .text_size(px(theme::TYPE_CAPTION))
+                                .text_color(rgb(self.palette.status_ok))
+                                .child(format!(
+                                    "已生成 {}（{} KB）",
+                                    output
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| output.display().to_string()),
+                                    bytes / 1024
+                                )),
+                        )
+                        .child(self.sidebar_action(
+                            "retouch-open-result",
+                            "打开结果",
+                            true,
+                            cx,
+                            move |this, _window, cx| this.request_open(open_target.clone(), cx),
+                        ));
+                }
+                RetouchPanelState::Error(message) => {
+                    body = body.child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.status_warn))
+                            .child(retouch_error_display(message)),
+                    );
+                }
+            }
+        }
+        body.into_any_element()
+    }
+
     /// User-facing guidance when the optional OCR sidecar pack is missing. Instead of
     /// dumping a bare shell command into a tiny caption, explains that viewing is
     /// unaffected and offers a one-click copy of the source build command.
@@ -8163,6 +8559,10 @@ impl ShellView {
                 .into_any_element(),
         );
         sections.push(
+            self.section("AI 修复", self.retouch_section_body(cx))
+                .into_any_element(),
+        );
+        sections.push(
             self.section("本地插件", self.packs_section_body(cx))
                 .into_any_element(),
         );
@@ -9306,6 +9706,25 @@ fn ocr_error_display(message: &str) -> String {
     }
 }
 
+/// User-facing guidance for local retouch failures (PLUG-03).
+fn retouch_error_display(message: &str) -> String {
+    if message.contains("quarantined") {
+        "本地 AI 修复插件已隔离（连续崩溃），可运行 `peekaboo pack reset retouch` 后重试。"
+            .to_string()
+    } else if message.contains("is not installed") {
+        "未配置本地 AI 修复后端。设置 PEEKABOO_RETOUCH_BIN 指向本地可执行文件即可使用，不联网、不下载模型。"
+            .to_string()
+    } else if message.contains("missing or not executable") {
+        "本地 AI 修复后端不存在或不可执行，请检查 PEEKABOO_RETOUCH_BIN 路径后重试。".to_string()
+    } else if message.contains("timed out") {
+        "本地 AI 修复超时，已终止后端进程；原图和画布未改动。".to_string()
+    } else if message.contains("cancelled") {
+        "已取消本地 AI 修复；原图和画布未改动。".to_string()
+    } else {
+        message.to_string()
+    }
+}
+
 fn focusable_action(
     el: gpui::Stateful<gpui::Div>,
     tab_stop: bool,
@@ -9565,6 +9984,31 @@ mod tests {
                 .contains("重新检查")
         );
         assert_eq!(ocr_error_display("timeout after 10s"), "timeout after 10s");
+    }
+
+    #[test]
+    fn retouch_error_display_and_mode_labels_are_user_friendly() {
+        assert_eq!(RetouchMode::Erase.as_str(), "erase");
+        assert_eq!(RetouchMode::Inpaint.as_str(), "inpaint");
+        assert_eq!(RetouchMode::TextEdit.as_str(), "text_edit");
+        assert_eq!(RetouchMode::ALL.len(), 3);
+        assert!(!RetouchMode::Erase.default_prompt().is_empty());
+
+        assert!(
+            retouch_error_display("local retouch backend 'retouch' is not installed")
+                .contains("不联网")
+        );
+        assert!(
+            retouch_error_display("retouch quarantined: crashed 3 times")
+                .contains("pack reset retouch")
+        );
+        assert!(
+            retouch_error_display("retouch timed out after 180000 ms").contains("原图和画布未改动")
+        );
+        assert_eq!(
+            retouch_error_display("custom backend error"),
+            "custom backend error"
+        );
     }
 
     #[test]

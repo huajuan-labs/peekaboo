@@ -60,7 +60,7 @@ pub struct OcrResult {
 }
 
 /// Pack store root: `PEEKABOO_PACKS_DIR` if set, otherwise the platform data directory.
-fn packs_root() -> Option<PathBuf> {
+pub(crate) fn packs_root() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("PEEKABOO_PACKS_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(dir));
     }
@@ -291,7 +291,7 @@ fn quarantine_path(root: &Path, name: &str) -> PathBuf {
     root.join("quarantine").join(format!("{name}.json"))
 }
 
-fn quarantine_reason_in(root: &Path, name: &str) -> Option<String> {
+pub(crate) fn quarantine_reason_in(root: &Path, name: &str) -> Option<String> {
     let text = std::fs::read_to_string(quarantine_path(root, name)).ok()?;
     let value: Value = serde_json::from_str(&text).ok()?;
     if value.get("quarantined").and_then(Value::as_bool) != Some(true) {
@@ -309,7 +309,7 @@ fn quarantine_reason_in(root: &Path, name: &str) -> Option<String> {
 const CRASH_WINDOW_SECS: u64 = 300;
 const CRASH_THRESHOLD: usize = 3;
 
-fn record_crash_in(root: &Path, name: &str) {
+pub(crate) fn record_crash_in(root: &Path, name: &str) {
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -404,25 +404,25 @@ pub fn find_ocr_binary_in(
         }
     }
     if let Some(root) = root
-        && let Some(bin) = newest_ocr_pack_in(root)
+        && let Some(bin) = newest_pack_binary(root, OCR_PACK_NAME, OCR_BINARY_NAME)
     {
         return Some(bin);
     }
     path_var.and_then(|var| find_in_path(OCR_BINARY_NAME, var))
 }
 
-/// Picks the highest installed `ocr/<version>/peekaboo-ocr`.
+/// Picks the highest installed `<pack>/<version>/<binary>`.
 ///
 /// Versions are compared as dot-separated numeric components (`0.10.0` > `0.9.0`),
 /// with a lexicographic name tie-break for non-numeric suffixes. Kept deliberately
 /// simple: no semver dependency and no manifest lookup.
-fn newest_ocr_pack_in(root: &Path) -> Option<PathBuf> {
-    let mut candidates: Vec<(Vec<u64>, String, PathBuf)> = std::fs::read_dir(root.join("ocr"))
+pub(crate) fn newest_pack_binary(root: &Path, pack: &str, binary: &str) -> Option<PathBuf> {
+    let mut candidates: Vec<(Vec<u64>, String, PathBuf)> = std::fs::read_dir(root.join(pack))
         .ok()?
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let candidate = entry.path().join(OCR_BINARY_NAME);
+            let candidate = entry.path().join(binary);
             is_executable(&candidate).then(|| (version_key(&name), name, candidate))
         })
         .collect();
@@ -430,7 +430,7 @@ fn newest_ocr_pack_in(root: &Path) -> Option<PathBuf> {
     candidates.pop().map(|(_, _, path)| path)
 }
 
-fn version_key(version: &str) -> Vec<u64> {
+pub(crate) fn version_key(version: &str) -> Vec<u64> {
     version
         .split('.')
         .map(|part| {
@@ -440,14 +440,14 @@ fn version_key(version: &str) -> Vec<u64> {
         .collect()
 }
 
-fn find_in_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
+pub(crate) fn find_in_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(path_var)
         .map(|dir| dir.join(name))
         .find(|candidate| is_executable(candidate))
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
@@ -455,7 +455,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|meta| meta.is_file())
         .unwrap_or(false)
@@ -593,7 +593,7 @@ fn run_ocr_in(
         .map_err(|err| format!("OCR pack '{OCR_PACK_NAME}' returned invalid output: {err}"))
 }
 
-fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> JoinHandle<Vec<u8>> {
+pub(crate) fn spawn_reader<R: Read + Send + 'static>(mut reader: R) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut buffer = Vec::new();
         let _ = reader.read_to_end(&mut buffer);

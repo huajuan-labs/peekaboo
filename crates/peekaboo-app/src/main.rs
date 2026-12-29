@@ -30,6 +30,7 @@ mod objc;
 mod pinch;
 #[cfg(target_os = "macos")]
 mod print_source;
+mod retouch;
 
 // Linux GPUI 0.2.2 has no native magnify event; zoom uses Ctrl+wheel (UX-08).
 #[cfg(target_os = "linux")]
