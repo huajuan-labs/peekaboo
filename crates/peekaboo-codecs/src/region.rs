@@ -431,7 +431,7 @@ pub fn decode_region_stream(
                     caps.max_tile_edge,
                     request.limits.max_output_bytes - *total_bytes,
                 )
-                .map_err(&err);
+                .map_err(err);
                 let tile = parsed?;
                 *total_bytes += tile.data.len() as u64;
                 on_tile(tile)?;
