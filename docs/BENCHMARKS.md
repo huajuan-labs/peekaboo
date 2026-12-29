@@ -426,7 +426,17 @@ Recorded macOS pan run (`benches/frame.py --binary target/release/peekaboo-gui -
 | `interval_p95_ms` / `interval_p99_ms` | **16.76 / 16.83 ms** | p99 16.79–33.03 ms |
 | `hitch_count` (> 33 ms) | **1** across 536 frames | 0 / 1 / 0 |
 
-One interval hitch (33.03 ms) appeared in the middle run on a shared host; all three runs passed the p95 gate. Windows tail fields will be recorded once the `windows-latest` CI pan run lands; Linux Xvfb has no display-link ticks, so no pan tail numbers are claimed there.
+One interval hitch (33.03 ms) appeared in the middle run on a shared host; all three runs
+passed the p95 gate. Windows (`windows-latest` CI, commit `c8883c9`,
+`python3 benches/frame.py --binary target\release\peekaboo-gui.exe --cache-dir
+target\fixtures\gui-smoke-prepared --runs 3 --secs 3 --out
+target\fixtures\frame-pan-windows.json`, raw JSON
+[frame-pan-windows.json](benchmarks/frame-pan-windows.json)) recorded `frame_p95_ms`
+**8.86 ms** (gate PASS), `frame_p99_ms` **12.43 ms**, `render_p99_ms` **6.83 ms**,
+`upload_p99_ms` **12.14 ms**, `interval_p95_ms` / `interval_p99_ms` **46.10 / 54.12 ms**
+and `hitch_count` **33** across 308 frames; on the shared CI runner frame pacing is slower
+than a 60 Hz display link, so the interval/hitch count is higher while the ≤ 16 ms p95 gate
+still passes. Linux Xvfb has no display-link ticks, so no pan tail numbers are claimed there.
 
 #### Cross-platform pan p95 and frame interval (INF-08)
 
@@ -435,7 +445,7 @@ One interval hitch (33.03 ms) appeared in the middle run on a shared host; all t
 | Platform | Commit and command | Pan frame p95 | Frame interval p95 | Status |
 | --- | --- | --- | --- | --- |
 | macOS 27.0.1 M4 Retina (2880×1520 framebuffer) | `de56018`, `python3 benches/frame.py --binary target/release/peekaboo-gui --cache-dir /tmp/peekaboo-m128-fixture --runs 3 --secs 3 --gate` | **8.44 ms** | **16.76 ms** | Measured, `gate_pass: true` (`docs/benchmarks/bench-04-pan-tail.json`) |
-| Windows (`windows-latest` CI) | `412ef5a`, `python benches/frame.py --binary target\release\peekaboo-gui.exe --cache-dir target\fixtures\gui-smoke-prepared --runs 3 --secs 3 --out target\fixtures\frame-pan-windows.json` | Pending CI run | Pending CI run | Instrumented in `.github/workflows/ci.yml`; no Windows number is estimated on this macOS host |
+| Windows (`windows-latest` CI) | `c8883c9`, `python3 benches/frame.py --binary target\release\peekaboo-gui.exe --cache-dir target\fixtures\gui-smoke-prepared --runs 3 --secs 3 --out target\fixtures\frame-pan-windows.json` | **8.86 ms** | **46.10 ms** | Measured, `gate_pass: true` ([frame-pan-windows.json](benchmarks/frame-pan-windows.json)); interval p99 54.12 ms, `hitch_count` 33 across 308 frames |
 | Linux (Xvfb, Debian 13 arm64) | `412ef5a`, `xvfb-run -a python3 benches/frame.py --binary target/release/peekaboo-gui --cache-dir /tmp/peekaboo-m128-fixture --runs 3 --secs 3 --gate` | Not collectible | Not collectible | Verified `frames: 0` / `uploads: 0` even with explicit `refresh_windows()`: headless Xvfb provides no display-link/vsync or window-manager visibility events; `frame.py` fails loudly rather than reporting a false pass |
 
 #### Very large image (> 100 MP) benchmark (BENCH-05)
