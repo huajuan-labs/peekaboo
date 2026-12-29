@@ -255,6 +255,15 @@ fn find_in_path(stem: &str, path_var: &OsStr) -> Option<PathBuf> {
 }
 
 fn probe(path: &Path, platform: bool) -> Option<Backend> {
+    // A single retry absorbs transient process-spawn failures on loaded CI
+    // runners without changing the fast success path or hiding a broken pack.
+    probe_once(path, platform).or_else(|| {
+        std::thread::sleep(Duration::from_millis(20));
+        probe_once(path, platform)
+    })
+}
+
+fn probe_once(path: &Path, platform: bool) -> Option<Backend> {
     let mut child = Command::new(path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
