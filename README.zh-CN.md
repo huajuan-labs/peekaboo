@@ -159,7 +159,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 | M0.5b | GPUI 基线 + 画布移植，重跑门槛 | **已完成 —— 确认 GPUI**（帧时间与图像工作集门槛通过，窗口可见时间门槛未通过；见 [BENCHMARKS.md](docs/BENCHMARKS.md)） |
 | M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **进行中** —— macOS 与 Windows 外壳（M1-16）、手势、文件关联、主题生成、任意原图导入（M1-18）以及流式像素命令与配额预留（M1-19）已落地，EXIF 方向归一化已完成（M1-20）；Linux GUI 使用 x11/wayland GPUI 后端（M1-17） |
 | M2 | CLI + MCP 服务与 agent 原生工具 | **进行中** —— JSON CLI（含 `view`、`exif`、`formats`、`index`、`cache`、`collection`）、MCP stdio 服务（11 个只读 + 8 个需显式开启的写入工具）与流式 JPEG 解码已落地 |
-| M3 | 批量转换/重命名、EXIF、直方图、格式支持 | **进行中** —— 批量 dry-run/日志/续跑、EXIF 查看器、直方图、可选格式嗅探（`formats`）、编解码扩展包与逻辑分组/虚拟集合（IDX-04）已落地；色彩管理与剩余扩展包待完成 |
+| M3 | 批量转换/重命名、EXIF、直方图、格式支持 | **进行中** —— 批量 dry-run/日志/续跑、EXIF 查看器、直方图、可选格式嗅探（`formats`）、编解码扩展包、离线平台解码器 shim 与 CLI/MCP 宿主路由（M3-05）以及逻辑分组/虚拟集合（IDX-04）已落地；色彩管理与剩余扩展包待完成 |
 | M4 | 可选 AI 扩展包（OCR、超分、抠图）以独立 sidecar 运行 | **进行中** —— 扩展包生命周期（M4-04）、本地 macOS Vision 与 Windows OCR sidecar（M4-01/M4-05）、编解码扩展包（M3-07）、按需放大/降噪/去模糊（M4-02）与去除背景（M4-03）已落地；其余可选扩展包待完成 |
 
 每条路线图需求都在 [`dev-loop/backlog.toml`](dev-loop/backlog.toml) 中记录验收标准与验证命令；运行 `python3 dev-loop/dev_loop.py next` 可查看下一个待办。

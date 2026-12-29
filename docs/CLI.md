@@ -74,6 +74,20 @@ Defined once in `peekaboo-core::info_schema` (`IMAGE_INFO_SCHEMA_NAME = "peekabo
 
 Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Other formats fail with `decode_error`; files recognised as an optional format family fail with `unsupported_format` (see [`peekaboo formats`](#peekaboo-formats---pretty)).
 
+Optional codec host route (M3-05): before dispatching, the CLI checks whether an
+image argument is an optional format family supported by a locally installed codec
+backend. Discovery order is `PEEKABOO_CODEC_BIN`, an installed platform decoder
+shim (`platform-codec`, macOS ImageIO / Windows WIC), the pure-Rust `codec` pack,
+then `peekaboo-codec` on `PATH`; each candidate must answer a runtime `ping`
+capability probe. Supported files are transcoded to a bounded temporary PNG proxy
+(50 MP default `max_pixels`, 128 MiB output cap, 180 s timeout, deleted on exit),
+and the original path, format label and header dimensions are restored in JSON
+output. Pixel results therefore describe the bounded proxy rather than raw camera
+pixels; the source file is never modified. A backend failure returns
+`decode_error` naming the pack; a format with no supporting backend keeps the
+plain `unsupported_format` error. No codec is linked into the binary and nothing
+is downloaded. See [CODECS.md](CODECS.md).
+
 ### `peekaboo formats [--pretty]`
 
 Reports the built-in and optional image format families with their decoder route and availability. No pixel data is decoded and no OS codec or pack is invoked — `available` is a build-time fact.

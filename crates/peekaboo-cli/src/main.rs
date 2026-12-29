@@ -92,6 +92,9 @@ fn classify(err: &(dyn Error + 'static)) -> (&'static str, String, Option<&'stat
     if let Some(cli) = err.downcast_ref::<CliError>() {
         return (cli.code, cli.message.clone(), None);
     }
+    if let Some(codec) = err.downcast_ref::<peekaboo_codecs::CodecHostError>() {
+        return (codec.code(), codec.to_string(), None);
+    }
     if let Some(measure) = err.downcast_ref::<peekaboo_core::MeasureError>() {
         return (measure.code(), measure.to_string(), None);
     }
@@ -155,6 +158,7 @@ pub(crate) fn emit<T: Serialize>(value: &T, pretty: bool) {
     if let Some(obj) = v.as_object_mut() {
         obj.insert("schema_version".to_string(), json!(SCHEMA_VERSION));
     }
+    peekaboo_codecs::restore_value(&mut v);
     let text = if pretty {
         serde_json::to_string_pretty(&v)
     } else {
@@ -1178,22 +1182,34 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn print_error(err: &(dyn Error + 'static)) {
+    let (code, message, format) = classify(err);
+    eprintln!(
+        "{}",
+        serde_json::to_string(&ErrorOutput {
+            error: ErrorDetail {
+                code,
+                message,
+                format,
+            },
+            schema_version: SCHEMA_VERSION,
+        })
+        .expect("serialize error json")
+    );
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let args = match peekaboo_codecs::prepare_cli_args(&raw) {
+        Ok(args) => args,
+        Err(err) => {
+            print_error(&err);
+            std::process::exit(1);
+        }
+    };
+    let cli = Cli::parse_from(args);
     if let Err(err) = run(cli) {
-        let (code, message, format) = classify(&*err);
-        eprintln!(
-            "{}",
-            serde_json::to_string(&ErrorOutput {
-                error: ErrorDetail {
-                    code,
-                    message,
-                    format,
-                },
-                schema_version: SCHEMA_VERSION,
-            })
-            .expect("serialize error json")
-        );
+        print_error(&*err);
         std::process::exit(1);
     }
 }

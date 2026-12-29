@@ -3844,10 +3844,19 @@ dependencies = [
  "clap",
  "flate2",
  "image",
+ "peekaboo-codecs",
  "peekaboo-core",
  "peekaboo-mcp",
  "peekaboo-packs",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "peekaboo-codecs"
+version = "0.1.0"
+dependencies = [
+ "peekaboo-core",
  "serde_json",
 ]
 
@@ -3869,6 +3878,7 @@ name = "peekaboo-mcp"
 version = "0.1.0"
 dependencies = [
  "image",
+ "peekaboo-codecs",
  "peekaboo-core",
  "serde",
  "serde_json",

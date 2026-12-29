@@ -3,10 +3,13 @@
 Status: **M3-06 implemented** (magic-number sniffing, structured `unsupported_format`
 error, `peekaboo formats` capability report, no new dependencies), **M3-07 implemented**
 (the opt-in local codec pack in `packs/codec/`: HEIC/AVIF via `heifer`, JPEG XL via
-`jxl-oxide`, line-JSON sidecar), **macOS GUI ImageIO route implemented** (bounded
-proxy transcode in `peekaboo-app`, see below), and **FMT-01 policy recorded** (three
-tiers, default-binary entry rule, measured size costs and the unsupported-format answer
-below). The Windows WIC shim and CLI/MCP host route remain open in **M3-05**.
+`jxl-oxide`, line-JSON sidecar), **M3-05 implemented** (opt-in offline platform decoder
+shims in `packs/platform-codec/` for macOS ImageIO and Windows WIC, plus the
+`peekaboo-codecs` host route used by CLI and MCP), **macOS GUI ImageIO route implemented**
+(bounded proxy transcode in `peekaboo-app`, see below), and **FMT-01 policy recorded**
+(three tiers, default-binary entry rule, measured size costs and the unsupported-format
+answer below). RAW through the platform route is implemented where the OS declares a
+RAW decoder; a Linux RAW sidecar evaluation remains open.
 
 Peekaboo decodes **JPEG and PNG** with its built-in decoders (`image` features `jpeg`,
 `png`; `zune-jpeg` for the reduced-IDCT thumbnail path). HEIC, AVIF, JPEG XL and camera
@@ -309,8 +312,27 @@ no network, core stays framework-free per INF-01):
   `animation` unit-tests playback bounds, frame stepping and bounded LRU eviction; `strip`
   checks the extended extension list.
 
-Not yet covered: CLI/MCP commands (`peekaboo info`, `compare`, `convert`, …) still report
-`unsupported_format` for these families; only the GUI has the ImageIO route.
+CLI/MCP host route (M3-05): `peekaboo-codecs` is a small workspace crate used by the
+CLI and MCP server (never by `peekaboo-core`). It discovers an opt-in local backend
+in order — `PEEKABOO_CODEC_BIN`, the installed `platform-codec` shim, the pure-Rust
+`codec` pack, then `peekaboo-codec` on `PATH` — and probes each with a `ping`
+line-JSON request before use. On a supported format, the CLI rewrites image arguments
+to a bounded temporary PNG proxy (`max_pixels` 50 MP, 128 MiB output cap, 180 s
+timeout, deleted on exit) and restores the original path, format label and header
+dimensions in JSON output; MCP applies the same rewrite to `tools/call` arguments
+and results. Pixel results describe the proxy, not raw camera pixels, and the source
+is never modified. A failed backend produces `decode_error` naming the pack; a format
+with no backend still produces the structured `unsupported_format` error. No codec is
+linked into any Peekaboo binary and no download or auto-install occurs.
+
+Platform decoder shims (`packs/platform-codec/`, M3-05): the macOS ImageIO shim
+(`peekaboo-platform-codec.swift`, `bash packs/platform-codec/build.sh`) probes
+`CGImageSourceCopyTypeIdentifiers()` on `ping`; the Windows WIC shim
+(`peekaboo-wic.cs`, `powershell -File packs\platform-codec\build.ps1`) probes installed
+WIC decoders via the registry. Both speak the same `ping` / `info` / `decode` protocol
+as `packs/codec`, so the platform decoder is preferred when its OS codec exists and
+degrades cleanly to `unsupported_format` (or to the pure-Rust `codec` pack) when a
+Store extension is missing.
 
 ## Proposed architecture (for M3-05)
 
@@ -370,10 +392,13 @@ reporting the capability.
 
 - `M3-05a` → **done as M3-06** (sniffing, `unsupported_format`, `peekaboo formats`).
 - `M3-05b` → **done as M3-07** (`packs/codec` sidecar: `heifer` + `jxl-oxide` to PNG).
-- `M3-05c`: macOS ImageIO / Windows WIC platform shim with a runtime probe, plus wiring a
-  host-side route so `peekaboo info`/decode can use the installed codec pack. (macOS GUI
-  ImageIO shim is done; Windows WIC and the CLI/MCP host route are still open.)
-- `M3-05d`: RAW through the platform route and a Linux sidecar evaluation.
+- `M3-05c` → **done as M3-05**: macOS ImageIO / Windows WIC platform shims with a
+  runtime probe (`packs/platform-codec/`), plus the `peekaboo-codecs` host route so
+  CLI `peekaboo info` / pixel commands and MCP tools can use the installed platform
+  shim or `codec` pack. The macOS GUI ImageIO route remains the direct GUI path.
+- `M3-05d`: RAW through the platform route and a Linux sidecar evaluation. RAW now
+  works through the platform shim wherever the OS declares a RAW decoder (macOS
+  ImageIO reports `RAW` on this machine); a Linux RAW sidecar has not been evaluated.
 
 ## References
 

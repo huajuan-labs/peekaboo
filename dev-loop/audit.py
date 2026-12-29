@@ -329,6 +329,41 @@ def check_m3_07() -> None:
     print("ok  M3-07: codec sidecar is a standalone local pack, offline build, not linked into the viewer")
 
 
+PLATFORM_CODEC_DIR = ROOT / "packs" / "platform-codec"
+PLATFORM_CODEC_NETWORK_MARKERS = (
+    "httpclient", "webclient", "webrequest", "downloadfile", "downloadstring",
+    "socket", "urlsession", "nsurlsession", "cfnetwork", "downloadtask",
+    "http://", "https://", "curl", "wget", "start-bitstransfer",
+    "invoke-webrequest", "invoke-restmethod",
+)
+
+
+def check_m3_05() -> None:
+    """Platform codec shims are opt-in offline sidecars; core stays decoder-free."""
+    files = {
+        "peekaboo-platform-codec.swift": ("CGImageSource",),
+        "peekaboo-wic.cs": ("BitmapDecoder", "Registry"),
+        "build.sh": (),
+        "build.ps1": (),
+    }
+    for name, required in files.items():
+        path = PLATFORM_CODEC_DIR / name
+        if not path.is_file() or path.stat().st_size == 0:
+            fail(f"M3-05: missing or empty platform codec file '{path.relative_to(ROOT)}'")
+        text = path.read_text(encoding="utf-8")
+        for marker in required:
+            if marker not in text:
+                fail(f"M3-05: {name} must use '{marker}'")
+        for marker in PLATFORM_CODEC_NETWORK_MARKERS:
+            if marker in text.lower():
+                fail(f"M3-05: network marker '{marker}' in platform-codec/{name}")
+    host_manifest = (ROOT / "crates" / "peekaboo-codecs" / "Cargo.toml").read_text(encoding="utf-8")
+    for forbidden in ("peekaboo-packs", "reqwest", "ureq", "curl", "heifer", "jxl-oxide"):
+        if forbidden in host_manifest:
+            fail(f"M3-05: peekaboo-codecs must not depend on '{forbidden}'")
+    print("ok  M3-05: offline platform codec shims and decoder-free core host route")
+
+
 def check_readme_sync() -> None:
     """Keep README.md (English) and README.zh-CN.md structurally in sync."""
     en = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -364,6 +399,7 @@ def main() -> None:
     check_m4_01()
     check_m4_05()
     check_m3_07()
+    check_m3_05()
     check_readme_sync()
     print("audit OK")
 

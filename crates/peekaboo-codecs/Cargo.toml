@@ -1,0 +1,12 @@
+[package]
+name = "peekaboo-codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional local codec host route for Peekaboo CLI and MCP"
+readme = "../../README.md"
+
+[dependencies]
+peekaboo-core.workspace = true
+serde_json.workspace = true

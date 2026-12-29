@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/peekaboo-core",
+    "crates/peekaboo-codecs",
     "crates/peekaboo-cli",
     "crates/peekaboo-mcp",
     "crates/peekaboo-app",
@@ -9,6 +10,7 @@ members = [
 ]
 default-members = [
     "crates/peekaboo-core",
+    "crates/peekaboo-codecs",
     "crates/peekaboo-cli",
     "crates/peekaboo-mcp",
     "crates/peekaboo-app",
@@ -39,6 +41,7 @@ zune-jpeg = "0.5"
 png = "0.18"
 memmap2 = "0.9"
 peekaboo-core = { path = "crates/peekaboo-core" }
+peekaboo-codecs = { path = "crates/peekaboo-codecs" }
 peekaboo-packs = { path = "crates/peekaboo-packs" }
 
 [profile.release]

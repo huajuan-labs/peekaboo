@@ -91,7 +91,16 @@ files, false otherwise). Every MCP tool result returns JSON with `schema_version
 "invalid_argument"`). Unlike CLI `batch`, MCP `batch` has no dry-run mode without
 `--allow-writes`: permission comes from the host, never from tool arguments.
 
-`ocr` is the only tool that spawns a process: it runs the optional `peekaboo-ocr` sidecar
+Optional codec host route (M3-05): when a tool argument names an optional format
+(`HEIC`, `AVIF`, `JPEG XL`, `RAW`) and a local codec backend answers the runtime
+capability probe (`PEEKABOO_CODEC_BIN`, an installed `platform-codec` shim, the
+`codec` pack, or `peekaboo-codec` on `PATH`), the server transcodes a bounded
+temporary PNG proxy via `peekaboo-codecs` and restores the original path, format
+label and header dimensions in the tool result. No codec is linked into the
+server, no download occurs, and formats with no supporting backend keep their
+structured `unsupported_format` error. See [CODECS.md](CODECS.md).
+
+`ocr` is the only tool dedicated to spawning a sidecar: it runs the optional `peekaboo-ocr` sidecar
 (`PEEKABOO_OCR_BIN`, `PATH`, or an already-installed pack in `PEEKABOO_PACKS_DIR`) as
 `peekaboo-ocr <PATH>` (`peekaboo-ocr.exe` on Windows), expects a JSON object on stdout,
 and returns `{"path": "...", "result": <sidecar object>}`. Discovery is offline and never

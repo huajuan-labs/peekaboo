@@ -624,8 +624,35 @@ fn collection_show_json(
     }))
 }
 
-/// Dispatch a `tools/call` to a core function. Unknown tools and argument errors fail fast.
+/// Dispatch a `tools/call` to a core function, routing optional-format paths through
+/// an installed local codec backend when available (M3-05). Unknown tools and
+/// argument errors fail fast; with no backend the core's `unsupported_format` answer
+/// is returned unchanged.
 pub fn call(
+    name: &str,
+    arguments: Option<&Value>,
+    permissions: &Permissions,
+    sidecars: &Sidecars,
+) -> ToolResult {
+    let routed = match peekaboo_codecs::prepare_mcp_args(arguments) {
+        Ok(routed) => routed,
+        Err(err) => return ToolResult::error(err.to_string()),
+    };
+    let mut result = call_inner(name, routed.as_ref(), permissions, sidecars);
+    for content in &mut result.content {
+        if let Ok(mut value) = serde_json::from_str::<Value>(&content.text) {
+            peekaboo_codecs::restore_value(&mut value);
+            if let Ok(restored) = serde_json::to_string(&value) {
+                content.text = restored;
+                continue;
+            }
+        }
+        peekaboo_codecs::restore_text(&mut content.text);
+    }
+    result
+}
+
+fn call_inner(
     name: &str,
     arguments: Option<&Value>,
     permissions: &Permissions,
