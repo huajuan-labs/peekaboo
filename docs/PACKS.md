@@ -287,6 +287,20 @@ peekaboo pack run ocr --request '{"op":"ocr","path":"photo.jpg"}'
 # MCP tool `ocr` (auto-discovers the installed pack or PEEKABOO_OCR_BIN)
 ```
 
+## User-supplied local sidecar overrides (M4-08)
+
+Hosts without a packaged sidecar (for example Linux) can point Peekaboo at a local executable through environment variables. Discovery is purely local: the env override first, then the newest pack in the pack store, then `PATH`. No model weights are bundled, downloaded or fetched over the network, and a sidecar that is not configured fails with `pack_missing` (CLI) or an actionable local-backend hint (GUI) that names the variable to set.
+
+| Capability | Environment variable | Contract |
+| --- | --- | --- |
+| OCR | `PEEKABOO_OCR_BIN` | line-JSON pack protocol or `<sidecar> <PATH>` JSON result; `pack_missing` when absent |
+| Upscale / denoise / deblur | `PEEKABOO_UPSCALE_BIN` | line-JSON `enhance` request/events (`docs/UPSCALE.md`) |
+| Background removal | `PEEKABOO_BGREMOVE_BIN` | line-JSON request/events (`docs/BG-REMOVE.md`) |
+| Local retouch (inpaint / erase / text) | `PEEKABOO_RETOUCH_BIN` | line-JSON retouch protocol (`docs/RETOUCH.md`) |
+| Chat-edit agent | `PEEKABOO_AGENT_BIN` | line-JSON plan protocol (`docs/AGENT-EDIT.md`) |
+
+The fake-sidecar tests in `peekaboo-app` exercise the OCR, upscale, background-removal, retouch and agent bridges; they run on Linux CI with `#!/bin/sh` stand-ins and prove the resolution precedence and the line-JSON round-trip without any model or network access.
+
 ## Licence and patent isolation per pack (FMT-02)
 
 No optional codec or AI dependency is linked into `peekaboo-core`, `peekaboo-gui` or
