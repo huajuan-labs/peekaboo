@@ -42,6 +42,7 @@ internal static class PeekabooBgRemove
             return 2;
         }
         string outputPath = null;
+        bool outputExisted = false;
         try
         {
             string line = Console.In.ReadLine();
@@ -76,6 +77,7 @@ internal static class PeekabooBgRemove
             }
             sourcePath = Path.GetFullPath(sourcePath);
             outputPath = Path.GetFullPath(outputPath);
+            outputExisted = File.Exists(outputPath);
             if (string.Equals(sourcePath, outputPath, StringComparison.OrdinalIgnoreCase))
             {
                 throw new Exception("output must never be the source image");
@@ -167,7 +169,7 @@ internal static class PeekabooBgRemove
         }
         catch (Exception ex)
         {
-            if (!string.IsNullOrEmpty(outputPath))
+            if (!string.IsNullOrEmpty(outputPath) && !outputExisted)
             {
                 try { if (File.Exists(outputPath)) { File.Delete(outputPath); } } catch { }
             }
