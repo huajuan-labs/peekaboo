@@ -9,6 +9,7 @@
 [meta]
 schema = 1
 updated = "2026-12-30"
+legacy_verification = ["M0-01", "M0-02", "M0-03", "M0-04", "M0-05", "M0-06", "M0-07", "M0-08", "M05-01", "M05-02", "M05-03", "M05-04", "M1-05", "M1-08", "M3-04", "M3-05", "M4-02", "M4-03", "M1-18", "M1-20", "M1-21", "M2-14", "INF-06", "M1-24", "M1-25", "M1-26", "M1-27", "M1-28", "M1-29", "M1-30", "M1-31", "M1-32", "M1-33", "M2-15", "M3-08", "INF-07", "INF-08", "VIEW-02", "VIEW-03", "VIEW-04", "VIEW-05", "VIEW-06", "IDX-02", "IDX-03", "IDX-04", "BRW-01", "ASSOC-01", "FMT-02", "EDIT-01", "EDIT-02", "EDIT-03", "EDIT-04", "PLUG-01", "PLUG-02", "PLUG-03", "PLUG-04", "PKG-01", "UX-01", "FMT-03", "PRINT-01", "OPEN-01", "OPEN-02", "OPEN-03", "FMT-04", "UX-05", "BRW-03", "M1-34", "M2-16", "M3-09", "M3-10", "M4-06", "INF-09", "INF-11", "INF-10", "BENCH-04", "BENCH-05"]  # legacy records that predate the INF-13 verification provenance gate
 milestones = ["M0", "M0.5", "M0.5b", "M1", "M2", "M3", "M4", "INF"]
 priorities = ["P0", "P1", "P2"]
 statuses = ["open", "in_progress", "done"]
@@ -3101,14 +3102,22 @@ title = "Verification provenance gate: done requirements must record verified_at
 milestone = "INF"
 area = "infra"
 priority = "P1"
-status = "open"
+status = "done"
+session = "jpj-main"
+claimed_at = "2026-12-30"
+verified_at = "2026-12-30"
+verified_head = "589bebe"
+done_at = "2026-12-30"
+commit = "589bebe"
+notes = "lint warns on done items without verified_at/commit unless listed in meta.legacy_verification (76 legacy records annotated); unit tests added in dev-loop/test_dev_loop.py"
 source = "2026-12-30 next-requirements review: 26 done items missing verified_at, 76 missing commit in dev-loop/backlog.toml"
 acceptance = [
   "dev_loop.py lint reports done requirements without verified_at (and without commit) as at least warnings, with an explicit legacy allowlist for records that predate the gate",
   "The 26 done items missing verified_at are backfilled from git history, docs/BENCHMARKS.md or verification notes, or annotated as legacy exceptions in the backlog",
   "A unit test or self-check covers the new lint rule; lint stays green",
 ]
-verify = ["python dev-loop/dev_loop.py lint", "python -c \"import pathlib; s=pathlib.Path('dev-loop/dev_loop.py').read_text(encoding='utf-8'); assert 'legacy' in s.lower() or 'verified_at' in s\""]
+verify = ["python dev-loop/dev_loop.py lint", "python -m unittest discover -s dev-loop -p \"test_*.py\""]
+
 
 [[requirement]]
 id = "M1-35"
