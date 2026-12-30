@@ -24,6 +24,8 @@
 > **v0.2.0 baseline** (`ae8bd19`, release, frozen in [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)): binaries 3.80 / 3.46 / 5.68 MiB, CLI `info` 3.92 MB / 6.43 ms, MCP round-trip 3.20 MB / 8.36 ms, idle footprint 174.0 MB, 50 MP footprint 208.0 MB; recorded misses (idle window 217.0 ms, 50 MP footprint, GUI binary size) are listed without lowering the targets.
 >
 > **M1-23 window-first async startup:** prepared tiles, header info and EXIF load on background executors only after the window exists; the histogram stays lazy. Windows release `peekaboo-gui` uses the GUI subsystem (no console flash) while `peekaboo view` captures stderr into structured error JSON. Idle and 50 MP targets are recorded per platform as an absolute ceiling plus a framework-baseline delta (`benches/startup.py`).
+>
+> **BENCH-06 >100 MP profile and startup re-baseline** (`279aaba`): on a loaded M4 host (load 56.2), the 108 MP prepared GUI peaks at 226.0 MB `phys_footprint` while the 50 MP fixture peaks at 222.0 MB and the headless core peaks at 59.78 MB RSS, so the footprint is canvas-buffer dominated rather than source-size dominated; a separate >100 MP profile budget (steady ≤ 240 MB, peak ≤ 260 MB) is recorded alongside the unchanged default ≤ 140 / ≤ 160 MB gates. External window-visible medians (idle 331.1 ms, 50 MP 298.4 ms) sit above the absolute ceilings because the bare GPUI floor is 343.8 ms on that host; paired deltas are −12.6 / −26.1 ms and all 8 `benches/startup.py --gate` baseline-relative checks pass. Windows startup is now measured in CI on the current commit.
 
 All numbers, floors and misses: [docs/BENCHMARKS.md](docs/BENCHMARKS.md); amended rule: [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md).
 

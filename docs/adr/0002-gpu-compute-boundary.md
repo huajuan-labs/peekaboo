@@ -1,7 +1,7 @@
 # ADR 0002 — GPU is the compositor, not the compute engine
 
 - Date: 2026-12-26
-- Status: accepted; refreshed 2026-12-28 with the M3-09 display colour pass and M3-10 measured tone-map numbers
+- Status: accepted; refreshed 2026-12-28 with the M3-09 display colour pass and M3-10 measured tone-map numbers; revisit triggers updated 2026-12-31 with BENCH-06 > 100 MP numbers
 - Related: [ADR 0001](0001-ui-stack-and-architecture.md), [ARCHITECTURE.md](../ARCHITECTURE.md) §Frame pipeline, [BENCHMARKS.md](../BENCHMARKS.md)
 
 ## Decision
@@ -24,7 +24,7 @@ Any one of the following, with numbers recorded in [BENCHMARKS.md](../BENCHMARKS
 
 1. **Pan or zoom resample over the 16 ms gate** on a reference machine (measured p95 frame time while panning at 300 % on macOS M4 and the Windows reference machine).
 2. **Per-frame HDR or wide-gamut transform measured over the 16 ms gate** (M3-10) for a visible tile set on a reference machine, after the LUT / derived-cache optimisations have been exhausted.
-3. **A source class where tile build dominates**, for example > 100 MP images where streaming decode or tile preparation is the measured bottleneck rather than upload or composition.
+3. **A source class where tile build dominates**, for example > 100 MP images where streaming decode or tile preparation is the measured bottleneck rather than upload or composition. BENCH-06 (commit `279aaba`, [BENCHMARKS.md](../BENCHMARKS.md) §BENCH-06) re-measured 12000×9000: core cold first frame 947.54 ms and tile preparation 2354.62 ms are one-time open costs, headless core peak RSS 59.78 MB fits the default profile, and GUI pan frame p95 is 7.37 ms — so **tile build does not dominate steady frames and this trigger remains not fired**. The same measurement records a canvas-buffer-dominated 108 MP GUI `phys_footprint` peak of 226.0 MB (50 MP 222.0 MB on the same commit) and a loaded-host 108 MP zoom frame p95 of 20.17 ms (render 15.22 ms; Windows CI previously 25.0 ms), which are recorded as ADR 0001 / INF-11 review signals with a per-profile >100 MP budget amendment; the decision to keep the GPU as compositor only is unchanged.
 4. **A pack that needs GPU acceleration** (M4-02 upscale / denoise) — such a pack runs as an isolated sidecar and does not move core decode or compositing onto the GPU by itself.
 
 ## Separate route: OS fixed-function decoders

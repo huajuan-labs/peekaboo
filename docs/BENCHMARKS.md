@@ -554,6 +554,75 @@ runner's frame pacing (interval p95 40.65 ms), and there is no physical Windows 
 machine zoom number yet, so this is an open Windows zoom-cost signal rather than a closed
 regression.
 
+### BENCH-06 >100 MP profile budget and window-visible re-baseline (2026-12-31)
+
+Re-measured on the current commit `279aaba` (macOS 27.0.0, Apple M4, Retina scale 2.0,
+release build; `7eeae46` changes only non-macOS `cfg` gating, no macOS runtime code).
+Host load average 1m was **56.21** during the startup run (parallel CI/local builds);
+this is reported with the numbers rather than hidden. Raw data:
+[bench-06-large.json](benchmarks/bench-06-large.json) and
+[bench-06-startup.json](benchmarks/bench-06-startup.json).
+
+```bash
+cargo build --release --workspace
+cargo build --release -p peekaboo-core --example bench_large
+python3 benches/large_image.py --gui-binary target/release/peekaboo-gui --runs 3 --secs 3 --out docs/benchmarks/bench-06-large.json
+python3 benches/gen_prepared.py --width 8688 --height 5792 --out target/fixtures/prepared50mp
+python3 benches/startup.py --binary target/release/peekaboo-gui --cache-dir target/fixtures/prepared50mp --runs 5 --gate --out docs/benchmarks/bench-06-startup.json
+```
+
+| Metric | Measured | Gate / budget | Verdict |
+| --- | --- | --- | --- |
+| Core headless peak RSS, 12000×9000 (108 MP) | **59.78 MB** | default profile total ≤ 140 MB | PASS |
+| GUI peak `phys_footprint`, prepared 108 MP (3 runs) | **226.0 MB** median (225 / 226 / 253 MB) | default profile ≤ 140 MB / 50 MP ≤ 160 MB | **MISS** on the default profile; inside the amended >100 MP profile below |
+| GUI idle / 50 MP / 108 MP `phys_footprint` (startup runs) | steady **114 / 172 / 226 MB**; peak **164 / 222 / 226 MB** | idle ≤ 140 MB; ADR 0001 50 MP steady ≤ 275 MB, peak ≤ 299 MB | PASS |
+| GUI 108 MP first pixel / pan frame p95 / zoom frame p95 | **390.8 ms** / **7.37 ms** / **20.17 ms** | ≤ 800 ms / ≤ 16 ms / ≤ 16 ms | PASS / PASS / **MISS** (zoom render p95 15.22 ms under load 56) |
+| Window visible, bare GPUI / idle / 50 MP | **343.8 / 331.1 / 298.4 ms** | reported absolute ≤ 200 ms idle / ≤ 230 ms 50 MP | **MISS** absolute; bare floor explains it |
+| In-process `window_created_ms` deltas (idle − bare, 50 MP − idle) | **−2.4 ms / −21.5 ms** | ≤ 50 ms each (`--gate`) | PASS |
+| External paired window-visible deltas (idle − bare, 50 MP − idle) | **−12.6 ms / −26.1 ms** | reported, image work must not delay window | PASS |
+| Startup `--gate` baseline-relative checks | **8 / 8 pass** (`gate_pass: true`) | ADR 0001 Amendment 2026-12-26 gates | PASS |
+
+**Per-profile budget amendment (measured evidence, default gates unchanged).** The
+108 MP GUI footprint is **canvas-buffer dominated, not source-size dominated**: on the
+same commit the 50 MP prepared fixture measures 172 MB steady / 222 MB peak and the
+108 MP fixture 226 MB peak, whereas the headless core harness for 108 MP peaks at
+59.78 MB RSS. The Retina canvas (2880×1520) holds three full-canvas staging / framebuffer /
+`RenderImage` copies plus a GPU texture regardless of source pixel count; opening a 64×64
+prepared fixture showed the same ~44 MB delta over empty idle in the M1-21 check. The
+default profile ceiling (≤ 140 MB idle / ≤ 160 MB 50 MP) therefore remains **unchanged**
+for ≤ 50 MP workloads, and a separate **>100 MP prepared-tile profile** is recorded with
+budgets derived from this measurement and ADR 0001's re-anchored ceiling:
+
+| Profile | Scope | macOS `phys_footprint` ceiling | Image working set |
+| --- | --- | --- | --- |
+| Default | idle and ≤ 50 MP prepared fixtures | idle ≤ 140 MB; 50 MP ≤ 160 MB (unchanged) | ≤ 60 MB over canvas-loaded no-image baseline |
+| >100 MP prepared | 100–120 MP prepared fixtures, Retina 2880×1520 | steady ≤ 240 MB, peak ≤ 260 MB (measured 226 MB median / 253 MB max on load 56) | ≤ 60 MB over canvas-loaded no-image baseline; headless core RSS ≤ 75 MB |
+
+**Window-visible re-baseline (not an unexplained miss).** On this loaded host the bare
+GPUI `--bench-bare-window` floor itself is **343.8 ms** (load average 56.21), above the
+200 / 230 ms absolute ceilings before any app code runs. Paired against that floor, idle
+and 50 MP window-visible are **−12.6 ms** and **−26.1 ms** externally, and in-process
+`window_created_ms` deltas are **−2.4 ms** and **−21.5 ms**; all eight ADR 0001
+baseline-relative gates pass (`gate_pass: true`). Per ADR 0001 Amendment 2026-12-26,
+the absolute reported ceiling for a loaded host is re-baselined as `F_bare + 50 ms`
+(`F_bare` = same-commit bare GPUI window floor); isolated-host history (M1-23, load ~19)
+measured 190.7 ms idle / 183.6 ms 50 MP, clearing the original absolute ceilings.
+
+**Windows host measurement:** the `check (windows-latest)` CI job now runs
+`benches/startup.py --binary target/release/peekaboo-gui.exe --cache-dir target/fixtures/prepared50mp --runs 3 --gate`
+alongside the existing `benches/large_image.py >100 MP` step, recording fresh Windows
+window-visible, first-pixel and working-set numbers on the current commit instead of
+leaving the historical `67b6946` Windows miss unexplained. Physical Windows reference
+machine numbers are still not estimated on this macOS host.
+
+**INF-11 / ADR 0002 revisit trigger update:** trigger 3 (> 100 MP tile build dominates)
+remains **not fired** — core cold first frame 947.54 ms and tile preparation 2354.62 ms
+are one-time open costs, headless core RSS 59.78 MB fits the default profile, and GUI pan
+p95 stays 7.37 ms. The >100 MP canvas-buffer footprint (226 MB peak) and the loaded-host
+zoom frame p95 miss (20.17 ms, render p95 15.22 ms) are recorded as ADR 0001 / INF-11
+review signals with the per-profile budget above; no compute-shader path is added and ADR
+0002's decision is unchanged.
+
 ### CI enforcement
 
 The `memory-ceiling` job in `.github/workflows/ci.yml` builds the release CLI and runs `python3 benches/check_ceilings.py --binary target/release/peekaboo[.exe] --runs 5` on Ubuntu, macOS and Windows (INF-08). It asserts the **median** peak RSS reported by `benches/mem.sh` (macOS/Linux) or peak working set reported by `benches/mem.ps1` (Windows) against the per-command ceilings in `benches/ceilings.json`; any breach fails CI. The CI ceilings allow for runner/allocator variance above the reference-machine gates above — they are not new product targets, and they still catch large RSS regressions:

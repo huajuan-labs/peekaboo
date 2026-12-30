@@ -78,6 +78,13 @@ jobs:
         run: |
           python3 benches/large_image.py --gui-binary target/release/peekaboo-gui.exe --runs 3 --secs 3 --out target/fixtures/bench-05-windows.json
           Get-Content target/fixtures/bench-05-windows.json
+      - name: Measure Windows startup window-visible gates (BENCH-06)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python3 benches/gen_prepared.py --width 8688 --height 5792 --out target/fixtures/prepared50mp
+          python3 benches/startup.py --binary target/release/peekaboo-gui.exe --cache-dir target/fixtures/prepared50mp --runs 3 --gate --out target/fixtures/startup-windows.json
+          Get-Content target/fixtures/startup-windows.json
       - name: Smoke-test Windows offline AI sidecars (M4-07)
         if: runner.os == 'Windows'
         shell: pwsh

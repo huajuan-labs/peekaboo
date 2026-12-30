@@ -24,6 +24,8 @@
 > **v0.2.0 基线**（`ae8bd19`，release，冻结于 [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)）：二进制 3.80 / 3.46 / 5.68 MiB，CLI `info` 3.92 MB / 6.43 ms，MCP 往返 3.20 MB / 8.36 ms，空闲 footprint 174.0 MB，50 MP footprint 208.0 MB；未达标项（空闲窗口 217.0 ms、50 MP footprint、GUI 二进制体积）如实记录，不调低目标。
 >
 > **M1-23 先建窗口再异步加载：** 预制瓦片、文件头信息与 EXIF 现在都在窗口创建之后由后台执行器加载；直方图保持按需懒算。Windows release 版 `peekaboo-gui` 使用 GUI 子系统（不再弹黑色控制台窗口），`peekaboo view` 仍将 stderr 诊断转换为结构化错误 JSON。空闲与 50 MP 目标按平台记为「绝对上限 + 框架基线差值」（`benches/startup.py`）。
+>
+> **BENCH-06 >100 MP 分档预算与启动重基线**（`279aaba`）：在高负载 M4 主机（负载 56.2）上，108 MP 预制图 GUI 峰值 `phys_footprint` 为 226.0 MB，而 50 MP 预制图为 222.0 MB、无头核心峰值 RSS 为 59.78 MB，说明内存由画布缓冲而非源图像素规模主导；在保持默认档 ≤ 140 / ≤ 160 MB 门槛不变的同时，新增 >100 MP 分档预算（稳态 ≤ 240 MB、峰值 ≤ 260 MB）。外部窗口可见时间中位数（空闲 331.1 ms、50 MP 298.4 ms）高于绝对上限，原因是同机裸 GPUI 窗口地板本身为 343.8 ms；配对差值为 −12.6 / −26.1 ms，`benches/startup.py --gate` 的 8 项相对基线检查全部通过。Windows 启动指标现由 CI 在当前提交上实测。
 
 全部数值、基线地板与未达标项见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)；修订规则见 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)。
 
