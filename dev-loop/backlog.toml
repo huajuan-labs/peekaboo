@@ -3148,7 +3148,13 @@ title = "Slideshow mode: full-screen playback with interval, loop, random order 
 milestone = "M1"
 area = "app"
 priority = "P2"
-status = "open"
+status = "done"
+session = "workbuddy-brw-04"
+claimed_at = "2026-12-31"
+verified_at = "2026-12-31"
+verified_head = "f08e1e3"
+done_at = "2026-12-31"
+notes = "Implemented full-screen slideshow state machine, timer/window-activation wiring, settings and docs."
 source = "2026-12-30 next-requirements review (viewer parity); docs/VIEWING.md"
 acceptance = [
   "A slideshow action starts full-screen playback across the current folder or collection with configurable interval (2–30 s), optional loop and random order",

@@ -266,6 +266,40 @@ pub const ZOOM_STEP_CHOICES: [Choice<u32>; 4] = [
     },
 ];
 
+/// Slideshow interval choices in seconds (BRW-04, 2–30 s).
+pub const SLIDESHOW_INTERVALS: [Choice<u32>; 6] = [
+    Choice {
+        value: 2,
+        label: "2 秒",
+        detail: "快速浏览",
+    },
+    Choice {
+        value: 3,
+        label: "3 秒",
+        detail: "较快节奏",
+    },
+    Choice {
+        value: 5,
+        label: "5 秒",
+        detail: "默认，适合细看",
+    },
+    Choice {
+        value: 8,
+        label: "8 秒",
+        detail: "舒缓节奏",
+    },
+    Choice {
+        value: 15,
+        label: "15 秒",
+        detail: "慢速展示",
+    },
+    Choice {
+        value: 30,
+        label: "30 秒",
+        detail: "最长间隔",
+    },
+];
+
 /// How the thumbnail strip arranges images.
 pub const GROUPINGS: [Choice<Grouping>; 2] = [
     Choice {

@@ -16,7 +16,8 @@ use gpui::{
     FocusHandle, FontWeight, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, Point, Render, RenderImage,
     ScrollDelta, ScrollHandle, ScrollWheelEvent, SystemMenuType, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, canvas, div, hsla, img, point, prelude::*, px, rgb, size,
+    WindowBounds, WindowHandle, WindowOptions, canvas, div, hsla, img, point, prelude::*, px, rgb,
+    size,
 };
 use image::{Frame, ImageBuffer, Rgba};
 use peekaboo_core::compare_view::{CompareConfig, CompareMode, split_fraction_from_x, split_x};
@@ -112,6 +113,7 @@ mod menu_actions {
             MenuOpenSettings,
             MenuMinimize,
             MenuFullscreen,
+            MenuToggleSlideshow,
             MenuWorkspaceSimple,
             MenuWorkspaceBrowse,
             MenuWorkspaceWall,
@@ -128,8 +130,8 @@ pub use menu_actions::{
     MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit, MenuFullscreen, MenuHide, MenuMinimize,
     MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder, MenuOpenSettings, MenuPrevImage,
     MenuPrint, MenuPrintActualSize, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo,
-    MenuToggleSourceTree, MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple,
-    MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
+    MenuToggleSlideshow, MenuToggleSourceTree, MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse,
+    MenuWorkspaceSimple, MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -245,6 +247,7 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("最小化", MenuMinimize),
                 MenuItem::action("进入 / 退出全屏", MenuFullscreen),
+                MenuItem::action("幻灯片播放 / 退出", MenuToggleSlideshow),
             ],
         },
     ]
@@ -475,9 +478,18 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
                     );
                     view.os_open_paths = Some(os_open);
                     view.prefs = initial_prefs;
+                    view.slideshow =
+                        crate::slideshow::Slideshow::new(view.prefs.slideshow_options());
+                    view.slideshow_window = window.window_handle().downcast::<ShellView>();
                     view.refresh_palette(window, cx);
                     cx.observe_window_appearance(window, |this, window, cx| {
                         this.refresh_palette(window, cx);
+                    })
+                    .detach();
+                    cx.observe_window_activation(window, |this, window, cx| {
+                        if !window.is_window_active() {
+                            this.on_slideshow_blur(cx);
+                        }
                     })
                     .detach();
                     view.tree_visible = view.prefs.tree_visible.unwrap_or(false);
@@ -723,6 +735,12 @@ struct ShellView {
     canvas_scale: f32,
     canvas_fb_w: u32,
     canvas_fb_h: u32,
+    /// Full-screen slideshow playback state (BRW-04).
+    slideshow: crate::slideshow::Slideshow,
+    /// Whether slideshow entered immersive fullscreen itself (so exit restores it).
+    slideshow_entered_fullscreen: bool,
+    /// Owner window handle for timer-driven fullscreen exit.
+    slideshow_window: Option<WindowHandle<Self>>,
     focus_handle: FocusHandle,
 }
 
@@ -889,6 +907,9 @@ impl ShellView {
             canvas_scale: 1.0,
             canvas_fb_w: 0,
             canvas_fb_h: 0,
+            slideshow: crate::slideshow::Slideshow::default(),
+            slideshow_entered_fullscreen: false,
+            slideshow_window: None,
             focus_handle: cx.focus_handle(),
         };
         view.arm_shortcuts_hint_timer(cx);
@@ -2048,6 +2069,10 @@ impl ShellView {
             cx.notify();
             return;
         }
+        if command == Command::ToggleSlideshow {
+            self.toggle_slideshow(window, cx);
+            return;
+        }
         if command == Command::Quit {
             self.sync_prefs(window);
             cx.quit();
@@ -2062,6 +2087,20 @@ impl ShellView {
                 self.paint_dirty(window, cx);
                 cx.notify();
             }
+            return;
+        }
+        if self.slideshow.is_active()
+            && let Some(delta) = match command {
+                Command::PrevThumbnail => Some(-1),
+                Command::NextThumbnail => Some(1),
+                _ => None,
+            }
+        {
+            if let Some(index) = self.slideshow.step(delta, Instant::now()) {
+                self.open_slideshow_index(index, cx);
+                self.arm_slideshow_timer(cx);
+            }
+            cx.notify();
             return;
         }
         if self.state.apply(command) {
@@ -2117,6 +2156,158 @@ impl ShellView {
             self.paint_dirty(window, cx);
             cx.notify();
         }
+    }
+
+    // ---- Full-screen slideshow (BRW-04) ----
+
+    fn slideshow_seed() -> u64 {
+        SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1)
+    }
+
+    fn toggle_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.slideshow.is_active() {
+            self.stop_slideshow(window, cx);
+            return;
+        }
+        let Some(strip) = self.state.strip() else {
+            self.slideshow.message = Some("幻灯片需要先打开一个文件夹或图库中的图片".to_string());
+            cx.notify();
+            return;
+        };
+        let len = strip.len();
+        if len < 2 {
+            self.slideshow.message = Some("当前列表不足两张图片，无法播放幻灯片".to_string());
+            cx.notify();
+            return;
+        }
+        let current = strip.selected();
+        let options = self.prefs.slideshow_options();
+        let seed = Self::slideshow_seed();
+        if let Some(index) = self
+            .slideshow
+            .start(len, current, options, seed, Instant::now())
+        {
+            self.settings_open = false;
+            if !self.state.immersive() {
+                self.dispatch(Command::ToggleFullscreen, window, cx);
+                self.slideshow_entered_fullscreen = true;
+            } else {
+                self.slideshow_entered_fullscreen = false;
+            }
+            self.open_slideshow_index(index, cx);
+            self.arm_slideshow_timer(cx);
+        }
+        cx.notify();
+    }
+
+    fn open_slideshow_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.state.strip().and_then(|strip| strip.path(index)) else {
+            self.slideshow.on_decode_error(Instant::now());
+            cx.notify();
+            return;
+        };
+        self.reveal_selection = true;
+        self.neighbour_prefetch
+            .note_navigation(Some(TravelDirection::Forward));
+        self.request_open(path, cx);
+    }
+
+    fn stop_slideshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.slideshow.is_active() {
+            return;
+        }
+        self.slideshow.stop();
+        self.tile_prefetch.reset();
+        self.neighbour_prefetch.reclaim_all();
+        if self.slideshow_entered_fullscreen && self.state.immersive() {
+            self.dispatch(Command::ToggleFullscreen, window, cx);
+        }
+        self.slideshow_entered_fullscreen = false;
+        cx.notify();
+    }
+
+    fn on_slideshow_blur(&mut self, cx: &mut Context<Self>) {
+        if self.slideshow.is_playing() {
+            self.slideshow
+                .pause(crate::slideshow::PauseReason::Blur, Instant::now());
+            cx.notify();
+        }
+    }
+
+    fn on_slideshow_decode_error(&mut self, cx: &mut Context<Self>) {
+        if self.slideshow.is_playing() {
+            self.slideshow.on_decode_error(Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// Arms a single-shot timer for the current slideshow deadline, invalidated by epoch.
+    fn arm_slideshow_timer(&mut self, cx: &mut Context<Self>) {
+        let Some(wait) = self.slideshow.wait_until(Instant::now()) else {
+            return;
+        };
+        let epoch = self.slideshow.epoch();
+        let handle = self.slideshow_window;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let finished = this
+                .update(cx, |view, cx| {
+                    if view.slideshow.epoch() != epoch {
+                        return None;
+                    }
+                    match view.slideshow.tick(Instant::now()) {
+                        crate::slideshow::TickOutcome::Open(index) => {
+                            view.open_slideshow_index(index, cx);
+                            view.arm_slideshow_timer(cx);
+                            Some(false)
+                        }
+                        crate::slideshow::TickOutcome::Finished => Some(true),
+                        crate::slideshow::TickOutcome::None => None,
+                    }
+                })
+                .ok()
+                .flatten();
+            if finished == Some(true)
+                && let Some(handle) = handle
+            {
+                handle
+                    .update(cx, |view, window, cx| view.stop_slideshow(window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn sync_slideshow_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = self.prefs.slideshow_options();
+        self.slideshow
+            .set_options(options, Instant::now(), Self::slideshow_seed());
+        self.arm_slideshow_timer(cx);
+        self.sync_prefs(window);
+        cx.notify();
+    }
+
+    fn apply_slideshow_interval(&mut self, secs: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.slideshow_interval_secs = Some(crate::slideshow::clamped_interval(secs));
+        self.sync_slideshow_options(window, cx);
+    }
+
+    fn apply_slideshow_loop(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.slideshow_loop = Some(enabled);
+        self.sync_slideshow_options(window, cx);
+    }
+
+    fn apply_slideshow_random(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.slideshow_random = Some(enabled);
+        self.sync_slideshow_options(window, cx);
     }
 
     /// Arms a timer that clears the current shortcut-hint deadline and notifies the view
@@ -2307,6 +2498,7 @@ impl ShellView {
                             }
                             Err(err) => {
                                 view.state.set_open_error(Some(err));
+                                view.on_slideshow_decode_error(cx);
                                 cx.notify();
                             }
                         }
@@ -2320,6 +2512,7 @@ impl ShellView {
                         }
                         view.opening_path = None;
                         view.state.set_open_error(Some(err));
+                        view.on_slideshow_decode_error(cx);
                         cx.notify();
                     })
                     .ok();
@@ -4742,6 +4935,31 @@ impl ShellView {
                 return;
             }
         }
+        // Slideshow playback owns Space (pause/resume), Esc (exit) and Left/Right (step).
+        if self.slideshow.is_active() && bare_mods {
+            match event.keystroke.key.as_str() {
+                "space" => {
+                    self.slideshow.toggle_pause(Instant::now());
+                    self.arm_slideshow_timer(cx);
+                    cx.notify();
+                    return;
+                }
+                "escape" => {
+                    self.stop_slideshow(window, cx);
+                    return;
+                }
+                "left" | "right" => {
+                    let delta = if event.keystroke.key == "left" { -1 } else { 1 };
+                    if let Some(index) = self.slideshow.step(delta, Instant::now()) {
+                        self.open_slideshow_index(index, cx);
+                        self.arm_slideshow_timer(cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
         // Shift+← / Shift+→ operate the A/B split slider (VIEW-03); plain arrows
         // still pan both sides in synchrony.
         if mods.shift && !mods.platform && !mods.control && !mods.alt {
@@ -5515,6 +5733,16 @@ impl ShellView {
                 cx,
             ));
         }
+        right = right.child(self.toolbar_button(
+            "toggle-slideshow",
+            if self.slideshow.is_active() {
+                "停止幻灯片"
+            } else {
+                "幻灯片"
+            },
+            Command::ToggleSlideshow,
+            cx,
+        ));
         right =
             right.child(self.toolbar_button("open-settings", "设置", Command::OpenSettings, cx));
         if layout.show_overflow_button {
@@ -6311,6 +6539,47 @@ impl ShellView {
                     cx,
                     |this, mode, window, cx| this.apply_sort_mode(mode, window, cx),
                 )],
+            ),
+            self.settings_card(
+                "幻灯片播放",
+                Some(
+                    "按 Y 进入全屏自动播放；空格暂停/继续，←/→ 切换，Esc 退出；窗口失焦或图片解码失败会自动暂停并给出提示。",
+                ),
+                vec![
+                    self.settings_choice_group(
+                        "settings-slideshow-interval",
+                        &settings::SLIDESHOW_INTERVALS,
+                        self.prefs
+                            .slideshow_interval_secs
+                            .unwrap_or(crate::slideshow::DEFAULT_INTERVAL_SECS),
+                        cx,
+                        |this, secs, window, cx| {
+                            this.apply_slideshow_interval(secs, window, cx)
+                        },
+                    ),
+                    self.settings_toggle_row(
+                        "settings-slideshow-loop",
+                        "循环播放",
+                        "播完最后一张后回到第一张，不循环则播完自动退出全屏",
+                        self.prefs.slideshow_loop.unwrap_or(true),
+                        cx,
+                        |this, window, cx| {
+                            let next = !this.prefs.slideshow_loop.unwrap_or(true);
+                            this.apply_slideshow_loop(next, window, cx);
+                        },
+                    ),
+                    self.settings_toggle_row(
+                        "settings-slideshow-random",
+                        "随机顺序",
+                        "每轮随机排列且不重复地浏览当前列表",
+                        self.prefs.slideshow_random.unwrap_or(false),
+                        cx,
+                        |this, window, cx| {
+                            let next = !this.prefs.slideshow_random.unwrap_or(false);
+                            this.apply_slideshow_random(next, window, cx);
+                        },
+                    ),
+                ],
             ),
         ]
     }
@@ -9030,6 +9299,50 @@ impl ShellView {
             );
         }
 
+        // BRW-04: slideshow status / pause feedback, visible even in immersive fullscreen.
+        if self.slideshow.is_active() {
+            let text =
+                self.slideshow
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| match self.slideshow.playback() {
+                        crate::slideshow::PlaybackState::Playing => format!(
+                            "幻灯片 · {} 秒/张 · 空格暂停 · ←/→ 切换 · Esc 退出",
+                            self.slideshow.options.interval_secs
+                        ),
+                        _ => match self.slideshow.pause_reason() {
+                            Some(crate::slideshow::PauseReason::Blur) => {
+                                "幻灯片已暂停（窗口失焦） · 空格继续 · Esc 退出".to_string()
+                            }
+                            Some(crate::slideshow::PauseReason::DecodeError) => {
+                                "幻灯片已暂停（解码失败） · 空格继续 · Esc 退出".to_string()
+                            }
+                            _ => "幻灯片已暂停 · 空格继续 · Esc 退出".to_string(),
+                        },
+                    });
+            canvas = canvas.child(
+                div()
+                    .id("canvas-slideshow-pill")
+                    .absolute()
+                    .top(px(theme::CANVAS_OVERLAY_INSET))
+                    .right(px(theme::CANVAS_OVERLAY_INSET))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .p(px(theme::SPACE_2))
+                    .rounded_md()
+                    .bg(rgb(self.palette.bg_control_active))
+                    .border_1()
+                    .border_color(rgb(self.palette.border_strong))
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_primary))
+                            .child(text),
+                    ),
+            );
+        }
+
         // VIEW-02: magnifier panel — source pixels at 10 logical px per pixel with a
         // 1 px grid and centre outline, plus the hovered coordinate and RGBA readout.
         if inspect_visible
@@ -10551,6 +10864,9 @@ impl Render for ShellView {
             .on_action::<MenuMinimize>(cx.listener(|_, _, window, _| window.minimize_window()))
             .on_action::<MenuFullscreen>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ToggleFullscreen, window, cx);
+            }))
+            .on_action::<MenuToggleSlideshow>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::ToggleSlideshow, window, cx);
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_drag_move::<ExternalPaths>(cx.listener(|this, _event, _window, cx| {

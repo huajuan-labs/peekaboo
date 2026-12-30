@@ -137,6 +137,8 @@ pub enum Command {
     /// Esc: close transient overlays, cancel an active edit tool or leave immersive
     /// fullscreen. Never quits the application.
     Dismiss,
+    /// Start or stop full-screen slideshow playback (BRW-04).
+    ToggleSlideshow,
     Quit,
 }
 
@@ -525,6 +527,7 @@ impl Command {
             "d" => Some(Command::ToggleCompareDiff),
             "D" => Some(Command::CycleCompareMode),
             "," => Some(Command::OpenSettings),
+            "y" => Some(Command::ToggleSlideshow),
             "escape" => Some(Command::Dismiss),
             _ => None,
         }
@@ -913,6 +916,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         key: ",",
         label: "打开设置",
         command: Command::OpenSettings,
+    },
+    Shortcut {
+        key: "Y",
+        label: "幻灯片播放 / 退出（空格暂停 · ←/→ 切换）",
+        command: Command::ToggleSlideshow,
     },
     Shortcut {
         key: "Esc",
@@ -2354,6 +2362,7 @@ impl ShellState {
             | Command::CompareSplitLeft
             | Command::CompareSplitRight
             | Command::Dismiss
+            | Command::ToggleSlideshow
             | Command::Quit => unreachable!("handled above"),
         }
         let (clamp_w, clamp_h) = self.view_dims();

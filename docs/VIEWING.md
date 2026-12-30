@@ -262,3 +262,20 @@ Every zoom gesture is **exponential** and **anchored**: the image point under th
 
 Below `OVERVIEW_ZOOM_THRESHOLD` (0.6) the streaming renderer draws the low-resolution overview, which holds the frame during rapid zoom-out; resident tiles are **kept** across threshold crossings so returning to the sharp level reuses them without re-decoding (quota eviction still bounds memory). `StreamRenderer::render_dirty` repaints only newly exposed / invalidated tiles on a pan smaller than one tile, and `FrameCoalescer` caps GPUI `RenderImage` uploads to ≤ 30 Hz during partial dirty frames so the first frame after input arrives immediately while the sharp level settles within the 150 ms budget. `python3 benches/frame.py --mode pan|zoom --gate` measures both sweeps against the ADR 0001 ≤ 16 ms frame p95 gate; measured numbers live in [BENCHMARKS.md](BENCHMARKS.md).
 
+
+## 10. Full-screen slideshow mode (`BRW-04`)
+
+Press `Y`, choose **幻灯片播放 / 退出** in the Window menu, or click **幻灯片** in the titlebar to start immersive full-screen playback over the current thumbnail strip (folder, recursive scope or library collection). The same action, `Esc`, or **停止幻灯片** stops playback and exits the fullscreen state that slideshow entered itself; entering slideshow from an already-immersive window leaves fullscreen ownership unchanged.
+
+| Control | Behaviour |
+| --- | --- |
+| `Y` / toolbar / Window menu | Start or stop slideshow (needs at least two images in the current strip) |
+| `Space` | Pause / resume; resuming resets the interval deadline |
+| `Esc` | Exit slideshow and restore the previous fullscreen state |
+| `←` / `→` (or `[` / `]`) | Step backward / forward in the playback order and reset the interval |
+| Window blur / deactivation | Pauses automatically with visible feedback; `Space` resumes |
+| Image decode failure | Pauses automatically with a decode-error message; `Space` resumes or arrows skip |
+
+Settings → 浏览 → **幻灯片播放** stores `slideshow_interval_secs` (2–30 s, default 5 s), `slideshow_loop` (default on) and `slideshow_random` (default off; deterministic Fisher–Yates permutation seeded per pass so every image is visited once before repeating). Changing any option while playing applies immediately and invalidates the pending timer. A canvas pill remains visible in immersive fullscreen with the interval, key hints and pause/failure feedback.
+
+Each step calls the existing bounded `request_open` ingest/tile path: reduced preview first, then streamed tiles under the profile's `tile_cache_mb` quota; no full-resolution decode of the next slide is performed. Stopping clears pending tile prefetch and reclaims the neighbour-preview bucket, and switching slides drops the previous `PreparedImage` via the normal install path. `crates/peekaboo-app/src/slideshow.rs` holds the pure state machine (interval clamping, loop/random ordering, epoch-invalidated ticks, manual stepping, blur and decode-error pause) with eight unit tests; the GPUI shell only owns the timer and window activation observer.

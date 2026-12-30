@@ -55,6 +55,7 @@ mod plugins;
 mod prefs;
 mod scan_cache;
 mod settings;
+mod slideshow;
 mod source_tree;
 mod startup;
 mod state;

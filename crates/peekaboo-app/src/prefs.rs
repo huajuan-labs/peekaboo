@@ -192,6 +192,12 @@ pub struct Preferences {
     pub low_data: Option<bool>,
     /// Chrome appearance override (UX-05); `None` means follow the OS.
     pub appearance: Option<String>,
+    /// Slideshow interval in seconds (2..=30, BRW-04); `None` means default 5 s.
+    pub slideshow_interval_secs: Option<u32>,
+    /// Slideshow loops the folder / collection pass (BRW-04).
+    pub slideshow_loop: Option<bool>,
+    /// Slideshow visits images in random order (BRW-04).
+    pub slideshow_random: Option<bool>,
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
     /// Stored locally only; never uploaded or shared.
     pub recent: Vec<PathBuf>,
@@ -247,6 +253,18 @@ impl Preferences {
 
     pub fn set_appearance(&mut self, appearance: Appearance) {
         self.appearance = Some(appearance.token().to_string());
+    }
+
+    /// Resolved slideshow options (BRW-04): persisted values over built-in defaults.
+    pub fn slideshow_options(&self) -> crate::slideshow::SlideshowOptions {
+        crate::slideshow::SlideshowOptions {
+            interval_secs: self
+                .slideshow_interval_secs
+                .map(crate::slideshow::clamped_interval)
+                .unwrap_or(crate::slideshow::DEFAULT_INTERVAL_SECS),
+            loop_enabled: self.slideshow_loop.unwrap_or(true),
+            random_order: self.slideshow_random.unwrap_or(false),
+        }
     }
 
     pub fn set_strip_position(&mut self, position: StripPosition) {
@@ -495,6 +513,18 @@ impl Preferences {
                 "\"appearance\": {}",
                 json_string(appearance.token())
             ));
+        }
+        if let Some(secs) = self
+            .slideshow_interval_secs
+            .map(crate::slideshow::clamped_interval)
+        {
+            fields.push(format!("\"slideshow_interval_secs\": {secs}"));
+        }
+        if let Some(value) = self.slideshow_loop {
+            fields.push(format!("\"slideshow_loop\": {value}"));
+        }
+        if let Some(value) = self.slideshow_random {
+            fields.push(format!("\"slideshow_random\": {value}"));
         }
         if let Some(bounds) = self.window_bounds.filter(WindowBounds::is_valid) {
             fields.push(format!(
@@ -792,6 +822,15 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "appearance" => reader
                     .parse_token(APPEARANCE_TOKENS, "appearance")
                     .map(|value| prefs.appearance = Some(value)),
+                "slideshow_interval_secs" => reader
+                    .parse_u32()
+                    .map(|value| prefs.slideshow_interval_secs = Some(value)),
+                "slideshow_loop" => reader
+                    .parse_bool()
+                    .map(|value| prefs.slideshow_loop = Some(value)),
+                "slideshow_random" => reader
+                    .parse_bool()
+                    .map(|value| prefs.slideshow_random = Some(value)),
                 "recent" => reader
                     .parse_string_array()
                     .map(|values| prefs.recent = normalise_recent(values)),
@@ -866,6 +905,9 @@ fn is_known_key(key: &str) -> bool {
             | "hdr_tone_map"
             | "low_data"
             | "appearance"
+            | "slideshow_interval_secs"
+            | "slideshow_loop"
+            | "slideshow_random"
             | "recent"
             | "recent_opened"
     )
@@ -1310,6 +1352,9 @@ mod tests {
             hdr_tone_map: Some(true),
             low_data: Some(true),
             appearance: Some("light".to_string()),
+            slideshow_interval_secs: Some(8),
+            slideshow_loop: Some(false),
+            slideshow_random: Some(true),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
                 y: 48.0,

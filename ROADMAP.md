@@ -135,7 +135,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [ ] Post-v0.2.0 documentation truth pass (INF-12, P0)
 - [ ] Verification provenance gate and legacy backfill (INF-13, P1)
 - [ ] Restore the GUI release binary to the ≤4 MiB product target (M1-35, P1)
-- [ ] Slideshow mode: interval, loop, random order and keyboard control (BRW-04, P2)
+- [x] Slideshow mode: interval, loop, random order and keyboard control (BRW-04, P2)
 - [x] PSD/PSB composite preview through the codec pack (FMT-05, P1)
 - [x] SVG/SVGZ raster preview through the codec pack (FMT-06, P1)
 - [ ] ICC rendering intent handling in the display colour pass (M3-11, P2)
