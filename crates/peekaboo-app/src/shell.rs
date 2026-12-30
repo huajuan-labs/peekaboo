@@ -94,6 +94,7 @@ mod menu_actions {
             MenuExportCopy,
             MenuPrint,
             MenuPrintActualSize,
+            MenuPrintLayout,
             MenuCloseWindow,
             MenuUndo,
             MenuRedo,
@@ -129,9 +130,9 @@ pub use menu_actions::{
     MenuActualSize, MenuAnimationNext, MenuAnimationPrev, MenuAnimationToggle, MenuClearEdits,
     MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit, MenuFullscreen, MenuHide, MenuMinimize,
     MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder, MenuOpenSettings, MenuPrevImage,
-    MenuPrint, MenuPrintActualSize, MenuQuit, MenuRedact, MenuRedo, MenuRotate, MenuToggleInfo,
-    MenuToggleSlideshow, MenuToggleSourceTree, MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse,
-    MenuWorkspaceSimple, MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
+    MenuPrint, MenuPrintActualSize, MenuPrintLayout, MenuQuit, MenuRedact, MenuRedo, MenuRotate,
+    MenuToggleInfo, MenuToggleSlideshow, MenuToggleSourceTree, MenuToggleStrip, MenuUndo,
+    MenuWorkspaceBrowse, MenuWorkspaceSimple, MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -144,6 +145,7 @@ fn menu_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-e", MenuExportCopy, None),
         KeyBinding::new("secondary-p", MenuPrint, None),
         KeyBinding::new("secondary-shift-p", MenuPrintActualSize, None),
+        KeyBinding::new("secondary-alt-p", MenuPrintLayout, None),
         KeyBinding::new("secondary-w", MenuCloseWindow, None),
         KeyBinding::new("secondary-q", MenuQuit, None),
         KeyBinding::new("secondary-h", MenuHide, None),
@@ -195,6 +197,7 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action("导出编辑副本…", MenuExportCopy),
                 MenuItem::action("打印…", MenuPrint),
                 MenuItem::action("按实际大小打印…", MenuPrintActualSize),
+                MenuItem::action("打印布局…", MenuPrintLayout),
                 MenuItem::separator(),
                 MenuItem::action("关闭窗口", MenuCloseWindow),
             ],
@@ -741,6 +744,14 @@ struct ShellView {
     slideshow_entered_fullscreen: bool,
     /// Owner window handle for timer-driven fullscreen exit.
     slideshow_window: Option<WindowHandle<Self>>,
+    /// Multi-image print layout preview state (PRINT-03); `None` when closed.
+    print_preview: Option<crate::print_preview::PrintPreview>,
+    /// Bounded thumbnails for the visible preview page, keyed by image index.
+    print_preview_thumbs: HashMap<usize, Arc<RenderImage>>,
+    print_preview_pending: HashSet<usize>,
+    print_preview_failed: HashSet<usize>,
+    /// Whether a background layout PDF render is in flight (PRINT-03).
+    print_render_in_flight: bool,
     focus_handle: FocusHandle,
 }
 
@@ -910,6 +921,11 @@ impl ShellView {
             slideshow: crate::slideshow::Slideshow::default(),
             slideshow_entered_fullscreen: false,
             slideshow_window: None,
+            print_preview: None,
+            print_preview_thumbs: HashMap::new(),
+            print_preview_pending: HashSet::new(),
+            print_preview_failed: HashSet::new(),
+            print_render_in_flight: false,
             focus_handle: cx.focus_handle(),
         };
         view.arm_shortcuts_hint_timer(cx);
@@ -4771,6 +4787,32 @@ impl ShellView {
                 return;
             }
         }
+        // The print layout preview is modal (PRINT-03): Esc closes it, Tab / Shift+Tab
+        // traverse its controls, arrows / PageUp / PageDown flip pages and viewer
+        // shortcuts never fire behind it.
+        if self.print_preview.is_some() {
+            if event.keystroke.key == "escape" {
+                self.close_print_preview(window, cx);
+                return;
+            }
+            if bare_mods && event.keystroke.key == "tab" {
+                if mods.shift {
+                    window.focus_prev();
+                } else {
+                    window.focus_next();
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if bare_mods && !mods.shift {
+                match event.keystroke.key.as_str() {
+                    "right" | "down" | "pagedown" => self.print_preview_next_page(cx),
+                    "left" | "up" | "pageup" => self.print_preview_prev_page(cx),
+                    _ => {}
+                }
+            }
+            return;
+        }
         // The settings dialog is modal: Esc closes it, Tab / Shift+Tab traverse controls
         // inside the dialog, arrows switch sections and viewer shortcuts never fire
         // behind it (UX-02).
@@ -6136,6 +6178,366 @@ impl ShellView {
 
     /// Settings dialog overlay above the whole shell (UX-02): dimmed backdrop plus a
     /// 760×520 dialog with the navigation column and the active section page.
+    fn print_preview_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(preview) = self.print_preview.as_ref() else {
+            return div().into_any_element();
+        };
+        let settings = preview.settings();
+        let page = preview.current_page();
+        let page_w = page.page_w;
+        let page_h = page.page_h;
+        let page_index = preview.page_index();
+        let page_count = preview.page_count();
+        let included = preview.included_images();
+        let skipped = preview.skipped_images();
+
+        let chip = |label: String, selected: bool| {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(theme::CONTROL_MD))
+                .px(px(theme::SPACE_3))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(if selected {
+                    self.palette.accent
+                } else {
+                    self.palette.border_subtle
+                }))
+                .bg(rgb(if selected {
+                    self.palette.bg_control_active
+                } else {
+                    self.palette.bg_control
+                }))
+                .cursor_pointer()
+                .text_size(px(theme::TYPE_CAPTION))
+                .text_color(rgb(if selected {
+                    self.palette.text_primary
+                } else {
+                    self.palette.text_secondary
+                }))
+                .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                .child(label)
+        };
+
+        let mut controls = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_2));
+        for (index, preset) in crate::print_layout::LayoutPreset::ALL.iter().enumerate() {
+            let preset = *preset;
+            let button = chip(preset.label().to_string(), settings.preset == preset)
+                .id(("print-preview-preset", index));
+            controls = controls.child(focusable_action(
+                button,
+                true,
+                self.palette.accent,
+                cx,
+                move |this, _window, cx| this.print_preview_set_preset(preset, cx),
+            ));
+        }
+        let margins_on = settings.margins;
+        controls = controls.child(focusable_action(
+            chip(
+                format!("页边距：{}", if margins_on { "开" } else { "关" }),
+                margins_on,
+            )
+            .id("print-preview-margins"),
+            true,
+            self.palette.accent,
+            cx,
+            move |this, _window, cx| this.print_preview_set_margins(!margins_on, cx),
+        ));
+        let captions_on = settings.captions;
+        controls = controls.child(focusable_action(
+            chip(
+                format!("文件名：{}", if captions_on { "开" } else { "关" }),
+                captions_on,
+            )
+            .id("print-preview-captions"),
+            true,
+            self.palette.accent,
+            cx,
+            move |this, _window, cx| this.print_preview_set_captions(!captions_on, cx),
+        ));
+
+        let mut nav = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_2));
+        let prev_button = chip("‹ 上一页".to_string(), false).id("print-preview-prev");
+        if page_index > 0 {
+            nav = nav.child(focusable_action(
+                prev_button,
+                true,
+                self.palette.accent,
+                cx,
+                |this, _window, cx| this.print_preview_prev_page(cx),
+            ));
+        } else {
+            nav = nav.child(prev_button.opacity(0.4));
+        }
+        nav = nav.child(
+            div()
+                .text_size(px(theme::TYPE_CAPTION))
+                .text_color(rgb(self.palette.text_secondary))
+                .child(format!("第 {} / {} 页", page_index + 1, page_count)),
+        );
+        let next_button = chip("下一页 ›".to_string(), false).id("print-preview-next");
+        if page_index + 1 < page_count {
+            nav = nav.child(focusable_action(
+                next_button,
+                true,
+                self.palette.accent,
+                cx,
+                |this, _window, cx| this.print_preview_next_page(cx),
+            ));
+        } else {
+            nav = nav.child(next_button.opacity(0.4));
+        }
+
+        // Scaled page canvas: the same slot geometry the PDF writer uses, with
+        // bounded thumbnails decoded only for the visible page.
+        const CANVAS_W: f32 = 520.0;
+        let scale = CANVAS_W / page_w as f32;
+        let canvas_h = (page_h as f32 * scale).max(80.0);
+        let mut page_children: Vec<AnyElement> = Vec::new();
+        for slot in &page.slots {
+            let rect = slot.image;
+            let left = rect.x as f32 * scale;
+            let top = (page_h - rect.y - rect.h) as f32 * scale;
+            let width = rect.w as f32 * scale;
+            let height = rect.h as f32 * scale;
+            let mut cell = div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .rounded_sm()
+                .bg(rgb(0xf2f2f2));
+            if let Some(thumb) = self.print_preview_thumbs.get(&slot.image_index) {
+                cell = cell.child(
+                    img(thumb.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                );
+            } else if self.print_preview_failed.contains(&slot.image_index) {
+                cell = cell.child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(0x9a9a9a))
+                        .child("无法解码"),
+                );
+            }
+            page_children.push(cell.into_any_element());
+            if let (Some(strip), Some(caption)) = (slot.caption, preview.caption(slot.image_index))
+            {
+                let left = strip.x as f32 * scale;
+                let top = (page_h - strip.y - strip.h) as f32 * scale;
+                let width = strip.w as f32 * scale;
+                let height = strip.h as f32 * scale;
+                let max_chars = ((width / 5.2).floor() as usize).max(1);
+                page_children.push(
+                    div()
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(width))
+                        .h(px(height))
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .px(px(2.0))
+                        .text_size(px(9.0))
+                        .text_color(rgb(0x444444))
+                        .child(truncate_label(&caption, max_chars))
+                        .into_any_element(),
+                );
+            }
+        }
+        let page_canvas = div()
+            .relative()
+            .w(px(CANVAS_W))
+            .h(px(canvas_h))
+            .flex_shrink_0()
+            .bg(rgb(0xffffff))
+            .border_1()
+            .border_color(rgb(0xd0d0d0))
+            .overflow_hidden()
+            .children(page_children);
+
+        let paper_label = match preview.paper() {
+            crate::print_pdf::Paper::A4 => "A4",
+            crate::print_pdf::Paper::Letter => "Letter",
+        };
+        let mut summary = format!(
+            "{included} 张图片 · {page_count} 页 · 纸张 {paper_label} · {}",
+            settings.preset.label()
+        );
+        if skipped > 0 {
+            summary.push_str(&format!(
+                " · 已略过 {skipped} 张（上限 {} 张）",
+                crate::print_layout::MAX_LAYOUT_IMAGES
+            ));
+        }
+        let hint = if self.print_render_in_flight {
+            "正在生成打印布局…".to_string()
+        } else {
+            "预览只用有界缩略图；确认后才会生成多页 PDF 并打开打印流程，源文件不会被修改。"
+                .to_string()
+        };
+
+        let cancel = div()
+            .id("print-preview-cancel")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_MD))
+            .px(px(theme::SPACE_4))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(self.palette.border_subtle))
+            .bg(rgb(self.palette.bg_control))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_CAPTION))
+            .text_color(rgb(self.palette.text_primary))
+            .hover(|style| style.bg(rgb(self.palette.state_hover)))
+            .child("取消");
+        let cancel = focusable_action(cancel, true, self.palette.accent, cx, |this, window, cx| {
+            this.close_print_preview(window, cx)
+        });
+        let print_label = if included > 0 {
+            format!("打印 {page_count} 页")
+        } else {
+            "打印".to_string()
+        };
+        let print_button = div()
+            .id("print-preview-commit")
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(theme::CONTROL_MD))
+            .px(px(theme::SPACE_4))
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(self.palette.accent))
+            .bg(rgb(self.palette.accent))
+            .cursor_pointer()
+            .text_size(px(theme::TYPE_CAPTION))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(self.palette.on_accent))
+            .hover(|style| style.opacity(0.9))
+            .child(print_label);
+        let print_button = focusable_action(
+            print_button,
+            true,
+            self.palette.accent,
+            cx,
+            |this, _window, cx| this.commit_print_preview(cx),
+        );
+
+        div()
+            .id("print-preview-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0.0, 0.0, 0.0, 0.72))
+            .child(
+                div()
+                    .id("print-preview-dialog")
+                    .flex()
+                    .flex_col()
+                    .gap(px(theme::SPACE_4))
+                    .p(px(theme::SPACE_5))
+                    .w(px(640.0))
+                    .max_h(px(760.0))
+                    .rounded(px(theme::RADIUS_2XL))
+                    .bg(rgb(self.palette.bg_app))
+                    .border_1()
+                    .border_color(rgb(self.palette.border_strong))
+                    .overflow_hidden()
+                    .on_mouse_down_out(cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                        this.close_print_preview(window, cx)
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(theme::SPACE_0_5))
+                                    .child(
+                                        div()
+                                            .text_size(px(theme::TYPE_HEADING))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(self.palette.text_primary))
+                                            .child("打印预览"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(theme::TYPE_CAPTION))
+                                            .text_color(rgb(self.palette.text_secondary))
+                                            .child(summary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(theme::TYPE_CAPTION))
+                                    .text_color(rgb(self.palette.text_secondary))
+                                    .child("关闭 Esc"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(theme::SPACE_3))
+                            .child(controls)
+                            .child(nav),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_center()
+                            .w_full()
+                            .py(px(theme::SPACE_2))
+                            .child(page_canvas),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(theme::TYPE_CAPTION))
+                            .text_color(rgb(self.palette.text_tertiary_accessible))
+                            .child(hint),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(theme::SPACE_2))
+                            .child(cancel)
+                            .child(print_button),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn settings_overlay(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("settings-backdrop")
@@ -6263,6 +6665,7 @@ impl ShellView {
             SettingsSection::Recent => self.settings_recent(cx),
             SettingsSection::Associations => self.settings_associations(cx),
             SettingsSection::Cache => self.settings_cache(cx),
+            SettingsSection::Print => self.settings_print(cx),
             SettingsSection::About => self.settings_about(cx),
         };
         div()
@@ -6427,6 +6830,101 @@ impl ShellView {
                 )],
             ),
         ]
+    }
+
+    fn settings_print(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let layout = self.prefs.print_layout_settings();
+        vec![
+            self.settings_card(
+                "多图打印布局",
+                Some(
+                    "按 ⌘⌥P（Windows / Linux 为 Ctrl+Alt+P）打开打印预览：把当前列表中的图片按所选版式排成多页，确认后再打印。每张图片只做有界缩略图解码，源文件只读。",
+                ),
+                vec![
+                    self.settings_choice_group(
+                        "settings-print-layout",
+                        &settings::PRINT_LAYOUTS,
+                        layout.preset,
+                        cx,
+                        |this, preset, window, cx| this.apply_print_layout(preset, window, cx),
+                    ),
+                    self.settings_toggle_row(
+                        "settings-print-layout-margins",
+                        "页边距",
+                        "开启后保留页边距与较宽间距；关闭则无页边距，仅留细缝",
+                        layout.margins,
+                        cx,
+                        |this, window, cx| {
+                            let next = !this.prefs.print_layout_settings().margins;
+                            this.apply_print_layout_margins(next, window, cx);
+                        },
+                    ),
+                    self.settings_toggle_row(
+                        "settings-print-layout-captions",
+                        "文件名说明",
+                        "在每张图片下方预留说明条并打印文件名；非拉丁字符在 PDF 中显示为 ?",
+                        layout.captions,
+                        cx,
+                        |this, window, cx| {
+                            let next = !this.prefs.print_layout_settings().captions;
+                            this.apply_print_layout_captions(next, window, cx);
+                        },
+                    ),
+                    self.sidebar_action_scoped(
+                        "settings-print-preview",
+                        "打开打印预览…",
+                        self.state.info.is_some(),
+                        true,
+                        cx,
+                        |this, window, cx| this.open_print_preview(window, cx),
+                    ),
+                ],
+            ),
+        ]
+    }
+
+    /// Persists the multi-image print layout preset (PRINT-03).
+    fn apply_print_layout(
+        &mut self,
+        preset: crate::print_layout::LayoutPreset,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.print_layout = Some(preset.token().to_string());
+        self.save_print_layout_prefs(cx);
+    }
+
+    /// Persists the print layout page-margin toggle (PRINT-03).
+    fn apply_print_layout_margins(
+        &mut self,
+        margins: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.print_layout_margins = Some(margins);
+        self.save_print_layout_prefs(cx);
+    }
+
+    /// Persists the print layout caption toggle (PRINT-03).
+    fn apply_print_layout_captions(
+        &mut self,
+        captions: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.print_layout_captions = Some(captions);
+        self.save_print_layout_prefs(cx);
+    }
+
+    fn save_print_layout_prefs(&mut self, cx: &mut Context<Self>) {
+        if let Some(preview) = self.print_preview.as_mut() {
+            preview.set_settings(self.prefs.print_layout_settings());
+        }
+        if let Err(err) = self.prefs.save() {
+            eprintln!("peekaboo-gui: could not save print layout preference: {err}");
+        }
+        self.request_print_preview_thumbs(cx);
+        cx.notify();
     }
 
     fn settings_interaction(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -8287,6 +8785,10 @@ impl ShellView {
     /// hint, active edit tool / pending crop, immersive fullscreen), otherwise return
     /// keyboard focus from a focused button to the canvas without quitting.
     fn dismiss_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.print_preview.is_some() {
+            self.close_print_preview(window, cx);
+            return;
+        }
         if self.settings_open {
             self.close_settings(window, cx);
             return;
@@ -8355,6 +8857,224 @@ impl ShellView {
         }
         self.paint_dirty(window, cx);
         cx.notify();
+    }
+
+    // ---- Multi-image print layouts (PRINT-03) ----
+
+    /// Opens the print layout preview for the images in the current list
+    /// (folder / collection strip, or the single open image when no list exists).
+    fn open_print_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let candidates: Vec<PathBuf> = match self.state.strip() {
+            Some(strip) => (0..strip.len()).filter_map(|i| strip.path(i)).collect(),
+            None => self
+                .state
+                .info
+                .as_ref()
+                .map(|info| vec![PathBuf::from(&info.path)])
+                .unwrap_or_default(),
+        };
+        let paths = crate::print_layout::layout_candidate_paths(candidates);
+        let paper = crate::print_pdf::Paper::from_env();
+        let settings = self.prefs.print_layout_settings();
+        let Some(preview) = crate::print_preview::PrintPreview::new(paths, settings, paper) else {
+            self.edit_message = Some("未打开图片，无法生成打印预览".to_string());
+            cx.notify();
+            return;
+        };
+        self.settings_open = false;
+        self.titlebar_overflow_open = false;
+        self.print_preview = Some(preview);
+        self.print_preview_thumbs.clear();
+        self.print_preview_pending.clear();
+        self.print_preview_failed.clear();
+        self.focus_handle.focus(window);
+        self.request_print_preview_thumbs(cx);
+        cx.notify();
+    }
+
+    fn clear_print_preview(&mut self) {
+        self.print_preview = None;
+        self.print_preview_thumbs.clear();
+        self.print_preview_pending.clear();
+        self.print_preview_failed.clear();
+    }
+
+    fn close_print_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.print_preview.is_some() {
+            self.clear_print_preview();
+            self.focus_handle.focus(window);
+            cx.notify();
+        }
+    }
+
+    fn print_preview_next_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(preview) = self.print_preview.as_mut()
+            && preview.next_page()
+        {
+            self.request_print_preview_thumbs(cx);
+            cx.notify();
+        }
+    }
+
+    fn print_preview_prev_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(preview) = self.print_preview.as_mut()
+            && preview.prev_page()
+        {
+            self.request_print_preview_thumbs(cx);
+            cx.notify();
+        }
+    }
+
+    fn print_preview_set_preset(
+        &mut self,
+        preset: crate::print_layout::LayoutPreset,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.print_layout = Some(preset.token().to_string());
+        self.save_print_layout_prefs(cx);
+    }
+
+    fn print_preview_set_margins(&mut self, margins: bool, cx: &mut Context<Self>) {
+        self.prefs.print_layout_margins = Some(margins);
+        self.save_print_layout_prefs(cx);
+    }
+
+    fn print_preview_set_captions(&mut self, captions: bool, cx: &mut Context<Self>) {
+        self.prefs.print_layout_captions = Some(captions);
+        self.save_print_layout_prefs(cx);
+    }
+
+    /// Decodes bounded thumbnails for the slots on the visible preview page only
+    /// (at most one page of images, each through `codec_bridge::thumbnail_rgba`).
+    fn request_print_preview_thumbs(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = self.print_preview.as_ref() else {
+            return;
+        };
+        let slots = preview.current_page().slots.clone();
+        let limits = DecodeLimits::for_profile(self.state.profile);
+        for slot in slots {
+            let index = slot.image_index;
+            if self.print_preview_thumbs.contains_key(&index)
+                || self.print_preview_pending.contains(&index)
+                || self.print_preview_failed.contains(&index)
+            {
+                continue;
+            }
+            let Some(path) = preview.path(index).cloned() else {
+                continue;
+            };
+            let target = crate::print_layout::slot_thumb_px(&slot.image);
+            self.print_preview_pending.insert(index);
+            let task = cx.spawn(async move |this, cx| {
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move { codec_bridge::thumbnail_rgba(&path, target, limits) })
+                    .await;
+                this.update(cx, |view, cx| {
+                    view.print_preview_pending.remove(&index);
+                    let buffer = decoded.ok().and_then(|decoded_image| {
+                        let mut buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(
+                            decoded_image.width,
+                            decoded_image.height,
+                            decoded_image.rgba,
+                        )?;
+                        // GPUI expects BGRA.
+                        for pixel in buffer.as_chunks_mut::<4>().0 {
+                            pixel.swap(0, 2);
+                        }
+                        Some(buffer)
+                    });
+                    match buffer {
+                        Some(buffer) => {
+                            view.print_preview_thumbs.insert(
+                                index,
+                                Arc::new(RenderImage::new(vec![Frame::new(buffer)])),
+                            );
+                        }
+                        None => {
+                            view.print_preview_failed.insert(index);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            });
+            task.detach();
+        }
+    }
+
+    /// Renders the layout PDF on the background executor and then opens the
+    /// platform print flow for it (PRINT-03). The preview closes immediately and
+    /// the temporary PDF is removed once the print flow returns.
+    fn commit_print_preview(&mut self, cx: &mut Context<Self>) {
+        if self.print_render_in_flight {
+            return;
+        }
+        let Some(preview) = self.print_preview.as_ref() else {
+            return;
+        };
+        let paths = preview.paths().to_vec();
+        let settings = preview.settings();
+        let paper = preview.paper();
+        let original = self
+            .state
+            .info
+            .as_ref()
+            .map(|info| PathBuf::from(&info.path))
+            .or_else(|| paths.first().cloned())
+            .unwrap_or_default();
+        let limits = DecodeLimits::for_profile(self.state.profile);
+        self.print_render_in_flight = true;
+        self.edit_message = Some("正在生成打印布局…".to_string());
+        self.clear_print_preview();
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let rendered = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::print_layout::render_layout_pdf_file(&paths, &settings, paper, limits)
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                view.print_render_in_flight = false;
+                match rendered {
+                    Ok(file) => {
+                        let outcome =
+                            crate::platform_print::run_layout_print(&file.path, &original);
+                        let mut notes: Vec<String> = Vec::new();
+                        if file.failed > 0 {
+                            notes.push(format!("{} 张图片无法解码，已留灰块占位", file.failed));
+                        }
+                        if file.skipped > 0 {
+                            notes.push(format!(
+                                "仅包含前 {} 张，共 {} 张",
+                                file.included,
+                                file.included + file.skipped
+                            ));
+                        }
+                        let mut message = outcome.message;
+                        if !notes.is_empty() {
+                            let note = notes.join("；");
+                            message = Some(match message {
+                                Some(existing) => format!("{existing}（{note}）"),
+                                None => note,
+                            });
+                        }
+                        if let Some(message) = message {
+                            view.edit_message = Some(message);
+                        }
+                        // Dropping the guard removes the temporary layout PDF.
+                        drop(file);
+                    }
+                    Err(err) => {
+                        view.edit_message = Some(err);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        task.detach();
     }
 
     /// Opens the host print panel or print-to-PDF flow for the current image
@@ -10783,6 +11503,9 @@ impl Render for ShellView {
             .on_action::<MenuPrintActualSize>(
                 cx.listener(|this, _, _, cx| this.print_current(false, cx)),
             )
+            .on_action::<MenuPrintLayout>(cx.listener(|this, _, window, cx| {
+                this.open_print_preview(window, cx);
+            }))
             .on_action::<MenuCloseWindow>(cx.listener(|this, _, window, _cx| {
                 this.sync_prefs(window);
                 window.remove_window();
@@ -10916,6 +11639,9 @@ impl Render for ShellView {
         }
         if self.settings_open {
             root = root.child(self.settings_overlay(cx));
+        }
+        if self.print_preview.is_some() {
+            root = root.child(self.print_preview_overlay(cx));
         }
         root
     }
@@ -11087,6 +11813,23 @@ fn upscale_error_display(message: &str) -> String {
     } else {
         message.to_string()
     }
+}
+
+/// Truncates a caption to `max_chars` characters for the preview strip.
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 3 {
+        return text.chars().take(max_chars).collect();
+    }
+    let mut out: String = text.chars().take(max_chars - 3).collect();
+    out.push_str("...");
+    out
 }
 
 fn focusable_action(
@@ -11535,6 +12278,7 @@ mod tests {
         let bindings = menu_key_bindings();
         let print_key = Keystroke::parse("secondary-p").expect("print keystroke");
         let actual_key = Keystroke::parse("secondary-shift-p").expect("actual-size keystroke");
+        let layout_key = Keystroke::parse("secondary-alt-p").expect("layout keystroke");
         assert!(bindings.iter().any(|b| {
             b.action().name().ends_with("MenuPrint")
                 && b.match_keystrokes(std::slice::from_ref(&print_key)) == Some(false)
@@ -11542,6 +12286,10 @@ mod tests {
         assert!(bindings.iter().any(|b| {
             b.action().name().ends_with("MenuPrintActualSize")
                 && b.match_keystrokes(std::slice::from_ref(&actual_key)) == Some(false)
+        }));
+        assert!(bindings.iter().any(|b| {
+            b.action().name().ends_with("MenuPrintLayout")
+                && b.match_keystrokes(std::slice::from_ref(&layout_key)) == Some(false)
         }));
 
         let file_menu = app_menus()
@@ -11564,5 +12312,20 @@ mod tests {
             labels.iter().any(|label| label.contains("按实际大小打印…")),
             "{labels:?}"
         );
+        assert!(
+            labels.iter().any(|label| label.contains("打印布局…")),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn preview_caption_truncation_keeps_short_labels_and_marks_long_ones() {
+        assert_eq!(truncate_label("photo.jpg", 12), "photo.jpg");
+        assert_eq!(
+            truncate_label("a-very-long-photo-name.jpg", 10),
+            "a-very-..."
+        );
+        assert_eq!(truncate_label("abcdef", 3), "abc");
+        assert_eq!(truncate_label("abcdef", 0), "");
     }
 }

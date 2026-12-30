@@ -5,6 +5,15 @@
 //! and content-stream geometry for fit-to-printable-area or 1:1 native pixels.
 //! No third-party print stack, no external tool and no modification of the
 //! source image: the caller decodes a read-only path and passes RGB8 samples.
+//!
+//! The single-image writer below is exercised by the Windows/Linux print flows
+//! and tests; the multi-image layout writer (PRINT-03, `print_layout.rs`) reuses
+//! `Paper`, `Orientation` and `MAX_PDF_BYTES` on every platform.
+
+#![cfg_attr(
+    not(any(target_os = "windows", target_os = "linux", test)),
+    allow(dead_code)
+)]
 
 use std::io::Write;
 

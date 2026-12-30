@@ -12,7 +12,6 @@ use std::ffi::OsStr;
 use std::io::Write;
 #[cfg(target_os = "windows")]
 use std::io::{BufRead, BufReader, Write};
-#[cfg(any(target_os = "windows", test))]
 use std::path::Path;
 #[cfg(target_os = "windows")]
 use std::path::PathBuf;
@@ -25,9 +24,9 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 use crate::print_pdf::{PrintOptions, build_pdf, load_rgb_for_print};
 use crate::print_source::PrintRequest;
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
 use crate::print_source::next_print_pdf_path;
 
 /// Result of one print action. `submitted` is true when sent to a print system;
@@ -72,6 +71,130 @@ pub fn run_print(req: &PrintRequest<'_>) -> PrintOutcome {
             submitted: false,
             message: Some("当前平台没有打印面板".to_string()),
         }
+    }
+}
+
+/// Print a rendered multi-page layout PDF (PRINT-03) without modifying any
+/// source image. macOS hands the PDF to the native PDFKit print panel, Linux
+/// spools it to CUPS `lp`, and Windows exports it beside the original file
+/// (the GDI+ sidecar prints a single image only). Every fallback writes a new
+/// never-overwriting `<stem>-print.pdf` beside `original_path`.
+pub fn run_layout_print(pdf_path: &Path, original_path: &Path) -> PrintOutcome {
+    #[cfg(target_os = "macos")]
+    {
+        match crate::macos_print::run_pdf_print_panel(pdf_path) {
+            Ok(true) => PrintOutcome {
+                submitted: true,
+                message: Some("已发送到打印".to_string()),
+            },
+            Ok(false) => PrintOutcome {
+                submitted: false,
+                message: None,
+            },
+            Err(err) => export_layout_pdf(
+                pdf_path,
+                original_path,
+                &format!("系统打印面板不可用（{err}），已生成打印用 PDF"),
+            ),
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        export_layout_pdf(
+            pdf_path,
+            original_path,
+            "Windows 打印面板仅支持单张图片，已生成多页布局打印用 PDF",
+        )
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_layout_print(pdf_path, original_path)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (pdf_path, original_path);
+        PrintOutcome {
+            submitted: false,
+            message: Some("当前平台没有打印面板".to_string()),
+        }
+    }
+}
+
+/// Linux layout printing: spool the already-paginated PDF to CUPS `lp` (no
+/// fit-to-page or orientation override, pages are pre-laid out); fall back to
+/// exporting the PDF beside the original when no queue accepts the job.
+#[cfg(target_os = "linux")]
+fn linux_layout_print(pdf_path: &Path, original_path: &Path) -> PrintOutcome {
+    let pdf = match std::fs::read(pdf_path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return PrintOutcome {
+                submitted: false,
+                message: Some(format!("无法读取打印布局文件：{err}")),
+            };
+        }
+    };
+    let mut child = Command::new("lp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Ok(ref mut child) = child
+        && let Some(stdin) = child.stdin.as_mut()
+    {
+        let _ = stdin.write_all(&pdf);
+    }
+    if let Ok(mut child) = child
+        && let Ok(status) = child.wait()
+        && status.success()
+    {
+        return PrintOutcome {
+            submitted: true,
+            message: Some("已发送到打印".to_string()),
+        };
+    }
+    export_layout_pdf(
+        pdf_path,
+        original_path,
+        "未检测到可用的 CUPS 打印队列，已导出打印用 PDF",
+    )
+}
+
+/// Write an already-rendered layout PDF beside the original user file as a
+/// new `<stem>-print.pdf` (never overwrites; existing files are never touched).
+fn export_layout_pdf(pdf_path: &Path, original_path: &Path, reason: &str) -> PrintOutcome {
+    let pdf = match std::fs::read(pdf_path) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            return PrintOutcome {
+                submitted: false,
+                message: Some(format!("无法读取打印布局文件：{err}")),
+            };
+        }
+    };
+    let path = match next_print_pdf_path(original_path) {
+        Ok(path) => path,
+        Err(err) => {
+            return PrintOutcome {
+                submitted: false,
+                message: Some(err),
+            };
+        }
+    };
+    if let Err(err) = std::fs::write(&path, &pdf) {
+        return PrintOutcome {
+            submitted: false,
+            message: Some(format!("无法写入打印用 PDF：{err}")),
+        };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Best-effort open in the desktop PDF viewer; never block the GUI.
+        let _ = Command::new("xdg-open").arg(&path).spawn();
+    }
+    PrintOutcome {
+        submitted: false,
+        message: Some(format!("{}：{}", reason, path.display())),
     }
 }
 
@@ -378,6 +501,41 @@ mod tests {
             ..options
         };
         assert!(!lp_args(&actual).contains(&"fit-to-page".to_string()));
+    }
+
+    #[test]
+    fn layout_pdf_fallback_copies_beside_original_without_overwriting() {
+        let dir = std::env::temp_dir().join(format!(
+            "peekaboo-layout-fallback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("photo.jpg");
+        std::fs::write(&original, b"source-bytes").unwrap();
+        let layout = dir.join("layout.pdf");
+        let pdf = b"%PDF-1.4\nlayout".to_vec();
+        std::fs::write(&layout, &pdf).unwrap();
+
+        let first = export_layout_pdf(&layout, &original, "no print system");
+        assert!(!first.submitted);
+        let message = first.message.unwrap();
+        assert!(message.contains("photo-print.pdf"), "{message}");
+        assert_eq!(std::fs::read(dir.join("photo-print.pdf")).unwrap(), pdf);
+        assert_eq!(std::fs::read(&original).unwrap(), b"source-bytes");
+
+        let second = export_layout_pdf(&layout, &original, "no print system");
+        assert!(dir.join("photo-print-2.pdf").is_file());
+        assert!(second.message.unwrap().contains("photo-print-2.pdf"));
+
+        // A missing layout PDF reports an error instead of writing anything.
+        let missing = export_layout_pdf(&dir.join("missing.pdf"), &original, "no print system");
+        assert!(!missing.submitted);
+        assert!(missing.message.unwrap().contains("无法读取"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

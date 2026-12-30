@@ -31,8 +31,9 @@ mod objc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod pinch;
 mod platform_print;
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
+mod print_layout;
 mod print_pdf;
+mod print_preview;
 mod print_source;
 mod retouch;
 

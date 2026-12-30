@@ -38,6 +38,8 @@ pub const SORT_MODE_TOKENS: &[&str] = &[
 pub const WORKSPACE_TOKENS: &[&str] = &["simple", "browse", "wall"];
 /// Stable on-disk tokens for [`Appearance`] (UX-05).
 pub const APPEARANCE_TOKENS: &[&str] = &["system", "light", "dark"];
+/// Stable on-disk tokens for [`crate::print_layout::LayoutPreset`] (PRINT-03).
+pub const PRINT_LAYOUT_TOKENS: &[&str] = &["1-up", "2-up", "4-up", "3x3"];
 /// Maximum number of recent files/folders kept in preferences (OPEN-03).
 pub const MAX_RECENT: usize = 12;
 /// Default exponential zoom step in percent (125 = 1.25×, ZOOM-01).
@@ -198,6 +200,12 @@ pub struct Preferences {
     pub slideshow_loop: Option<bool>,
     /// Slideshow visits images in random order (BRW-04).
     pub slideshow_random: Option<bool>,
+    /// Multi-image print layout preset token (PRINT-03); `None` means default 4-up.
+    pub print_layout: Option<String>,
+    /// Print layout page margins (PRINT-03); `None` means margins on.
+    pub print_layout_margins: Option<bool>,
+    /// Print layout filename captions (PRINT-03); `None` means captions off.
+    pub print_layout_captions: Option<bool>,
     /// Most-recently-opened files and folders, newest first, bounded by [`MAX_RECENT`].
     /// Stored locally only; never uploaded or shared.
     pub recent: Vec<PathBuf>,
@@ -264,6 +272,21 @@ impl Preferences {
                 .unwrap_or(crate::slideshow::DEFAULT_INTERVAL_SECS),
             loop_enabled: self.slideshow_loop.unwrap_or(true),
             random_order: self.slideshow_random.unwrap_or(false),
+        }
+    }
+
+    /// Resolved multi-image print layout settings (PRINT-03): persisted values
+    /// over the built-in defaults (4-up, margins on, captions off).
+    pub fn print_layout_settings(&self) -> crate::print_layout::LayoutSettings {
+        let defaults = crate::print_layout::LayoutSettings::default();
+        crate::print_layout::LayoutSettings {
+            preset: self
+                .print_layout
+                .as_deref()
+                .and_then(crate::print_layout::LayoutPreset::parse)
+                .unwrap_or(defaults.preset),
+            margins: self.print_layout_margins.unwrap_or(defaults.margins),
+            captions: self.print_layout_captions.unwrap_or(defaults.captions),
         }
     }
 
@@ -525,6 +548,20 @@ impl Preferences {
         }
         if let Some(value) = self.slideshow_random {
             fields.push(format!("\"slideshow_random\": {value}"));
+        }
+        if let Some(token) = self
+            .print_layout
+            .as_deref()
+            .and_then(crate::print_layout::LayoutPreset::parse)
+            .map(|preset| preset.token())
+        {
+            fields.push(format!("\"print_layout\": {}", json_string(token)));
+        }
+        if let Some(value) = self.print_layout_margins {
+            fields.push(format!("\"print_layout_margins\": {value}"));
+        }
+        if let Some(value) = self.print_layout_captions {
+            fields.push(format!("\"print_layout_captions\": {value}"));
         }
         if let Some(bounds) = self.window_bounds.filter(WindowBounds::is_valid) {
             fields.push(format!(
@@ -831,6 +868,15 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "slideshow_random" => reader
                     .parse_bool()
                     .map(|value| prefs.slideshow_random = Some(value)),
+                "print_layout" => reader
+                    .parse_token(PRINT_LAYOUT_TOKENS, "print_layout")
+                    .map(|value| prefs.print_layout = Some(value)),
+                "print_layout_margins" => reader
+                    .parse_bool()
+                    .map(|value| prefs.print_layout_margins = Some(value)),
+                "print_layout_captions" => reader
+                    .parse_bool()
+                    .map(|value| prefs.print_layout_captions = Some(value)),
                 "recent" => reader
                     .parse_string_array()
                     .map(|values| prefs.recent = normalise_recent(values)),
@@ -908,6 +954,9 @@ fn is_known_key(key: &str) -> bool {
             | "slideshow_interval_secs"
             | "slideshow_loop"
             | "slideshow_random"
+            | "print_layout"
+            | "print_layout_margins"
+            | "print_layout_captions"
             | "recent"
             | "recent_opened"
     )
@@ -1355,6 +1404,9 @@ mod tests {
             slideshow_interval_secs: Some(8),
             slideshow_loop: Some(false),
             slideshow_random: Some(true),
+            print_layout: Some("3x3".to_string()),
+            print_layout_margins: Some(false),
+            print_layout_captions: Some(true),
             window_bounds: Some(WindowBounds {
                 x: -120.5,
                 y: 48.0,
@@ -1476,6 +1528,43 @@ mod tests {
         .unwrap()
         .prefs;
         assert_eq!(prefs.recent_opened_at, vec![123, 456]);
+    }
+
+    #[test]
+    fn print_layout_settings_default_and_round_trip() {
+        use crate::print_layout::{LayoutPreset, LayoutSettings};
+
+        // Unset fields resolve to the built-in layout defaults.
+        let defaults = Preferences::default().print_layout_settings();
+        assert_eq!(defaults, LayoutSettings::default());
+        assert_eq!(defaults.preset, LayoutPreset::FourUp);
+        assert!(defaults.margins);
+        assert!(!defaults.captions);
+
+        let prefs = full_preferences();
+        let loaded = parse_preferences_json(&prefs.to_json()).unwrap().prefs;
+        assert_eq!(loaded.print_layout.as_deref(), Some("3x3"));
+        assert_eq!(loaded.print_layout_margins, Some(false));
+        assert_eq!(loaded.print_layout_captions, Some(true));
+        assert_eq!(
+            loaded.print_layout_settings(),
+            LayoutSettings {
+                preset: LayoutPreset::ContactSheet,
+                margins: false,
+                captions: true,
+            }
+        );
+
+        // An unknown token is reported as an ignored field and falls back to the default.
+        let parsed =
+            parse_preferences_json(r#"{"print_layout": "16-up", "print_layout_margins": false}"#);
+        let loaded = parsed.unwrap();
+        assert!(loaded.warning.is_some());
+        assert_eq!(
+            loaded.prefs.print_layout_settings().preset,
+            LayoutPreset::FourUp
+        );
+        assert!(!loaded.prefs.print_layout_settings().margins);
     }
 
     #[test]
