@@ -1,6 +1,6 @@
 cask "peekaboo" do
-  version "0.1.0"
-  sha256 "f7a238bf7ed9f55c77fc8a99a007fda0532101675267b678df88f1c918593d01"
+  version "0.2.0"
+  sha256 "8c9b2ca1d2124bb430fd876a86360beedbcbd62f7cfc99d39e97d2e6d607163f"
 
   url "https://github.com/huajuan-labs/peekaboo/releases/download/v#{version}/Peekaboo-macos-universal.zip",
       verified: "github.com/huajuan-labs/peekaboo/"

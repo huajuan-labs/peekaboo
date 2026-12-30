@@ -1,6 +1,6 @@
 # Maintainer: wuding129 <wuding129@users.noreply.github.com>
 pkgname=peekaboo-bin
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Streaming large-image viewer (秒看)"
 arch=('x86_64')
@@ -10,7 +10,7 @@ provides=('peekaboo')
 conflicts=('peekaboo')
 options=('!strip')
 source=("${url}/releases/download/v${pkgver}/Peekaboo-linux-x86_64.tar.gz")
-sha256sums=('8b54e9adb60b156c5b448fe9b14117dc4220ae9050107ae14be6f85e612cee74')
+sha256sums=('98d074f5f29b3cca7a8a970aadb33fc116757d1949f36bffe2e53ab293895f63')
 
 package() {
   local dir="${srcdir}/Peekaboo-linux-x86_64"

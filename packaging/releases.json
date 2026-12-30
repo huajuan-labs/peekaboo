@@ -1,4 +1,22 @@
 {
+  "v0.2.0": {
+    "macos-universal": {
+      "file": "Peekaboo-macos-universal.zip",
+      "sha256": "8c9b2ca1d2124bb430fd876a86360beedbcbd62f7cfc99d39e97d2e6d607163f"
+    },
+    "windows-x86_64": {
+      "file": "Peekaboo-windows-x86_64.zip",
+      "sha256": "71e99d9a0ee9500655be81d2b46803862da6484dc1c481ce62730dc049eb3ccf"
+    },
+    "linux-x86_64": {
+      "file": "Peekaboo-linux-x86_64.tar.gz",
+      "sha256": "98d074f5f29b3cca7a8a970aadb33fc116757d1949f36bffe2e53ab293895f63"
+    },
+    "linux-x86_64-appimage": {
+      "file": "Peekaboo-linux-x86_64.AppImage",
+      "sha256": "8e1d46452a345ba6f72d9ca4636451edba48624b1dc8d8db3d7c114245723bcb"
+    }
+  },
   "v0.1.0": {
     "macos-universal": {
       "file": "Peekaboo-macos-universal.zip",

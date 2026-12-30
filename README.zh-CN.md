@@ -41,15 +41,15 @@
 
 ## 快速上手
 
-### 下载安装（正式版 v0.1.0）
+### 下载安装（正式版 v0.2.0）
 
-首个公开 Apache-2.0 正式版已发布到 [GitHub Releases](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0)，提供长期保留的安装包和 `SHA256SUMS-*.txt` 校验文件（macOS 为 ad-hoc 签名，其余平台未签名）：
+最新公开 Apache-2.0 正式版为 [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0)，已发布到 GitHub Releases，提供长期保留的安装包和 `SHA256SUMS-*.txt` 校验文件（macOS 为 ad-hoc 签名，其余平台未签名）；较早的 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) 仍可下载：
 
-- **macOS（通用包：Apple Silicon + Intel）** —— [Peekaboo-macos-universal.dmg](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-macos-universal.dmg) 或 [Peekaboo-macos-universal.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-macos-universal.zip)：把 `Peekaboo.app` 拖进「应用程序」。首次打开请右键 → 打开（或 系统设置 → 隐私与安全性 → 仍要打开）。
-- **Windows x86_64** —— [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-windows-x86_64.zip)：解压后运行 `Peekaboo\peekaboo-gui.exe`；出现 SmartScreen 提示时选「更多信息」→「仍要运行」。内含 `associate.ps1` 可自选开启文件关联。
-- **Linux x86_64** —— [Peekaboo-linux-x86_64.AppImage](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-linux-x86_64.AppImage)（加可执行权限后直接运行）或 [Peekaboo-linux-x86_64.tar.gz](https://github.com/huajuan-labs/peekaboo/releases/download/v0.1.0/Peekaboo-linux-x86_64.tar.gz)（包含 `peekaboo`、`peekaboo-mcp` 和 `peekaboo-gui`）。基于 Debian 10 构建，兼容 glibc ≤ 2.28。
+- **macOS（通用包：Apple Silicon + Intel）** —— [Peekaboo-macos-universal.dmg](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-macos-universal.dmg) 或 [Peekaboo-macos-universal.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-macos-universal.zip)：把 `Peekaboo.app` 拖进「应用程序」。首次打开请右键 → 打开（或 系统设置 → 隐私与安全性 → 仍要打开）。
+- **Windows x86_64** —— [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-windows-x86_64.zip)：解压后运行 `Peekaboo\peekaboo-gui.exe`；出现 SmartScreen 提示时选「更多信息」→「仍要运行」。内含 `associate.ps1` 可自选开启文件关联。
+- **Linux x86_64** —— [Peekaboo-linux-x86_64.AppImage](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-linux-x86_64.AppImage)（加可执行权限后直接运行）或 [Peekaboo-linux-x86_64.tar.gz](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-linux-x86_64.tar.gz)（包含 `peekaboo`、`peekaboo-mcp` 和 `peekaboo-gui`）。基于 Debian 10 构建，兼容 glibc ≤ 2.28。
 
-`packaging/` 内的包管理器清单（Homebrew cask、Scoop、winget、AUR）已填入 v0.1.0 的真实校验和并在 CI 校验，上游渠道提交仍推迟到 1.0 之后。如需滚动预发布版本，[Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) 工作流每晚和按需生成保留 7 天的快照产物。
+`packaging/` 内的包管理器清单（Homebrew cask、Scoop、winget、AUR）已填入 v0.2.0 的真实校验和并在 CI 校验，上游渠道提交仍推迟到 1.0 之后。如需滚动预发布版本，[Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) 工作流每晚和按需生成保留 7 天的快照产物。
 
 ### 从源码构建
 

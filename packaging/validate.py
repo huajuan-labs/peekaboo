@@ -231,7 +231,11 @@ def validate_license_consistency():
     scoop = json.loads((PACKAGING / "scoop/peekaboo.json").read_text(encoding="utf-8"))
     if scoop.get("license") != "Apache-2.0":
         fail('scoop manifest license must be "Apache-2.0"')
-    winget = (PACKAGING / "winget/manifests/h/HuajuanLabs/Peekaboo/0.1.0/HuajuanLabs.Peekaboo.locale.en-US.yaml").read_text(encoding="utf-8")
+    winget_root = PACKAGING / "winget/manifests/h/HuajuanLabs/Peekaboo"
+    winget_versions = [p for p in winget_root.iterdir() if p.is_dir()]
+    if len(winget_versions) != 1:
+        fail(f"winget: expected one version folder, found {[p.name for p in winget_versions]}")
+    winget = (winget_versions[0] / "HuajuanLabs.Peekaboo.locale.en-US.yaml").read_text(encoding="utf-8")
     if "License: Apache-2.0\n" not in winget + "\n":
         fail("winget manifest License must be Apache-2.0")
     aur = (PACKAGING / "aur/PKGBUILD").read_text(encoding="utf-8")
