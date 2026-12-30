@@ -1237,11 +1237,20 @@ mod tests {
         assert_eq!((decoded.width, decoded.height), (24, 12));
         assert_eq!(decoded.samples.len(), 24 * 12 * 4);
         // White background is present; glyph pixels depend on installed system fonts.
+        // A fontless host (for example an Ubuntu CI runner without font packages) omits
+        // glyphs under the documented no-download font policy rather than failing.
         assert_eq!(&decoded.samples[0..4], &[255, 255, 255, 255]);
-        assert!(
-            decoded.samples.chunks_exact(4).any(|px| px[0] < 200),
-            "sans-serif text should rasterise with a system font (or fallback)"
-        );
+        if crate::svg::has_system_fonts() {
+            assert!(
+                decoded.samples.chunks_exact(4).any(|px| px[0] < 200),
+                "sans-serif text should rasterise with a system font (or fallback)"
+            );
+        } else {
+            assert!(
+                decoded.samples.chunks_exact(4).all(|px| px[0] == 255),
+                "fontless host must omit glyphs without downloading a font"
+            );
+        }
     }
 
     #[test]

@@ -99,6 +99,15 @@ fn parse_tree(xml: &[u8], load_fonts: bool) -> Result<usvg::Tree, String> {
         .map_err(|err| format!("SVG parse failed: {err}"))
 }
 
+/// Whether the local system font database has any usable font faces.
+/// Fontless hosts omit glyphs rather than downloading or embedding a font.
+pub fn has_system_fonts() -> bool {
+    let mut opt = usvg::Options::default();
+    opt.fontdb_mut().load_system_fonts();
+    let has_faces = opt.fontdb.faces().next().is_some();
+    has_faces
+}
+
 /// Read the declared raster dimensions without rendering (for `info`).
 pub fn parse_header(bytes: &[u8]) -> Result<SvgHeader, String> {
     let (xml, svgz) = xml_bytes(bytes)?;
