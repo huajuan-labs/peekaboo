@@ -3193,6 +3193,7 @@ session = "workbuddy-fmt-06"
 claimed_at = "2026-12-30"
 verified_at = "2026-12-30"
 verified_head = "97829e3"
+commit = "dffb1fb"
 done_at = "2026-12-30"
 notes = "Static SVG/SVGZ raster preview in packs/codec via resvg 0.45 with scripts/external resources blocked, shared GUI/CLI/MCP host route, capability reporting and deterministic fixtures"
 depends_on = ["FMT-02", "M3-06"]
