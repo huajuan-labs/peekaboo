@@ -1242,12 +1242,12 @@ mod tests {
         assert_eq!(&decoded.samples[0..4], &[255, 255, 255, 255]);
         if crate::svg::has_system_fonts() {
             assert!(
-                decoded.samples.chunks_exact(4).any(|px| px[0] < 200),
+                decoded.samples.as_chunks::<4>().0.iter().any(|px| px[0] < 200),
                 "sans-serif text should rasterise with a system font (or fallback)"
             );
         } else {
             assert!(
-                decoded.samples.chunks_exact(4).all(|px| px[0] == 255),
+                decoded.samples.as_chunks::<4>().0.iter().all(|px| px[0] == 255),
                 "fontless host must omit glyphs without downloading a font"
             );
         }

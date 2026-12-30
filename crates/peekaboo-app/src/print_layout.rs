@@ -323,7 +323,7 @@ pub fn slot_thumb_px(slot: &SlotRect) -> u32 {
 /// print white instead of leaking undefined colour channels).
 pub fn rgba_to_rgb_on_white(rgba: &[u8]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
-    for pixel in rgba.chunks_exact(4) {
+    for pixel in rgba.as_chunks::<4>().0 {
         let alpha = u32::from(pixel[3]);
         let inverse = 255 - alpha;
         for channel in &pixel[..3] {
