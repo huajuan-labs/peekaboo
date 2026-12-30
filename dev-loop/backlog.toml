@@ -3266,6 +3266,7 @@ session = "workbuddy-m4-07"
 claimed_at = "2026-12-30"
 verified_at = "2026-12-30"
 verified_head = "f68b2e4"
+commit = "7b4fab4"
 done_at = "2026-12-30"
 notes = "Offline Windows GDI+ upscale/denoise/deblur and uniform-backdrop background removal sidecars (C# 5, csc.exe), .exe pack discovery fix, pack status capability reporting, docs parity matrix and Windows CI fixture smoke"
 depends_on = ["M4-02", "M4-03", "M4-04"]
