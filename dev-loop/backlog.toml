@@ -3234,6 +3234,7 @@ claimed_at = "2026-12-30"
 verified_at = "2026-12-31"
 verified_head = "ddabaa2"
 done_at = "2026-12-31"
+commit = "a458024"
 notes = "Implemented Windows print sidecar pack + Linux CUPS lp/PDF flow with bounded PDF 1.4 writer, shared PrintRequest, never-overwrite fallback, docs, audit and CI smoke."
 depends_on = ["PRINT-01"]
 source = "2026-12-30 next-requirements review; docs/PRINTING.md (currently macOS-only with placeholder menu items)"
