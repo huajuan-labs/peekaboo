@@ -226,24 +226,61 @@ internal static class PeekabooUpscale
         var copy = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb);
         using (Graphics g = Graphics.FromImage(copy))
         {
+            g.CompositingMode = CompositingMode.SourceCopy;
             g.DrawImage(source, 0, 0, source.Width, source.Height);
         }
         return copy;
     }
 
+    /// Bicubic resample with edge-clamped padding and SourceCopy compositing.
+    /// GDI+ blending against a transparent destination or sampling beyond the
+    /// source bounds bleeds transparency into the border pixels (alpha 138 on an
+    /// opaque 16x12 fixture at 2x); replicating the edge strips keeps all bicubic
+    /// taps inside the source image and preserves opaque alpha 255.
     private static Bitmap Resample(Bitmap source, int width, int height)
     {
-        var scaled = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-        using (Graphics g = Graphics.FromImage(scaled))
+        const int pad = 3;
+        int sw = source.Width;
+        int sh = source.Height;
+        var padded = new Bitmap(sw + pad * 2, sh + pad * 2, PixelFormat.Format32bppArgb);
+        using (Graphics pg = Graphics.FromImage(padded))
         {
-            g.CompositingQuality = CompositingQuality.HighQuality;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.SmoothingMode = SmoothingMode.HighQuality;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.DrawImage(source, new Rectangle(0, 0, width, height),
-                0, 0, source.Width, source.Height, GraphicsUnit.Pixel);
+            pg.CompositingMode = CompositingMode.SourceCopy;
+            pg.InterpolationMode = InterpolationMode.NearestNeighbor;
+            pg.PixelOffsetMode = PixelOffsetMode.Half;
+            pg.DrawImage(source, pad, pad, sw, sh);
+            pg.DrawImage(source, new Rectangle(0, pad, pad, sh),
+                new Rectangle(0, 0, 1, sh), GraphicsUnit.Pixel);
+            pg.DrawImage(source, new Rectangle(pad + sw, pad, pad, sh),
+                new Rectangle(sw - 1, 0, 1, sh), GraphicsUnit.Pixel);
+            pg.DrawImage(source, new Rectangle(pad, 0, sw, pad),
+                new Rectangle(0, 0, sw, 1), GraphicsUnit.Pixel);
+            pg.DrawImage(source, new Rectangle(pad, pad + sh, sw, pad),
+                new Rectangle(0, sh - 1, sw, 1), GraphicsUnit.Pixel);
+            pg.DrawImage(source, new Rectangle(0, 0, pad, pad),
+                new Rectangle(0, 0, 1, 1), GraphicsUnit.Pixel);
+            pg.DrawImage(source, new Rectangle(pad + sw, 0, pad, pad),
+                new Rectangle(sw - 1, 0, 1, 1), GraphicsUnit.Pixel);
+            pg.DrawImage(source, new Rectangle(0, pad + sh, pad, pad),
+                new Rectangle(0, sh - 1, 1, 1), GraphicsUnit.Pixel);
+            pg.DrawImage(source, new Rectangle(pad + sw, pad + sh, pad, pad),
+                new Rectangle(sw - 1, sh - 1, 1, 1), GraphicsUnit.Pixel);
         }
-        return scaled;
+        using (padded)
+        {
+            var scaled = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(scaled))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.CompositingQuality = CompositingQuality.HighQuality;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(padded, new Rectangle(0, 0, width, height),
+                    pad, pad, sw, sh, GraphicsUnit.Pixel);
+            }
+            return scaled;
+        }
     }
 
     /// Separable 3x3 Gaussian (denoise) or unsharp mask (deblur) on B/G/R,
