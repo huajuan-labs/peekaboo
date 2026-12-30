@@ -130,6 +130,22 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [x] Report tail frame latency in GUI benchmarks: frame and interval p99 plus a hitch count (BENCH-04, P2)
 - [x] Very large image benchmark (>100 MP): first frame, zoom frame interval, peak RSS, plus a resample-quality regression (BENCH-05, P2)
 
+## Next requirements (2026-12-30)
+
+- [ ] Post-v0.2.0 documentation truth pass (INF-12, P0)
+- [ ] Verification provenance gate and legacy backfill (INF-13, P1)
+- [ ] Restore the GUI release binary to the ≤4 MiB product target (M1-35, P1)
+- [ ] Slideshow mode: interval, loop, random order and keyboard control (BRW-04, P2)
+- [ ] PSD/PSB composite preview through the codec pack (FMT-05, P1)
+- [ ] SVG/SVGZ raster preview through the codec pack (FMT-06, P1)
+- [ ] ICC rendering intent handling in the display colour pass (M3-11, P2)
+- [ ] Printing on Windows and Linux: system print flow or print-to-PDF (PRINT-02, P1)
+- [ ] Multi-image print layouts: contact sheet and page presets (PRINT-03, P2)
+- [ ] Windows local AI parity: upscale/denoise and background removal (M4-07, P1)
+- [ ] Generic local AI backend bridge for Linux and other hosts (M4-08, P2)
+- [ ] Close >100 MP footprint and window-visible gate misses (BENCH-06, P1)
+- [ ] Tail latency and headless pan coverage: Windows zoom p99, Linux Xvfb pan (BENCH-07, P1)
+
 ## Working the roadmap
 
 Every item above (plus the hard rules, distribution plan and spike follow-ups) is tracked with IDs, acceptance criteria and verification commands in [`dev-loop/backlog.toml`](dev-loop/backlog.toml). Read [`dev-loop/README.md`](dev-loop/README.md) for the iteration protocol and run `python3 dev-loop/dev_loop.py next` to pick the next requirement.

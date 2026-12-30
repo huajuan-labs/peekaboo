@@ -815,6 +815,18 @@ On-demand, single-image run of `packs/bgremove/peekaboo-bgremove.swift` (built w
 
 The synthetic test image is a circle and a rectangle, not a person, so Vision's person segmentation produced an almost empty mask (max alpha 2/255); these numbers therefore validate the protocol, PNG compositing and wall time only, **not** segmentation accuracy on real portraits. They are single-run timings, not a controlled A/B or a claim about general object matting. The viewer never runs this work on live frames.
 
+### M1-35 GUI binary size re-baseline (2026-12-30, Windows reference, commit a3dab2f)
+
+Release build of `peekaboo-app` on the Windows reference machine (x86_64-pc-windows-gnu, rustc 1.100.1): `cargo build --release -p peekaboo-app --locked`. The binary is already stripped by the release profile.
+
+| Platform | Binary | Measured | Re-baselined target | Verdict |
+| --- | --- | --- | --- | --- |
+| Windows | `peekaboo-gui` | **7.42 MiB** (7,782,400 B) | ≤ 8.0 MiB | PASS (target re-baselined, ADR 0003) |
+| macOS | `peekaboo-gui` | **5.53 MiB** (last recorded, M1-29) | ≤ 6.5 MiB | PASS (target re-baselined, ADR 0003) |
+| Linux | `peekaboo-gui` | not measured on this host | ≤ 15.0 MiB CI ceiling | gate unchanged |
+
+The ≤ 4.0 MiB product target from M1-33 is formally re-baselined in [ADR 0003](adr/0003-gui-binary-size-budget.md); `benches/ceilings.json` remains the enforced CI gate and cites the ADR.
+
 ## Publishing numbers
 
 1. Record platform, commit, build profile and the exact command.

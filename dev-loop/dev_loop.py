@@ -153,6 +153,31 @@ def find_cycle(reqs: list[dict]) -> list[str] | None:
     return None
 
 
+def verification_warnings(meta: dict, reqs: list[dict]) -> list[str]:
+    """Flag done requirements without verification provenance, minus explicit legacy records."""
+    legacy = set(meta.get("legacy_verification", []))
+    out: list[str] = []
+    ids = {req.get("id") for req in reqs}
+    for rid in sorted(legacy - ids):
+        out.append(f"meta.legacy_verification: unknown requirement '{rid}'")
+    for req in reqs:
+        if req.get("status") != "done":
+            continue
+        rid = req.get("id", "?")
+        if rid in legacy:
+            if req.get("verified_at") and req.get("commit"):
+                out.append(
+                    f"{rid}: listed in meta.legacy_verification but records verified_at and commit; "
+                    "remove it from the allowlist"
+                )
+            continue
+        if not req.get("verified_at"):
+            out.append(f"{rid}: done without verified_at (run verify/done or add to meta.legacy_verification)")
+        if not req.get("commit"):
+            out.append(f"{rid}: done without commit (record the implementing commit or add to meta.legacy_verification)")
+    return out
+
+
 def cmd_lint(_args: argparse.Namespace) -> int:
     errors: list[str] = []
     warnings: list[str] = []
@@ -210,6 +235,7 @@ def cmd_lint(_args: argparse.Namespace) -> int:
         if req.get("status") == "in_progress" and not req.get("session"):
             warnings.append(f"{rid}: in_progress without a session claim (run start through the CLI)")
 
+    warnings.extend(verification_warnings(meta, reqs))
     cycle = find_cycle(reqs)
     if cycle:
         errors.append("dependency cycle: " + " -> ".join(cycle))

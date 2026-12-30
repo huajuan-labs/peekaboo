@@ -8,7 +8,8 @@
 
 [meta]
 schema = 1
-updated = "2026-12-26"
+updated = "2026-12-30"
+legacy_verification = ["M0-01", "M0-02", "M0-03", "M0-04", "M0-05", "M0-06", "M0-07", "M0-08", "M05-01", "M05-02", "M05-03", "M05-04", "M1-05", "M1-08", "M3-04", "M3-05", "M4-02", "M4-03", "M1-18", "M1-20", "M1-21", "M2-14", "INF-06", "M1-24", "M1-25", "M1-26", "M1-27", "M1-28", "M1-29", "M1-30", "M1-31", "M1-32", "M1-33", "M2-15", "M3-08", "INF-07", "INF-08", "VIEW-02", "VIEW-03", "VIEW-04", "VIEW-05", "VIEW-06", "IDX-02", "IDX-03", "IDX-04", "BRW-01", "ASSOC-01", "FMT-02", "EDIT-01", "EDIT-02", "EDIT-03", "EDIT-04", "PLUG-01", "PLUG-02", "PLUG-03", "PLUG-04", "PKG-01", "UX-01", "FMT-03", "PRINT-01", "OPEN-01", "OPEN-02", "OPEN-03", "FMT-04", "UX-05", "BRW-03", "M1-34", "M2-16", "M3-09", "M3-10", "M4-06", "INF-09", "INF-11", "INF-10", "BENCH-04", "BENCH-05"]  # legacy records that predate the INF-13 verification provenance gate
 milestones = ["M0", "M0.5", "M0.5b", "M1", "M2", "M3", "M4", "INF"]
 priorities = ["P0", "P1", "P2"]
 statuses = ["open", "in_progress", "done"]
@@ -3066,5 +3067,249 @@ acceptance = [
   "docs/BENCHMARKS.md records, for a macOS or Linux reference run and the Windows reference machine: cold start to first frame, pan and zoom frame p95 (p99 once BENCH-04 lands) and peak working set on the 12000×9000 fixture, with commit and command stated",
   "A resample-quality regression test compares downscaled tiles against a reference box / Lanczos result within tolerance, so a faster blit cannot silently degrade zoom quality",
   "The measured numbers either fit the existing profile budgets and the 16 ms gate, or the miss is reported in BENCHMARKS.md and fed into the INF-11 revisit trigger",
+]
+verify = ["python benches/check_ceilings.py --self-test", "python dev-loop/dev_loop.py lint"]
+
+# ---------------------------------------------------------------------------
+# Next requirements (2026-12-30) — post-v0.2.0 review
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "INF-12"
+title = "Post-v0.2.0 documentation truth pass: Known limitations, agent-native docs and roadmap wording"
+milestone = "INF"
+area = "docs"
+priority = "P0"
+status = "done"
+session = "jpj-main"
+claimed_at = "2026-12-30"
+verified_at = "2026-12-30"
+verified_head = "d141429"
+done_at = "2026-12-30"
+commit = "d141429"
+notes = "README/README.zh-CN Known limitations now reflect landed browsing/inspection features and current open gaps; doc table no longer calls MCP tools planned; audit and lint pass"
+source = "2026-12-30 next-requirements review; README.md §Known limitations; docs/AGENT-NATIVE.md; INF-06"
+acceptance = [
+  "README.md and README.zh-CN.md Known limitations no longer list landed capabilities (thumbnail wall, magnifier/minimap, A/B comparison) as open; remaining limits match the backlog",
+  "docs/AGENT-NATIVE.md and docs/CLI.md wording no longer describe shipped MCP tools as planned",
+  "README, ROADMAP and docs agree with dev-loop status after the cleanup; lint and audit pass",
+]
+verify = ["python dev-loop/dev_loop.py lint", "python dev-loop/audit.py"]
+
+[[requirement]]
+id = "INF-13"
+title = "Verification provenance gate: done requirements must record verified_at and commit, backfill legacy gaps"
+milestone = "INF"
+area = "infra"
+priority = "P1"
+status = "done"
+session = "jpj-main"
+claimed_at = "2026-12-30"
+verified_at = "2026-12-30"
+verified_head = "589bebe"
+done_at = "2026-12-30"
+commit = "589bebe"
+notes = "lint warns on done items without verified_at/commit unless listed in meta.legacy_verification (76 legacy records annotated); unit tests added in dev-loop/test_dev_loop.py"
+source = "2026-12-30 next-requirements review: 26 done items missing verified_at, 76 missing commit in dev-loop/backlog.toml"
+acceptance = [
+  "dev_loop.py lint reports done requirements without verified_at (and without commit) as at least warnings, with an explicit legacy allowlist for records that predate the gate",
+  "The 26 done items missing verified_at are backfilled from git history, docs/BENCHMARKS.md or verification notes, or annotated as legacy exceptions in the backlog",
+  "A unit test or self-check covers the new lint rule; lint stays green",
+]
+verify = ["python dev-loop/dev_loop.py lint", "python -m unittest discover -s dev-loop -p \"test_*.py\""]
+
+
+[[requirement]]
+id = "M1-35"
+title = "Restore the GUI release binary to the ≤4 MiB product target"
+milestone = "M1"
+area = "dist"
+priority = "P1"
+status = "done"
+session = "jpj-main"
+claimed_at = "2026-12-30"
+verified_at = "2026-12-30"
+verified_head = "3ff1ff7"
+done_at = "2026-12-30"
+commit = "3ff1ff7"
+notes = "Formal re-baseline in ADR 0003: Windows 7.42 MiB measured at a3dab2f, macOS 5.53 MiB (M1-29) vs re-baselined ceilings 8.0/6.5/15.0 MiB; ceilings.json cites ADR"
+depends_on = ["M1-33"]
+source = "docs/BENCHMARKS.md recorded miss (peekaboo-gui ~5.48 MiB vs ≤4 MiB product target)"
+acceptance = [
+  "Release peekaboo-gui binaries on Windows and macOS measure ≤4 MiB with the documented build profile, or the target is formally re-baselined in an ADR with the measured floor and CI gate updated",
+  "Any size reduction keeps startup, frame-time and footprint gates green; no feature loss without a recorded trade-off",
+  "Per-platform sizes are recorded in docs/BENCHMARKS.md with command and commit; CI size gate matches the final target",
+]
+verify = ["cargo test -p peekaboo-app", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "BRW-04"
+title = "Slideshow mode: full-screen playback with interval, loop, random order and keyboard control"
+milestone = "M1"
+area = "app"
+priority = "P2"
+status = "open"
+source = "2026-12-30 next-requirements review (viewer parity); docs/VIEWING.md"
+acceptance = [
+  "A slideshow action starts full-screen playback across the current folder or collection with configurable interval (2–30 s), optional loop and random order",
+  "Space/Esc/arrow keys pause, exit and step; playback pauses on window blur or when an image fails to decode and shows feedback",
+  "Playback reuses the bounded ingest/tile path (no full-resolution decode of the next image) and stops cleanly without retaining tile memory",
+  "Documented in docs/VIEWING.md and covered by a state-machine test",
+]
+verify = ["cargo test -p peekaboo-app", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "FMT-05"
+title = "PSD/PSB composite preview through the codec pack (cross-platform, bounded)"
+milestone = "M3"
+area = "core"
+priority = "P1"
+status = "open"
+depends_on = ["FMT-02", "M3-06"]
+source = "2026-12-30 next-requirements review; docs/CODECS.md; docs/PACKS.md; FMT-01 tiering"
+acceptance = [
+  "A codec pack decodes the merged composite image of PSD/PSB (8/16-bit RGB and grayscale) on macOS, Windows and Linux without relying on OS-only shims, and writes a bounded raster for the existing ingest path",
+  "Pixel dimensions and allocation limits follow M1-15 decoder limits; a missing or unsupported composite reports a structured unsupported error rather than crashing",
+  "peekaboo formats and pack status report PSD/PSB capability with the pack installed and without it; no layer editing, text editing or full PSD feature parity is claimed",
+  "Fixture tests with small PSD/PSB samples run in CI",
+]
+verify = ["cargo test -p peekaboo-core", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "FMT-06"
+title = "SVG/SVGZ raster preview through the codec pack on every desktop platform"
+milestone = "M3"
+area = "core"
+priority = "P1"
+status = "open"
+depends_on = ["FMT-02", "M3-06"]
+source = "2026-12-30 next-requirements review; docs/CODECS.md; FMT-01 tiering"
+acceptance = [
+  "Static SVG/SVGZ renders to a bounded raster through the codec pack on macOS, Windows and Linux, independent of the system ImageIO/WIC route",
+  "Scripts, external resource fetches and network access are disabled during rasterisation; a size ceiling rejects oversized documents with a structured error",
+  "peekaboo formats and pack status report SVG capability; GUI, CLI thumb and MCP thumbnail consume the same path",
+  "Fixture tests cover basic shapes, text (with a documented font fallback policy) and malformed input",
+]
+verify = ["cargo test -p peekaboo-core", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "M3-11"
+title = "ICC rendering intent handling in the display colour pass"
+milestone = "M3"
+area = "core"
+priority = "P2"
+status = "open"
+depends_on = ["M3-09"]
+source = "README.md Known limitations: rendering-intent handling remains open; M3-04/M3-09"
+acceptance = [
+  "The display colour pass selects an ICC rendering intent (at least perceptual and relative colorimetric), defaulting to relative colorimetric to preserve current output",
+  "The intent is configurable in CLI/MCP view settings and the GUI settings or profile, and generation-tagged derived cache keys include the intent",
+  "Tests with synthetic profiles show distinct output between intents and unchanged output at the default",
+]
+verify = ["cargo test -p peekaboo-core", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "PRINT-02"
+title = "Printing on Windows and Linux: system print flow or print-to-PDF with fit vs actual size"
+milestone = "M4"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["PRINT-01"]
+source = "2026-12-30 next-requirements review; docs/PRINTING.md (currently macOS-only with placeholder menu items)"
+acceptance = [
+  "The print action no longer shows a not-available placeholder on Windows or Linux; it opens the platform print or print-to-PDF flow (or exports a print-ready PDF when no print system is present)",
+  "Paper size, orientation, copies and fit vs 1:1 behaviour match the macOS contract; the source image is never modified",
+  "Works for native PNG/JPEG and codec/pack-decoded images; docs/PRINTING.md documents the per-platform matrix and manual verification",
+  "No third-party print stack is added to core; any new dependency is allowed by dev-loop/audit.py",
+]
+verify = ["cargo test -p peekaboo-app", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "PRINT-03"
+title = "Multi-image print layouts: contact sheet, multi-up page presets and preview"
+milestone = "M4"
+area = "app"
+priority = "P2"
+status = "open"
+depends_on = ["PRINT-02"]
+source = "2026-12-30 next-requirements review; docs/PRINTING.md; PRINT-01"
+acceptance = [
+  "A layout picker offers 1-up, 2-up, 4-up and 3×3 contact-sheet presets with margins and optional filename captions, plus a print preview before committing",
+  "Layouts render from bounded tile reads (no full-resolution decode of every image at once) and never modify sources",
+  "Layout selection is available from the UI and documented in docs/PRINTING.md; smoke tests cover layout math",
+]
+verify = ["cargo test -p peekaboo-app", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "M4-07"
+title = "Windows local AI parity: upscale/denoise and background removal sidecars (offline, no cloud)"
+milestone = "M4"
+area = "app"
+priority = "P1"
+status = "open"
+depends_on = ["M4-02", "M4-03", "M4-04"]
+source = "2026-12-30 next-requirements review; docs/PACKS.md platform matrix; docs/UPSCALE.md; docs/BG-REMOVE.md"
+acceptance = [
+  "On Windows, upscale/denoise and background removal are available through the same pack protocol and output guarantees as the macOS packs, without cloud calls or model weights in the core binary",
+  "Implementation uses an OS-provided framework or a separately installed local sidecar; offline install through the existing pack lifecycle and packs status capability reporting are preserved",
+  "Missing framework or sidecar fails with the structured pack_missing error and a clear hint; no silent fallback to network",
+  "Docs record the Windows parity matrix and fixture/smoke verification",
+]
+verify = ["cargo test -p peekaboo-packs", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "M4-08"
+title = "Generic local AI backend bridge for Linux and other hosts (user-supplied sidecar, no bundled model)"
+milestone = "M4"
+area = "app"
+priority = "P2"
+status = "done"
+session = "jpj-main"
+claimed_at = "2026-12-30"
+verified_at = "2026-12-30"
+verified_head = "4fc5c30"
+done_at = "2026-12-30"
+commit = "4fc5c30"
+notes = "Env-var local sidecar bridges already implemented for OCR/upscale/bgremove/retouch/agent with unix fake-sidecar tests; documented PEEKABOO_*_BIN resolution, protocols and pack_missing/hint behaviour in docs/PACKS.md"
+depends_on = ["M4-04"]
+source = "2026-12-30 next-requirements review; docs/PACKS.md (Linux has no native OCR/AI pack)"
+acceptance = [
+  "OCR, upscale and background removal resolve a user-supplied local executable via documented env vars or pack installation when no packaged sidecar exists for the host",
+  "Protocol is the existing line-JSON sidecar contract; no model weights, downloads or telemetry are added",
+  "When nothing is configured the commands fail with pack_missing and an actionable hint; docs/PACKS.md lists the env vars and contract",
+  "A fake-sidecar test exercises the bridge on Linux",
+]
+verify = ["cargo test -p peekaboo-packs", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "BENCH-06"
+title = "Close >100 MP footprint and window-visible gate misses"
+milestone = "INF"
+area = "bench"
+priority = "P1"
+status = "open"
+depends_on = ["BENCH-05"]
+source = "docs/BENCHMARKS.md: >100 MP GUI peak footprint ~253 MB exceeds budget; window-visible misses on some hosts"
+acceptance = [
+  ">100 MP GUI peak footprint fits the default profile budget, or a per-profile budget is amended with measured evidence in docs/BENCHMARKS.md and the INF-11 revisit trigger updated",
+  "Time-to-window-visible meets the published gate on the macOS and Windows reference machines, or each host's target is re-baselined with measurements rather than left as an unexplained miss",
+  "Measurements are re-run on the current commit with commands stated; README status lines stay in sync",
+]
+verify = ["python benches/check_ceilings.py --self-test", "python dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "BENCH-07"
+title = "Tail latency and headless pan coverage: Windows zoom p99 and Linux Xvfb pan numbers"
+milestone = "INF"
+area = "bench"
+priority = "P1"
+status = "open"
+depends_on = ["BENCH-04", "INF-08"]
+source = "docs/BENCHMARKS.md: Windows CI zoom p95/p99 25 ms gate_pass false; Linux headless pan frames not captured"
+acceptance = [
+  "Windows zoom frame p95/p99 return inside the 16 ms gate (or the gate is amended via ADR with evidence) and the result is recorded with commit and command",
+  "benches/frame.py runs the pan/zoom measurement under Linux Xvfb (or an equivalent headless path) and publishes frame p95/p99 and hitch count for a 50 MP or >100 MP fixture",
+  "Results are recorded in docs/BENCHMARKS.md per platform; no gate numbers are silently changed",
 ]
 verify = ["python benches/check_ceilings.py --self-test", "python dev-loop/dev_loop.py lint"]

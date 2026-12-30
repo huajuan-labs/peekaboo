@@ -123,7 +123,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 - **GUI ingest status:** arbitrary JPEG/PNG files open directly through a bounded ingest pipeline (M1-18), with EXIF orientation normalisation and a reduced preview before full tiles; HEIC/HEIF, AVIF, JPEG XL and RAW still require an explicitly installed local `codec` pack or remain unsupported, and prepared tile directories remain available via `--cache-dir`. See [docs/CLI.md](docs/CLI.md), [docs/CODECS.md](docs/CODECS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ingest-pipeline).
 - **Platform coverage:** the Windows, macOS and Linux (X11/Wayland) GPUI shells are built (M1-16, M1-17), but per-platform footprint and startup target misses are recorded honestly in [BENCHMARKS.md](docs/BENCHMARKS.md). Windows Precision Touchpad pinch uses the Ctrl+wheel subclass path and has not been confirmed on physical hardware; Linux has no native magnify event and uses Ctrl+wheel zoom.
 - **Colour management:** header-only ICC metadata, sRGB normalisation and a display colour pass for matrix + TRC profiles (sRGB, Display P3, Adobe RGB) are implemented (M3-04, M3-09); the pass is derived-cached per display generation and keeps raw tiles and the disk cache colour-neutral. Unsupported profiles report `color_unmanaged: true` and skip the pass; an opt-in PQ/HLG → SDR tone map (default off, derived-cached) compresses HDR highlights, while unsupported HDR transfer functions stay untransformed and rendering-intent handling remains open.
-- **Browsing and editing:** the GUI is a viewer with bounded non-destructive edits (export writes a copy); the 2D thumbnail wall, magnifier/minimap, A/B comparison and global virtual collections UI are still open in [ROADMAP.md](ROADMAP.md) and [docs/VIEWING.md](docs/VIEWING.md).
+- **Browsing and editing:** the GUI is a viewer with bounded non-destructive edits (export writes a copy). The thumbnail wall, magnifier/minimap, channel view, A/B comparison and virtual collections have landed (BRW-01, VIEW-02, VIEW-03, IDX-04); still open are slideshow mode, printing on Windows/Linux, multi-image print layouts and ICC rendering-intent handling, tracked in [ROADMAP.md](ROADMAP.md).
 
 ## Documentation
 
@@ -132,7 +132,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | stack, crate layout, frame pipeline, memory budget, hard rules |
 | [docs/adr/0001-ui-stack-and-architecture.md](docs/adr/0001-ui-stack-and-architecture.md) | UI stack decision: GPUI confirmed, CPUI gated out, gate criteria and amendments |
 | [docs/CLI.md](docs/CLI.md) | every subcommand, JSON fields, exit codes |
-| [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md) | CLI/MCP contract, read-only default, planned MCP tools |
+| [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md) | CLI/MCP contract, read-only default, MCP tool list |
 | [docs/VIEWING.md](docs/VIEWING.md) | viewing excellence: five dimensions, human/agent parity, shared view state, scanning / index / cache / associations / zoom / format policy |
 | [`skills/peekaboo/SKILL.md`](skills/peekaboo/SKILL.md) | host-neutral agent skill for the JSON CLI and MCP stdio server |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | toolchain, commands, layout, dependency rules, fixtures |
