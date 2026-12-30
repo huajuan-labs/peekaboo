@@ -3079,7 +3079,14 @@ title = "Post-v0.2.0 documentation truth pass: Known limitations, agent-native d
 milestone = "INF"
 area = "docs"
 priority = "P0"
-status = "open"
+status = "done"
+session = "jpj-main"
+claimed_at = "2026-12-30"
+verified_at = "2026-12-30"
+verified_head = "d141429"
+done_at = "2026-12-30"
+commit = "d141429"
+notes = "README/README.zh-CN Known limitations now reflect landed browsing/inspection features and current open gaps; doc table no longer calls MCP tools planned; audit and lint pass"
 source = "2026-12-30 next-requirements review; README.md §Known limitations; docs/AGENT-NATIVE.md; INF-06"
 acceptance = [
   "README.md and README.zh-CN.md Known limitations no longer list landed capabilities (thumbnail wall, magnifier/minimap, A/B comparison) as open; remaining limits match the backlog",
