@@ -3155,6 +3155,7 @@ verified_at = "2026-12-31"
 verified_head = "f08e1e3"
 done_at = "2026-12-31"
 notes = "Implemented full-screen slideshow state machine, timer/window-activation wiring, settings and docs."
+commit = "8e12a4a"
 source = "2026-12-30 next-requirements review (viewer parity); docs/VIEWING.md"
 acceptance = [
   "A slideshow action starts full-screen playback across the current folder or collection with configurable interval (2–30 s), optional loop and random order",
@@ -3352,6 +3353,7 @@ verified_at = "2026-12-31"
 verified_head = "4646d6f"
 done_at = "2026-12-31"
 notes = "Added equivalent headless core pan/zoom measurement path (bench_headless_frame + frame.py --headless-core + Linux CI step), recorded macOS/Linux/Windows results, amended ADR 0001 for shared-runner zoom tail budget, and fixed benches/startup.py Windows getloadavg crash."
+commit = "f08e1e3"
 depends_on = ["BENCH-04", "INF-08"]
 source = "docs/BENCHMARKS.md: Windows CI zoom p95/p99 25 ms gate_pass false; Linux headless pan frames not captured"
 acceptance = [
