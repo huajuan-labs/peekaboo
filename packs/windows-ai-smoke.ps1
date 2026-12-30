@@ -103,9 +103,10 @@ foreach ($mode in @('denoise', 'upscale', 'deblur')) {
         Write-Error "invalid upscale result: $($result | ConvertTo-Json -Compress)"
         exit 1
     }
-    $expected = if ($mode -eq 'upscale') { 32 } else { 16 }
-    Assert-Png $outPath $expected 12 255 255 | Out-Null
-    Write-Host "ok  upscale mode=$mode -> $($expected)x12"
+    $expectedW = if ($mode -eq 'upscale') { 32 } else { 16 }
+    $expectedH = if ($mode -eq 'upscale') { 24 } else { 12 }
+    Assert-Png $outPath $expectedW $expectedH 255 255 | Out-Null
+    Write-Host "ok  upscale mode=$mode -> ${expectedW}x${expectedH}"
 }
 
 foreach ($background in @('transparent', 'white', 'black')) {
