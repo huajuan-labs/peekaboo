@@ -8,7 +8,7 @@
 
 **极省资源、零广告零弹窗、为 AI agent 时代而生的 Rust 看图工具。**
 
-> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS、Windows 与 Linux（X11/Wayland，M1-17）上构建运行，可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。当前公开正式版为 **v0.2.0**（151 条跟踪需求全部完成）；已完成工作见[路线图](ROADMAP.md)，带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。所有实测数字、回归门槛、框架基线与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md) 及 `docs/benchmarks/` 下的冻结 JSON。
+> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS、Windows 与 Linux（X11/Wayland，M1-17）上构建运行，可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。当前公开正式版为 **v0.2.0**（发布时 151 条跟踪需求全部完成，目前 164 条跟踪需求全部完成）；已完成工作见[路线图](ROADMAP.md)，带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。所有实测数字、回归门槛、框架基线与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md) 及 `docs/benchmarks/` 下的冻结 JSON。
 
 <details>
 <summary>测量历史与门槛结果（macOS M4 与 Windows，2026 年 12 月）</summary>
@@ -99,7 +99,7 @@ cargo build --release
 }
 ```
 
-内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL、PSD/PSB、SVG/SVGZ 和常见相机 RAW 特征，并报告各格式的支持能力状态（含已安装扩展包）；HEIC/AVIF/JXL 像素解码、PSD/PSB 合成图预览（8/16 位 RGB 与灰度，不含图层编辑）与静态 SVG/SVGZ 栅格预览（`resvg`，禁用脚本与外部资源，仅使用系统字体）由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07 / FMT-05 / FMT-06，解码输出为 PNG）。EXIF 方向（1–8）已归一化（M1-20）；内嵌 ICC 配置从文件头解析用于 `color` 元数据、矩阵 + TRC 配置的 `--color-space srgb` 归一化（M3-04），以及按显示器代次标记的生成式显示色彩变换：每块图块只转换一次并写入派生缓存，原始图块与磁盘缓存保持色彩中性（M3-09）；并支持可选的 PQ/HLG → SDR 色调映射（默认关闭，M3-10）；渲染意图仍待完成。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
+内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL、PSD/PSB、SVG/SVGZ 和常见相机 RAW 特征，并报告各格式的支持能力状态（含已安装扩展包）；HEIC/AVIF/JXL 像素解码、PSD/PSB 合成图预览（8/16 位 RGB 与灰度，不含图层编辑）与静态 SVG/SVGZ 栅格预览（`resvg`，禁用脚本与外部资源，仅使用系统字体）由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07 / FMT-05 / FMT-06，解码输出为 PNG）。EXIF 方向（1–8）已归一化（M1-20）；内嵌 ICC 配置从文件头解析用于 `color` 元数据、矩阵 + TRC 配置的 `--color-space srgb` 归一化（M3-04），以及按显示器代次标记的生成式显示色彩变换：每块图块只转换一次并写入派生缓存，原始图块与磁盘缓存保持色彩中性（M3-09）；支持可选的 PQ/HLG → SDR 色调映射（默认关闭，M3-10），并可选择相对色度 / 感知 ICC 渲染意图（M3-11）。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
 
 macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占用均可按可复现命令测量；数值表、门槛、冲刺目标与优化日志见 [BENCHMARKS.md](docs/BENCHMARKS.md)，v0.1.0 与 v0.2.0 冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json) 与 [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)。
 
