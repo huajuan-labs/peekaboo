@@ -8,20 +8,9 @@
 #![cfg(target_os = "macos")]
 
 use std::ffi::{CString, c_void};
-use std::path::Path;
 
 use crate::objc::{objc_getClass, objc_msgSend, sel_registerName};
-
-/// Print request derived from the currently opened image.
-pub struct PrintRequest<'a> {
-    /// Read-only path to the native image or bounded OS-codec proxy PNG.
-    pub path: &'a Path,
-    pub title: &'a str,
-    pub width: u32,
-    pub height: u32,
-    /// `true` scales the image to fit the printable area; `false` prints at 1:1.
-    pub fit: bool,
-}
+pub use crate::print_source::PrintRequest;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -226,11 +215,13 @@ fn prepare_print_operation(req: &PrintRequest<'_>, path: &str) -> Result<*mut c_
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn print_request_carries_read_only_path_and_dimensions() {
         let req = PrintRequest {
             path: Path::new("/tmp/sample.png"),
+            original_path: Path::new("/tmp/sample.png"),
             title: "sample.png",
             width: 2400,
             height: 1600,
@@ -251,6 +242,7 @@ mod tests {
             .expect("write sample png");
         let req = PrintRequest {
             path: &path,
+            original_path: &path,
             title: "sample.png",
             width: 8,
             height: 8,

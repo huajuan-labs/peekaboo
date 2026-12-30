@@ -8088,44 +8088,37 @@ impl ShellView {
         cx.notify();
     }
 
-    /// Opens the system print panel for the current image (PRINT-01). Native
-    /// JPEG/PNG and OS-codec proxy PNGs are printed directly by path; when edits
-    /// are active a bounded temporary PNG is composed and removed on return.
+    /// Opens the host print panel or print-to-PDF flow for the current image
+    /// (PRINT-01 / PRINT-02). Native JPEG/PNG and codec proxy PNGs are printed
+    /// directly by path; when edits are active a bounded temporary PNG is
+    /// composed and removed on return. The source image is never modified.
     fn print_current(&mut self, fit: bool, cx: &mut Context<Self>) {
         if self.state.info.is_none() {
             self.edit_message = Some("未打开图片".to_string());
             cx.notify();
             return;
         }
-        #[cfg(target_os = "macos")]
-        {
-            let source = match crate::print_source::prepare_print_source(&self.state, &self.cache) {
-                Ok(source) => source,
-                Err(err) => {
-                    self.edit_message = Some(err);
-                    cx.notify();
-                    return;
-                }
-            };
-            let info = self.state.info.as_ref().expect("checked above");
-            let title = file_name(&info.path);
-            let request = crate::macos_print::PrintRequest {
-                path: &source.path,
-                title: &title,
-                width: info.width,
-                height: info.height,
-                fit,
-            };
-            match crate::macos_print::run_print_panel(&request) {
-                Ok(true) => self.edit_message = Some("已发送到打印".to_string()),
-                Ok(false) => {}
-                Err(err) => self.edit_message = Some(err),
+        let source = match crate::print_source::prepare_print_source(&self.state, &self.cache) {
+            Ok(source) => source,
+            Err(err) => {
+                self.edit_message = Some(err);
+                cx.notify();
+                return;
             }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = fit;
-            self.edit_message = Some("打印面板目前仅在 macOS 可用".to_string());
+        };
+        let info = self.state.info.as_ref().expect("checked above");
+        let title = file_name(&info.path);
+        let request = crate::print_source::PrintRequest {
+            path: &source.path,
+            original_path: Path::new(&info.path),
+            title: &title,
+            width: info.width,
+            height: info.height,
+            fit,
+        };
+        let outcome = crate::platform_print::run_print(&request);
+        if let Some(message) = outcome.message {
+            self.edit_message = Some(message);
         }
         cx.notify();
     }

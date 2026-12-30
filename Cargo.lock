@@ -3828,6 +3828,7 @@ dependencies = [
 name = "peekaboo-app"
 version = "0.2.0"
 dependencies = [
+ "flate2",
  "gpui",
  "image",
  "peekaboo-codecs",

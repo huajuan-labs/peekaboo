@@ -19,6 +19,46 @@ use crate::state::ShellState;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+/// Print request derived from the currently opened image (PRINT-01 / PRINT-02).
+pub struct PrintRequest<'a> {
+    /// Read-only path to the native image, codec proxy or composed edit PNG.
+    pub path: &'a Path,
+    /// Original user file: fallback PDF exports go beside this, never beside a cache proxy.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub original_path: &'a Path,
+    pub title: &'a str,
+    pub width: u32,
+    pub height: u32,
+    /// `true` scales the image to fit the printable area; `false` prints at 1:1.
+    pub fit: bool,
+}
+
+/// Next unused `<stem>-print.pdf` beside the original user file (never overwrites).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn next_print_pdf_path(original: &Path) -> Result<PathBuf, String> {
+    let stem = original
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("image");
+    let parent = original
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    for suffix in 1..=999 {
+        let name = if suffix == 1 {
+            format!("{stem}-print.pdf")
+        } else {
+            format!("{stem}-print-{suffix}.pdf")
+        };
+        let candidate = parent.join(name);
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err("找不到可用的打印 PDF 文件名".to_string())
+}
+
 /// A path ready for the print panel plus an optional temporary file owned by it.
 /// Dropping `PrintSource` removes the temporary PNG, if one was created.
 #[derive(Debug)]

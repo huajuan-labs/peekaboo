@@ -346,6 +346,7 @@ install with SHA-256 verification or `--allow-download` opt-in, idle reaping, no
 | `ocr` | Apple Vision (`packs/ocr`) / `Windows.Media.Ocr` (`packs/ocr-windows`), local shims Apache-2.0 | OS framework only, no downloaded model weights, no third-party codec. |
 | `upscale` | macOS CPU Core Image (`packs/upscale`) and Windows GDI+ (`packs/upscale-windows`), Apache-2.0 | System frameworks, no shipped model; algorithmic enhancement, `deblur` is a sharpening approximation. |
 | `bgremove` | macOS CPU Vision person segmentation (`packs/bgremove`) and Windows GDI+ colour segmentation (`packs/bgremove-windows`), Apache-2.0 | System frameworks, no shipped model; macOS person segmentation only, Windows uniform backdrops only. |
+| `print` | Windows `System.Drawing.Printing.PrintDialog` (`packs/print-windows`), Apache-2.0 | OS print framework, no third-party print stack; Linux uses `lp` / a locally generated PDF instead. |
 | `retouch` / `agent` | offline line-JSON adapters (`packs/retouch`, `packs/agent`), Apache-2.0 | No model weights, no network client; any local LLM/backend is supplied and licensed by the user. |
 
 ## Verification

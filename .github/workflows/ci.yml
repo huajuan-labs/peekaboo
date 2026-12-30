@@ -82,6 +82,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: powershell -File packs\windows-ai-smoke.ps1
+      - name: Smoke-test Windows print sidecar (PRINT-02)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -File packs\print-windows\smoke.ps1
 
   memory-ceiling:
     name: Assert CLI peak-RSS ceilings

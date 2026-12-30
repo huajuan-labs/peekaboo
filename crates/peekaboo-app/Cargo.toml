@@ -14,6 +14,7 @@ path = "src/main.rs"
 peekaboo-core.workspace = true
 peekaboo-codecs.workspace = true
 image.workspace = true
+flate2 = "1"
 serde.workspace = true
 serde_json.workspace = true
 # stdio control channel (VIEW-05): stdin reader thread hands lines to the GPUI

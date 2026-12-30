@@ -327,6 +327,30 @@ def check_m4_07() -> None:
     print("ok  M4-07: offline Windows GDI+ upscale/bgremove sidecars and smoke verification")
 
 
+def check_print_02() -> None:
+    """Windows/Linux print flows have no macOS-only placeholder and no third-party print stack."""
+    for path in (
+        ROOT / "crates" / "peekaboo-app" / "src" / "print_pdf.rs",
+        ROOT / "crates" / "peekaboo-app" / "src" / "platform_print.rs",
+        ROOT / "packs" / "print-windows" / "peekaboo-print.cs",
+        ROOT / "packs" / "print-windows" / "build.ps1",
+        ROOT / "packs" / "print-windows" / "smoke.ps1",
+    ):
+        if not path.is_file() or path.stat().st_size == 0:
+            fail(f"PRINT-02: missing or empty print file '{path.relative_to(ROOT)}'")
+        content = path.read_text(encoding="utf-8").lower()
+        for marker in OCR_NETWORK_MARKERS:
+            if marker in content:
+                fail(f"PRINT-02: network marker '{marker}' in {path.relative_to(ROOT)}")
+    shell = (ROOT / "crates" / "peekaboo-app" / "src" / "shell.rs").read_text(encoding="utf-8")
+    if "打印面板目前仅在 macOS 可用" in shell:
+        fail("PRINT-02: shell.rs still shows the macOS-only print placeholder")
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    if "packs\\print-windows\\smoke.ps1" not in ci:
+        fail("PRINT-02: CI must smoke-test the Windows print sidecar")
+    print("ok  PRINT-02: Windows print dialog sidecar, Linux lp/PDF flow and no macOS-only placeholder")
+
+
 CODEC_DIR = ROOT / "packs" / "codec"
 CODEC_DEPS = ("heifer", "jxl-oxide", "resvg")
 
@@ -431,6 +455,7 @@ def main() -> None:
     check_m4_01()
     check_m4_05()
     check_m4_07()
+    check_print_02()
     check_m3_07()
     check_m3_05()
     check_readme_sync()
