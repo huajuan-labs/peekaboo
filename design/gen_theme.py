@@ -238,6 +238,17 @@ def generate(tokens: dict) -> str:
             const(f"{ident(key)}_EASING", "[f32; 4]", f"[{values}]")
     lines.append("")
 
+    section("Print paper preview (design/tokens.json §printPaper)")
+    for key, value in tokens.get("printPaper", {}).items():
+        if key.startswith("$"):
+            continue
+        name = f"PRINT_{ident(key)}"
+        if isinstance(value, str):
+            const(name, "u32", value.lower().replace("#", "0x"))
+        else:
+            const(name, "f32", rust_f32(value))
+    lines.append("")
+
     return "\n".join(lines).rstrip() + "\n"
 
 

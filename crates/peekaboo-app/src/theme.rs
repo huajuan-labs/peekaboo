@@ -271,3 +271,15 @@ pub const MOTION_FAST_EASING: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
 pub const MOTION_BASE_MS: u64 = 180;
 pub const MOTION_BASE_EASING: [f32; 4] = [0.2, 0.0, 0.0, 1.0];
 pub const MOTION_REDUCED_MS: u64 = 0;
+
+// Print paper preview (design/tokens.json §printPaper)
+
+pub const PRINT_PAPER: u32 = 0xffffff;
+pub const PRINT_PAPER_BORDER: u32 = 0xd0d0d0;
+pub const PRINT_SLOT_PLACEHOLDER: u32 = 0xf2f2f2;
+pub const PRINT_FAILED_TEXT: u32 = 0x9a9a9a;
+pub const PRINT_CAPTION_TEXT: u32 = 0x444444;
+pub const PRINT_CAPTION_SIZE: f32 = 9.0;
+pub const PRINT_FAILED_SIZE: f32 = 10.0;
+pub const PRINT_DIALOG_WIDTH: f32 = 640.0;
+pub const PRINT_DIALOG_MAX_HEIGHT: f32 = 760.0;

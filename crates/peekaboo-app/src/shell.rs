@@ -6325,7 +6325,7 @@ impl ShellView {
                 .justify_center()
                 .overflow_hidden()
                 .rounded_sm()
-                .bg(rgb(0xf2f2f2));
+                .bg(rgb(theme::PRINT_SLOT_PLACEHOLDER));
             if let Some(thumb) = self.print_preview_thumbs.get(&slot.image_index) {
                 cell = cell.child(
                     img(thumb.clone())
@@ -6335,8 +6335,8 @@ impl ShellView {
             } else if self.print_preview_failed.contains(&slot.image_index) {
                 cell = cell.child(
                     div()
-                        .text_size(px(10.0))
-                        .text_color(rgb(0x9a9a9a))
+                        .text_size(px(theme::PRINT_FAILED_SIZE))
+                        .text_color(rgb(theme::PRINT_FAILED_TEXT))
                         .child("无法解码"),
                 );
             }
@@ -6358,9 +6358,9 @@ impl ShellView {
                         .flex()
                         .items_center()
                         .overflow_hidden()
-                        .px(px(2.0))
-                        .text_size(px(9.0))
-                        .text_color(rgb(0x444444))
+                        .px(px(theme::SPACE_0_5))
+                        .text_size(px(theme::PRINT_CAPTION_SIZE))
+                        .text_color(rgb(theme::PRINT_CAPTION_TEXT))
                         .child(truncate_label(&caption, max_chars))
                         .into_any_element(),
                 );
@@ -6371,9 +6371,9 @@ impl ShellView {
             .w(px(CANVAS_W))
             .h(px(canvas_h))
             .flex_shrink_0()
-            .bg(rgb(0xffffff))
+            .bg(rgb(theme::PRINT_PAPER))
             .border_1()
-            .border_color(rgb(0xd0d0d0))
+            .border_color(rgb(theme::PRINT_PAPER_BORDER))
             .overflow_hidden()
             .children(page_children);
 
@@ -6463,8 +6463,8 @@ impl ShellView {
                     .flex_col()
                     .gap(px(theme::SPACE_4))
                     .p(px(theme::SPACE_5))
-                    .w(px(640.0))
-                    .max_h(px(760.0))
+                    .w(px(theme::PRINT_DIALOG_WIDTH))
+                    .max_h(px(theme::PRINT_DIALOG_MAX_HEIGHT))
                     .rounded(px(theme::RADIUS_2XL))
                     .bg(rgb(self.palette.bg_app))
                     .border_1()
