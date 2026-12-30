@@ -1,7 +1,8 @@
 # Build and install the optional codec sidecar as a local Peekaboo pack (Windows).
 #
 # HEIC / AVIF decoding comes from heifer, JPEG XL from jxl-oxide, and PSD/PSB merged-composite
-# preview from a pure-Rust parser; all are MIT/Apache-2.0. The sidecar is a separate process,
+# preview from a pure-Rust parser, and static SVG/SVGZ from resvg; all are MIT/Apache-2.0.
+# The sidecar is a separate process,
 # never linked into the core viewer.
 # macOS / Linux use packs/codec/build.sh.
 #
@@ -50,7 +51,7 @@ $entry = [pscustomobject][ordered]@{
     binary      = 'peekaboo-codec.exe'
     idle_secs   = 15
     timeout_secs = 120
-    description = 'Optional HEIC/AVIF/JPEG XL/PSD-PSB composite codec sidecar (heifer + jxl-oxide + pure-Rust PSD)'
+    description = 'Optional HEIC/AVIF/JPEG XL/PSD-PSB/SVG codec sidecar (heifer + jxl-oxide + pure-Rust PSD + resvg)'
 }
 $out = [ordered]@{ schema_version = 1; packs = @($packs) + @($entry) }
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $manifest) | Out-Null

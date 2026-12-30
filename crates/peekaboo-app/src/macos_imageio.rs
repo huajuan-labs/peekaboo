@@ -206,7 +206,6 @@ pub fn is_os_codec_path(path: &Path) -> bool {
                     | "bmp"
                     | "ico"
                     | "psd"
-                    | "svg"
             )
         })
 }
@@ -493,7 +492,10 @@ mod tests {
         assert!(is_os_codec_path(Path::new("/tmp/a.bmp")));
         assert!(is_os_codec_path(Path::new("/tmp/a.ico")));
         assert!(is_os_codec_path(Path::new("/tmp/a.psd")));
-        assert!(is_os_codec_path(Path::new("/tmp/a.svg")));
+        assert!(
+            !is_os_codec_path(Path::new("/tmp/a.svg")),
+            "SVG uses the codec-pack host route"
+        );
         assert!(!is_os_codec_path(Path::new("/tmp/a.png")));
         assert!(!is_os_codec_path(Path::new("/tmp/a.jpg")));
     }

@@ -1,5 +1,5 @@
 //! Peekaboo codec pack: optional HEIC / AVIF (`heifer`), JPEG XL (`jxl-oxide`) and
-//! PSD/PSB merged-composite preview decoding as a standalone line-JSON sidecar.
+//! PSD/PSB merged-composite preview and static SVG/SVGZ raster decoding as a standalone line-JSON sidecar.
 //!
 //! One JSON object per stdin line, one JSON reply per stdout line (see `docs/PACKS.md`):
 //!
@@ -20,6 +20,7 @@
 //! `packs/codec/build.sh`.
 
 mod psd;
+mod svg;
 
 use std::fs;
 use std::io::{BufRead, BufWriter, Cursor, Write};
@@ -28,7 +29,8 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::psd::{decode_psd, parse_header};
+use crate::psd::{decode_psd, parse_header as parse_psd_header};
+use crate::svg::{decode_svg, parse_header as parse_svg_header};
 
 const SCHEMA_VERSION: u32 = 1;
 const PACK_NAME: &str = "codec";
@@ -61,6 +63,7 @@ enum Codec {
     Jxl,
     Psd,
     Psb,
+    Svg,
 }
 
 impl Codec {
@@ -71,6 +74,7 @@ impl Codec {
             Codec::Jxl => "JPEG XL",
             Codec::Psd => "PSD",
             Codec::Psb => "PSB",
+            Codec::Svg => "SVG",
         }
     }
 }
@@ -80,6 +84,15 @@ impl Codec {
 fn detect(bytes: &[u8]) -> Option<Codec> {
     if bytes.starts_with(&JXL_CONTAINER_SIGNATURE) || bytes.starts_with(&[0xFF, 0x0A]) {
         return Some(Codec::Jxl);
+    }
+    if bytes.starts_with(&[0x1F, 0x8B]) {
+        return Some(Codec::Svg);
+    }
+    if String::from_utf8_lossy(&bytes[..bytes.len().min(256)])
+        .to_ascii_lowercase()
+        .contains("<svg")
+    {
+        return Some(Codec::Svg);
     }
     if bytes.starts_with(b"8BPS") && bytes.len() >= 6 {
         return match u16::from_be_bytes([bytes[4], bytes[5]]) {
@@ -350,8 +363,8 @@ fn capabilities() -> Value {
         "pong": true,
         "pack": PACK_NAME,
         "version": PACK_VERSION,
-        "formats": ["HEIC", "AVIF", "JPEG XL", "PSD", "PSB"],
-        "decoders": ["HEIC", "AVIF", "JPEG XL", "PSD", "PSB"],
+        "formats": ["HEIC", "AVIF", "JPEG XL", "PSD", "PSB", "SVG"],
+        "decoders": ["HEIC", "AVIF", "JPEG XL", "PSD", "PSB", "SVG"],
         "region_decode": true,
         "scaled_decode": true,
         "tile_stream": true,
@@ -360,7 +373,7 @@ fn capabilities() -> Value {
         "max_output_bytes": DEFAULT_MAX_OUTPUT_BYTES,
         "max_tile_edge": HARD_TILE_EDGE,
         "licence": "Apache-2.0",
-        "patent_note": "HEIC/AVIF are patent-encumbered; heifer grants no patent rights. JPEG XL via jxl-oxide has no known patent pool. PSD/PSB is a pure-Rust merged-composite preview (no layer, text or full PSD editing). No codec code is linked into the viewer.",
+        "patent_note": "HEIC/AVIF are patent-encumbered; heifer grants no patent rights. JPEG XL via jxl-oxide has no known patent pool. PSD/PSB is a pure-Rust merged-composite preview (no layer, text or full PSD editing); SVG/SVGZ is a static resvg raster preview with scripts, external resources and network disabled. No codec code is linked into the viewer.",
     })
 }
 
@@ -401,12 +414,13 @@ fn decode_region_lines(request: &Request) -> Result<Vec<String>, String> {
     }
     let bytes = read_input(Path::new(path))?;
     let codec = detect(&bytes).ok_or_else(|| {
-        "unsupported format: this pack decodes HEIC, AVIF, JPEG XL, PSD and PSB only".to_owned()
+        "unsupported format: this pack decodes HEIC, AVIF, JPEG XL, PSD, PSB and SVG only".to_owned()
     })?;
     let decoded = match codec {
         Codec::Heic | Codec::Avif => decode_heif(&bytes, max_pixels)?,
         Codec::Jxl => decode_jxl(&bytes, max_pixels)?,
         Codec::Psd | Codec::Psb => decode_psd(&bytes, max_pixels, max_alloc_bytes)?,
+        Codec::Svg => decode_svg(&bytes, max_pixels, max_alloc_bytes)?,
     };
     let full_rgba = to_rgba8(&decoded)?;
     if full_rgba.len() as u64 > max_alloc_bytes {
@@ -572,7 +586,11 @@ fn handle(request: &Request) -> Result<Value, String> {
                     (image.width(), image.height())
                 }
                 Codec::Psd | Codec::Psb => {
-                    let header = parse_header(&bytes)?;
+                    let header = parse_psd_header(&bytes)?;
+                    (header.width, header.height)
+                }
+                Codec::Svg => {
+                    let header = parse_svg_header(&bytes)?;
                     (header.width, header.height)
                 }
             };
@@ -614,6 +632,7 @@ fn handle(request: &Request) -> Result<Value, String> {
                 Codec::Psd | Codec::Psb => {
                     decode_psd(&bytes, max_pixels, DEFAULT_MAX_ALLOC_BYTES)?
                 }
+                Codec::Svg => decode_svg(&bytes, max_pixels, DEFAULT_MAX_ALLOC_BYTES)?,
             };
             let png_bytes = write_png(Path::new(out), &decoded)?;
             Ok(json!({
@@ -716,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_heic_avif_jxl_psd_and_psb_headers() {
+    fn detect_heic_avif_jxl_psd_psb_and_svg_headers() {
         assert_eq!(
             detect(&ftyp(b"heic", &[b"mif1", b"heic"])),
             Some(Codec::Heic)
@@ -733,6 +752,8 @@ mod tests {
         assert_eq!(detect(include_bytes!("../testdata/tiny.psd")), Some(Codec::Psd));
         assert_eq!(detect(include_bytes!("../testdata/tiny.psb")), Some(Codec::Psb));
         assert_eq!(detect(b"8BPS\x00\x03"), None);
+        assert_eq!(detect(include_bytes!("../testdata/shapes.svg")), Some(Codec::Svg));
+        assert_eq!(detect(include_bytes!("../testdata/shapes.svgz")), Some(Codec::Svg));
         assert_eq!(detect(b"not an image at all"), None);
         assert_eq!(detect(&[]), None);
     }
@@ -743,7 +764,7 @@ mod tests {
         assert_eq!(reply["schema_version"], 1);
         assert_eq!(reply["pong"], true);
         assert_eq!(reply["pack"], "codec");
-        assert_eq!(reply["decoders"].as_array().unwrap().len(), 5);
+        assert_eq!(reply["decoders"].as_array().unwrap().len(), 6);
     }
 
     #[test]
@@ -754,7 +775,7 @@ mod tests {
         assert_eq!(reply["version"], PACK_VERSION);
         assert_eq!(
             reply["formats"],
-            json!(["HEIC", "AVIF", "JPEG XL", "PSD", "PSB"])
+            json!(["HEIC", "AVIF", "JPEG XL", "PSD", "PSB", "SVG"])
         );
         assert_eq!(reply["region_decode"], true);
         assert_eq!(reply["scaled_decode"], true);
@@ -1178,4 +1199,160 @@ mod tests {
         assert_eq!(&pixels[4..8], &[100, 30, 180, 255]);
         fs::remove_dir_all(&dir).unwrap();
     }
+    #[test]
+    fn svg_fixtures_render_basic_shapes_and_svgz_identically() {
+        let plain = decode_svg(
+            include_bytes!("../testdata/shapes.svg"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap();
+        let gz = decode_svg(
+            include_bytes!("../testdata/shapes.svgz"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap();
+        assert_eq!(plain.width, 8);
+        assert_eq!(plain.height, 6);
+        assert_eq!(plain.color, png::ColorType::Rgba);
+        assert_eq!(plain.samples, gz.samples);
+        assert_eq!(plain.samples.len(), 8 * 6 * 4);
+        // Red rectangle on the left, blue circle on the right.
+        assert_eq!(&plain.samples[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&plain.samples[(3 * 8 + 6) * 4..(3 * 8 + 6) * 4 + 4], &[0, 0, 255, 255]);
+
+        let header = crate::svg::parse_header(include_bytes!("../testdata/shapes.svgz")).unwrap();
+        assert_eq!((header.width, header.height, header.svgz), (8, 6, true));
+    }
+
+    #[test]
+    fn svg_text_fixture_renders_with_system_font_fallback() {
+        let decoded = decode_svg(
+            include_bytes!("../testdata/text.svg"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap();
+        assert_eq!((decoded.width, decoded.height), (24, 12));
+        assert_eq!(decoded.samples.len(), 24 * 12 * 4);
+        // White background is present; glyph pixels depend on installed system fonts.
+        assert_eq!(&decoded.samples[0..4], &[255, 255, 255, 255]);
+        assert!(
+            decoded.samples.chunks_exact(4).any(|px| px[0] < 200),
+            "sans-serif text should rasterise with a system font (or fallback)"
+        );
+    }
+
+    #[test]
+    fn svg_rejects_scripts_bombs_malformed_and_oversized_documents() {
+        let err = decode_svg(
+            include_bytes!("../testdata/script.svg"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("<script>"), "{err}");
+
+        let err = decode_svg(
+            include_bytes!("../testdata/malformed.svg"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("SVG parse failed"), "{err}");
+
+        let err = decode_svg(
+            include_bytes!("../testdata/oversized.svg"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("max_pixels"), "{err}");
+
+        let huge = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><!--{}--></svg>",
+            "x".repeat(2 * 1024 * 1024)
+        );
+        let err = decode_svg(huge.as_bytes(), DEFAULT_MAX_PIXELS, DEFAULT_MAX_ALLOC_BYTES)
+            .unwrap_err();
+        assert!(err.contains("input ceiling"), "{err}");
+
+        let err = decode_svg(
+            include_bytes!("../testdata/shapes.svg"),
+            16,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap_err();
+        assert!(err.contains("max_pixels"), "{err}");
+
+        let err = decode_svg(
+            include_bytes!("../testdata/shapes.svg"),
+            DEFAULT_MAX_PIXELS,
+            64,
+        )
+        .unwrap_err();
+        assert!(err.contains("max_alloc_bytes"), "{err}");
+    }
+
+    #[test]
+    fn svg_external_href_is_ignored_without_network() {
+        let decoded = decode_svg(
+            include_bytes!("../testdata/external.svg"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap();
+        assert_eq!((decoded.width, decoded.height), (6, 4));
+        assert_eq!(&decoded.samples[0..4], &[0, 255, 0, 255]);
+        assert_eq!(&decoded.samples[(3 * 6 + 5) * 4..(3 * 6 + 5) * 4 + 4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn svg_protocol_info_decode_and_region_stream_work_end_to_end() {
+        let dir = temp_dir("svg");
+        let src = dir.join("shapes.svg");
+        fs::write(&src, include_bytes!("../testdata/shapes.svg")).unwrap();
+        let path = src.to_string_lossy();
+
+        let info = respond(&json!({"op": "info", "path": path}).to_string());
+        assert_eq!(info["error"], Value::Null, "{info}");
+        assert_eq!(info["format"], "SVG");
+        assert_eq!(info["width"], 8);
+        assert_eq!(info["height"], 6);
+
+        let out = dir.join("shapes.png");
+        let decoded = respond(
+            &json!({
+                "op": "decode",
+                "path": path,
+                "out": out.to_string_lossy(),
+            })
+            .to_string(),
+        );
+        assert_eq!(decoded["error"], Value::Null, "{decoded}");
+        assert_eq!(decoded["format"], "SVG");
+        assert_eq!(decoded["color_type"], "rgba");
+        let png = fs::read(&out).unwrap();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+
+        let line = json!({
+            "op": "decode_region",
+            "path": path,
+            "region": {"x": 0, "y": 0, "w": 4, "h": 2},
+            "tile_size": 4,
+        })
+        .to_string();
+        let lines = respond_lines(&line);
+        let done: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+        assert_eq!(done["event"], "done", "{done}");
+        assert_eq!(done["width"], 4);
+        assert_eq!(done["height"], 2);
+        let first: Value = serde_json::from_str(&lines[0]).unwrap();
+        let pixels = base64_decode(first["data"].as_str().unwrap());
+        assert_eq!(pixels.len(), 4 * 2 * 4);
+        assert_eq!(&pixels[..4], &[255, 0, 0, 255]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
 }

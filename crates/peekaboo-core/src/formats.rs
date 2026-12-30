@@ -1,5 +1,5 @@
 //! Magic-number sniffing and a capability report for formats Peekaboo does not decode
-//! in-process (HEIC, AVIF, JPEG XL, PSD/PSB and camera RAW).
+//! in-process (HEIC, AVIF, JPEG XL, PSD/PSB, SVG/SVGZ and camera RAW).
 //!
 //! `peekaboo-core` decodes JPEG and PNG with its built-in decoders. Files from the optional
 //! format families are recognised here from their header bytes so that every decode entry
@@ -32,17 +32,17 @@ macro_rules! codec_pack_install {
     };
 }
 
-/// Optional pack that supplies HEIC, AVIF, JPEG XL and PSD/PSB (FMT-01 / FMT-05).
+/// Optional pack that supplies HEIC, AVIF, JPEG XL, PSD/PSB and SVG/SVGZ (FMT-01 / FMT-05 / FMT-06).
 pub const CODEC_PACK: &str = "codec";
 /// Measured size of the complete `codec` pack (release sidecar, macOS arm64, FMT-01).
-pub const CODEC_PACK_SIZE: &str = "4.42 MiB";
+pub const CODEC_PACK_SIZE: &str = "6.08 MiB";
 /// The single local install command for the `codec` pack on this host.
 pub const CODEC_PACK_INSTALL: &str = codec_pack_install!();
 
 /// Optional pack that provides a format family named in [`format_capabilities`].
 pub fn pack_for_format(format: &str) -> Option<&'static str> {
     match format {
-        "HEIC" | "AVIF" | "JPEG XL" | "PSD/PSB" => Some(CODEC_PACK),
+        "HEIC" | "AVIF" | "JPEG XL" | "PSD/PSB" | "SVG" => Some(CODEC_PACK),
         "RAW" => Some("raw"),
         _ => None,
     }
@@ -74,6 +74,8 @@ pub enum OptionalFormat {
     JpegXl,
     /// Adobe Photoshop PSD / PSB merged composite preview (FMT-05).
     Psd,
+    /// Static SVG / gzip-compressed SVGZ raster preview (FMT-06).
+    Svg,
     /// Camera RAW containers (CR2/CR3, NEF, ARW, DNG, RAF, RW2, ORF, ...).
     Raw,
 }
@@ -86,6 +88,7 @@ impl OptionalFormat {
             OptionalFormat::Avif => "AVIF",
             OptionalFormat::JpegXl => "JPEG XL",
             OptionalFormat::Psd => "PSD/PSB",
+            OptionalFormat::Svg => "SVG",
             OptionalFormat::Raw => "RAW",
         }
     }
@@ -95,24 +98,29 @@ impl OptionalFormat {
     pub fn hint(self) -> &'static str {
         match self {
             OptionalFormat::Heic => concat!(
-                "HEIC/HEIF is not decoded by this build; install the optional 'codec' pack (4.42 MiB) with `",
+                "HEIC/HEIF is not decoded by this build; install the optional 'codec' pack (6.08 MiB) with `",
                 codec_pack_install!(),
                 "`, or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)"
             ),
             OptionalFormat::Avif => concat!(
-                "AVIF is not decoded by this build; install the optional 'codec' pack (4.42 MiB) with `",
+                "AVIF is not decoded by this build; install the optional 'codec' pack (6.08 MiB) with `",
                 codec_pack_install!(),
                 "`, or use an OS codec (macOS 13+ ImageIO; Windows HEIF Image Extension + AV1 Video Extension)"
             ),
             OptionalFormat::JpegXl => concat!(
-                "JPEG XL is not decoded by this build; install the optional 'codec' pack (4.42 MiB) with `",
+                "JPEG XL is not decoded by this build; install the optional 'codec' pack (6.08 MiB) with `",
                 codec_pack_install!(),
                 "`, or use an OS codec (Windows JPEG XL Image Extension)"
             ),
             OptionalFormat::Psd => concat!(
-                "PSD/PSB merged composite preview is not decoded by this build; install the optional 'codec' pack (4.42 MiB) with `",
+                "PSD/PSB merged composite preview is not decoded by this build; install the optional 'codec' pack (6.08 MiB) with `",
                 codec_pack_install!(),
                 "` (composite only, 8/16-bit RGB and grayscale; no layer, text or full PSD editing)"
+            ),
+            OptionalFormat::Svg => concat!(
+                "SVG/SVGZ static raster preview is not decoded by this build; install the optional 'codec' pack (6.08 MiB) with `",
+                codec_pack_install!(),
+                "` (static SVG only; scripts, external resources and network access disabled)"
             ),
             OptionalFormat::Raw => {
                 "camera RAW is not decoded by this build; the planned 'raw' pack has no published build yet; use an OS codec (macOS ImageIO; Windows Raw Image Extension) or an external sidecar: LGPL RAW decoders never link into this binary"
@@ -205,9 +213,22 @@ fn is_raw(bytes: &[u8], extension: Option<&str>) -> bool {
 
 /// Sniff header bytes (and an optional lowercase extension without the dot) for an optional
 /// format family. Returns `None` for formats outside this list (including JPEG and PNG).
+/// Static SVG header (`<svg`, optionally after an XML declaration) or gzip-compressed
+/// SVGZ identified by gzip magic plus the `.svgz` extension.
+fn is_svg(bytes: &[u8], extension: Option<&str>) -> bool {
+    if bytes.starts_with(&[0x1F, 0x8B]) {
+        return extension == Some("svgz");
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(256)]);
+    head.to_ascii_lowercase().contains("<svg")
+}
+
 pub fn sniff_format(bytes: &[u8], extension: Option<&str>) -> Option<OptionalFormat> {
     if bytes.starts_with(b"8BPS") {
         return Some(OptionalFormat::Psd);
+    }
+    if is_svg(bytes, extension) {
+        return Some(OptionalFormat::Svg);
     }
     if is_jxl(bytes) {
         return Some(OptionalFormat::JpegXl);
@@ -313,6 +334,7 @@ pub fn format_capabilities_for_packs(available_packs: &[String]) -> Vec<FormatCa
         optional_with_packs(OptionalFormat::Avif, &["avif"], available_packs),
         optional_with_packs(OptionalFormat::JpegXl, &["jxl"], available_packs),
         optional_with_packs(OptionalFormat::Psd, &["psd", "psb"], available_packs),
+        optional_with_packs(OptionalFormat::Svg, &["svg", "svgz"], available_packs),
         optional_with_packs(
             OptionalFormat::Raw,
             &[
@@ -449,13 +471,31 @@ mod tests {
     }
 
     #[test]
+    fn sniff_svg_and_svgz_headers() {
+        assert_eq!(
+            sniff_format(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>", Some("svg")),
+            Some(OptionalFormat::Svg)
+        );
+        assert_eq!(
+            sniff_format(b"<?xml version=\"1.0\"?><SVG/>", Some("svg")),
+            Some(OptionalFormat::Svg)
+        );
+        assert_eq!(
+            sniff_format(&[0x1F, 0x8B, 0x08], Some("svgz")),
+            Some(OptionalFormat::Svg)
+        );
+        assert_eq!(sniff_format(&[0x1F, 0x8B, 0x08], Some("gz")), None);
+        assert_eq!(sniff_format(b"<html>svg</html>", Some("html")), None);
+    }
+
+    #[test]
     fn capability_report_lists_builtin_and_optional_formats() {
         let caps = format_capabilities();
         let jpeg = caps.iter().find(|c| c.format == "JPEG").unwrap();
         assert!(jpeg.available && jpeg.decoder == "builtin" && jpeg.hint.is_empty());
         let png = caps.iter().find(|c| c.format == "PNG").unwrap();
         assert!(png.available && png.decoder == "builtin");
-        for name in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "RAW"] {
+        for name in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "SVG", "RAW"] {
             let row = caps.iter().find(|c| c.format == name).unwrap();
             assert_eq!(row.decoder, "optional");
             assert!(!row.available);
@@ -469,12 +509,16 @@ mod tests {
                 .extensions,
             &["psd", "psb"]
         );
+        assert_eq!(
+            caps.iter().find(|c| c.format == "SVG").unwrap().extensions,
+            &["svg", "svgz"]
+        );
     }
 
     #[test]
     fn formats_report_reflects_installed_codec_pack() {
         let with_pack = format_capabilities_for_packs(&[CODEC_PACK.to_owned()]);
-        for name in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB"] {
+        for name in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "SVG"] {
             let row = with_pack.iter().find(|c| c.format == name).unwrap();
             assert_eq!(row.decoder, "pack", "{name}");
             assert!(row.available, "{name}");
@@ -484,7 +528,7 @@ mod tests {
         assert!(!raw.available && raw.decoder == "optional");
         assert_eq!(
             formats_for_pack(CODEC_PACK),
-            vec!["HEIC", "AVIF", "JPEG XL", "PSD/PSB"]
+            vec!["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "SVG"]
         );
         assert_eq!(formats_for_pack("raw"), vec!["RAW"]);
         assert!(formats_for_pack("nonexistent").is_empty());
@@ -499,7 +543,7 @@ mod tests {
         ] {
             let hint = format.hint();
             assert!(hint.contains("'codec' pack"), "{hint}");
-            assert!(hint.contains("4.42 MiB"), "{hint}");
+            assert!(hint.contains("6.08 MiB"), "{hint}");
             assert!(hint.contains(codec_pack_install!()), "{hint}");
             assert_eq!(
                 hint.matches(codec_pack_install!()).count(),
@@ -516,6 +560,13 @@ mod tests {
             1,
             "hint must carry exactly one install command: {psd}"
         );
+        let svg = OptionalFormat::Svg.hint();
+        assert!(svg.contains("'codec' pack"), "{svg}");
+        assert!(
+            svg.contains("scripts, external resources and network access disabled"),
+            "{svg}"
+        );
+        assert_eq!(svg.matches(codec_pack_install!()).count(), 1, "{svg}");
         let raw = OptionalFormat::Raw.hint();
         assert!(raw.contains("'raw' pack"), "{raw}");
         assert!(
@@ -526,7 +577,7 @@ mod tests {
 
     #[test]
     fn pack_reasons_name_pack_size_and_one_command() {
-        for format in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB"] {
+        for format in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "SVG"] {
             let reason = pack_unavailable_reason(format);
             assert!(
                 reason.contains("codec pack 'codec' is not installed"),
@@ -550,5 +601,6 @@ mod tests {
         assert_eq!(pack_for_format("PNG"), None);
         assert_eq!(pack_for_format("HEIC"), Some(CODEC_PACK));
         assert_eq!(pack_for_format("PSD/PSB"), Some(CODEC_PACK));
+        assert_eq!(pack_for_format("SVG"), Some(CODEC_PACK));
     }
 }

@@ -1398,7 +1398,7 @@ fn formats_report_and_unsupported_format_error() {
         "available formats carry no hint"
     );
     assert_eq!(row("PNG")["available"], true);
-    for name in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "RAW"] {
+    for name in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "SVG", "RAW"] {
         let r = row(name);
         assert_eq!(r["decoder"], "optional", "{name}");
         assert_eq!(r["available"], false, "{name}");
@@ -1411,6 +1411,7 @@ fn formats_report_and_unsupported_format_error() {
         );
     }
     assert_eq!(row("PSD/PSB")["extensions"], json!(["psd", "psb"]));
+    assert_eq!(row("SVG")["extensions"], json!(["svg", "svgz"]));
 
     // A HEIC header must fail with a named structured error, not a generic decode error.
     let mut heic = Vec::new();
@@ -3503,7 +3504,7 @@ fn cli_measure_ruler_palette_stats_and_diff_export() {
 }
 
 #[test]
-fn formats_and_pack_status_report_psd_psb_capability_with_codec_pack() {
+fn formats_and_pack_status_report_codec_pack_capabilities() {
     let dir = std::env::temp_dir().join(format!(
         "peekaboo-psd-caps-{}-{}",
         std::process::id(),
@@ -3566,7 +3567,7 @@ fn formats_and_pack_status_report_psd_psb_capability_with_codec_pack() {
     assert_eq!(status["packs"][0]["available"], true);
     assert_eq!(
         status["packs"][0]["formats"],
-        json!(["HEIC", "AVIF", "JPEG XL", "PSD/PSB"])
+        json!(["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "SVG"])
     );
 
     let _ = std::fs::remove_dir_all(&dir);

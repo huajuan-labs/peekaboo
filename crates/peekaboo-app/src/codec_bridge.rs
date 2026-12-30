@@ -1,10 +1,12 @@
-//! Routes formats the Rust core does not decode to the platform OS codec.
+//! Routes formats the Rust core does not decode to optional local codecs.
 //!
-//! On macOS the app links ImageIO (`crate::macos_imageio`); other targets pass the path
-//! straight through so core reports its structured `UnsupportedFormat` error. The core
-//! crate stays free of platform frameworks and network dependencies (INF-01).
+//! Static SVG/SVGZ always goes through [`peekaboo_codecs`] (FMT-06) — the same bounded
+//! host route used by CLI thumbnails and MCP thumbnails, preferring the pure-Rust `codec`
+//! pack over OS-only shims. On macOS the remaining OS-codec formats use ImageIO
+//! (`crate::macos_imageio`); other targets pass them through so core reports its
+//! structured `UnsupportedFormat` error. The core crate stays free of platform frameworks
+//! and network dependencies (INF-01).
 
-#[cfg(target_os = "macos")]
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -57,7 +59,7 @@ pub fn format_label(path: &Path) -> String {
         "bmp" => "BMP".into(),
         "ico" => "ICO".into(),
         "psd" => "PSD".into(),
-        "svg" => "SVG".into(),
+        "svg" | "svgz" => "SVG".into(),
         other => other.to_ascii_uppercase(),
     }
 }
@@ -83,6 +85,13 @@ pub fn prepare_ingest_source_at(
     limits: &DecodeLimits,
     frame_index: usize,
 ) -> Result<IngestSource, String> {
+    if let Some(proxy) = svg_host_proxy(path, cache, limits)? {
+        return Ok(IngestSource {
+            ingest_path: proxy,
+            original_path: path.to_path_buf(),
+            format: "SVG".into(),
+        });
+    }
     #[cfg(target_os = "macos")]
     {
         if !is_os_codec_path(path) {
@@ -102,7 +111,7 @@ pub fn prepare_ingest_source_at(
     }
 }
 
-#[cfg(target_os = "macos")]
+/// Shared codec-proxy cache key (path, size, mtime, allocation budget).
 fn proxy_key(path: &Path, limits: &DecodeLimits, frame_index: usize) -> Result<String, String> {
     let metadata = std::fs::metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
     let mtime_ns = metadata
@@ -122,6 +131,56 @@ fn proxy_key(path: &Path, limits: &DecodeLimits, frame_index: usize) -> Result<S
         frame_index.hash(&mut hasher);
     }
     Ok(format!("{:016x}", hasher.finish()))
+}
+
+/// Routes static SVG/SVGZ through the shared `peekaboo-codecs` host route (FMT-06),
+/// caching the bounded PNG proxy under `<cache>/.codec/`. Returns `Ok(None)` for other
+/// formats or when no backend is installed.
+fn svg_host_proxy(
+    path: &Path,
+    cache: &IngestCache,
+    limits: &DecodeLimits,
+) -> Result<Option<PathBuf>, String> {
+    let Ok(Some(format)) = peekaboo_core::formats::sniff_path(path) else {
+        return Ok(None);
+    };
+    if format != peekaboo_core::OptionalFormat::Svg {
+        return Ok(None);
+    }
+    let Some(backend) = peekaboo_codecs::discover_backend_for(format) else {
+        return Err(format!(
+            "SVG/SVGZ static preview requires the optional 'codec' pack: {}",
+            peekaboo_core::pack_unavailable_reason("SVG")
+        ));
+    };
+    let dir = cache.root().join(".codec");
+    let key = proxy_key(path, limits, 0)?;
+    let out = dir.join(format!("{key}.png"));
+    if out.metadata().is_ok_and(|meta| meta.len() > 0) {
+        return Ok(Some(out));
+    }
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| format!("cannot create codec cache '{}': {err}", dir.display()))?;
+    let proxy =
+        peekaboo_codecs::transcode(path, format, &backend).map_err(|err| err.to_string())?;
+    let png = std::fs::read(&proxy.path).map_err(|err| err.to_string())?;
+    let tmp = dir.join(format!(".tmp-{key}-{}.png", std::process::id()));
+    std::fs::write(&tmp, &png)
+        .map_err(|err| format!("cannot write codec proxy '{}': {err}", tmp.display()))?;
+    match std::fs::rename(&tmp, &out) {
+        Ok(()) => Ok(Some(out)),
+        Err(_) if out.exists() => {
+            let _ = std::fs::remove_file(&tmp);
+            Ok(Some(out))
+        }
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!(
+                "cannot publish codec proxy '{}': {err}",
+                out.display()
+            ))
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -165,6 +224,13 @@ pub fn thumbnail_rgba(
     size: u32,
     limits: DecodeLimits,
 ) -> Result<ThumbnailImage, String> {
+    if let Some(proxy) = svg_host_proxy(
+        path,
+        &IngestCache::new(std::env::temp_dir().join("peekaboo-svg-thumb")),
+        &limits,
+    )? {
+        return peekaboo_core::thumbnail_rgba(&proxy, size, limits).map_err(|err| err.to_string());
+    }
     #[cfg(target_os = "macos")]
     if is_os_codec_path(path) {
         return macos_imageio::thumbnail_rgba(path, size, &limits);

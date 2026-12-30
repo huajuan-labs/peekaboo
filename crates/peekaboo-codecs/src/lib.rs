@@ -330,11 +330,36 @@ fn probe_once(path: &Path, platform: bool) -> Option<Backend> {
 /// times out or reports no `pong` is skipped; missing Store/OS codecs therefore
 /// degrade cleanly to the core's `unsupported_format` error.
 pub fn discover_backend() -> Option<Backend> {
-    discover_backend_in(
+    discover_backends().into_iter().next()
+}
+
+/// Discovers every installed local backend that answers the runtime capability probe,
+/// in default preference order.
+pub fn discover_backends() -> Vec<Backend> {
+    discover_backends_in(
         std::env::var_os(CODEC_BIN_ENV),
         packs_root(),
         std::env::var_os("PATH"),
     )
+}
+
+/// Discovers the backend that should handle `format`, preferring the pure-Rust `codec`
+/// pack over OS-only shims for SVG/SVGZ (FMT-06) so the GUI, CLI thumbnail and MCP
+/// thumbnail all consume the same bounded static raster path when the pack is installed.
+pub fn discover_backend_for(format: OptionalFormat) -> Option<Backend> {
+    discover_backends_for(format, discover_backends())
+}
+
+fn discover_backends_for(format: OptionalFormat, backends: Vec<Backend>) -> Option<Backend> {
+    if format == OptionalFormat::Svg {
+        backends
+            .iter()
+            .find(|b| !b.platform && b.supports(format))
+            .or_else(|| backends.iter().find(|b| b.supports(format)))
+            .cloned()
+    } else {
+        backends.into_iter().find(|b| b.supports(format))
+    }
 }
 
 /// Same as [`discover_backend`] with explicit inputs (used by tests).
@@ -343,6 +368,16 @@ pub fn discover_backend_in(
     root: Option<PathBuf>,
     path_var: Option<OsString>,
 ) -> Option<Backend> {
+    discover_backends_in(env_bin, root, path_var)
+        .into_iter()
+        .next()
+}
+
+fn discover_backends_in(
+    env_bin: Option<OsString>,
+    root: Option<PathBuf>,
+    path_var: Option<OsString>,
+) -> Vec<Backend> {
     let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
     if let Some(bin) = env_bin.filter(|v| !v.is_empty()) {
         let bin = PathBuf::from(bin);
@@ -365,7 +400,8 @@ pub fn discover_backend_in(
     }
     candidates
         .into_iter()
-        .find_map(|(path, platform)| probe(&path, platform))
+        .filter_map(|(path, platform)| probe(&path, platform))
+        .collect()
 }
 
 fn request_line(
@@ -573,12 +609,9 @@ pub fn prepare_path(
     let Ok(Some(format)) = peekaboo_core::formats::sniff_path(path) else {
         return Ok(None);
     };
-    let Some(backend) = discover_backend() else {
+    let Some(backend) = discover_backend_for(format) else {
         return Ok(None);
     };
-    if !backend.supports(format) {
-        return Ok(None);
-    }
     let proxy = transcode(path, format, &backend)?;
     let target = proxy.path.clone();
     cache.push(proxy);
@@ -710,6 +743,34 @@ mod tests {
             discover_backend_in(None, Some(empty), Some(bin_dir.as_os_str().to_os_string()))
                 .unwrap();
         assert_eq!(found.path, on_path);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn svg_prefers_the_codec_pack_over_platform_shims() {
+        let root = std::env::temp_dir().join(format!(
+            "peekaboo-codecs-svg-{}-{}",
+            std::process::id(),
+            PROXY_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let platform = fake_executable(
+            &root.join("platform-codec/0.1.0"),
+            "peekaboo-platform-codec",
+            r#"printf '%s\n' '{"schema_version":1,"pong":true,"pack":"platform-codec","decoders":["HEIC","SVG"]}'"#,
+        );
+        let codec = fake_executable(
+            &root.join("codec/0.1.0"),
+            "peekaboo-codec",
+            r#"printf '%s\n' '{"schema_version":1,"pong":true,"pack":"codec","decoders":["HEIC","SVG"]}'"#,
+        );
+        let backends = discover_backends_in(None, Some(root.clone()), None);
+        assert_eq!(backends.len(), 2);
+        let chosen = discover_backends_for(OptionalFormat::Svg, backends.clone()).unwrap();
+        assert_eq!(chosen.path, codec, "SVG must use the codec pack");
+        assert!(!chosen.platform);
+        let heic = discover_backends_for(OptionalFormat::Heic, backends).unwrap();
+        assert_eq!(heic.path, platform, "HEIC keeps the platform-first order");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

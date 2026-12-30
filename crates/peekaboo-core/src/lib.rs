@@ -80,7 +80,7 @@ pub use edit::{
 pub use exif::{ExifData, ExifEntry, read_exif};
 pub use formats::{
     FormatCapability, OptionalFormat, format_capabilities, format_capabilities_for_packs,
-    formats_for_pack, sniff_format, sniff_path,
+    formats_for_pack, pack_unavailable_reason, sniff_format, sniff_path,
 };
 pub use histogram::{
     GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, HISTOGRAM_BINS, Histogram, histogram_file,

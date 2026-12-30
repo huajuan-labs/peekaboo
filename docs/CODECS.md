@@ -3,7 +3,7 @@
 Status: **M3-06 implemented** (magic-number sniffing, structured `unsupported_format`
 error, `peekaboo formats` capability report, no new dependencies), **M3-07 implemented**
 (the opt-in local codec pack in `packs/codec/`: HEIC/AVIF via `heifer`, JPEG XL via
-`jxl-oxide`, line-JSON sidecar), **FMT-05 implemented** (cross-platform PSD/PSB merged-composite preview in `packs/codec`, bounded pure-Rust parser + CI fixtures), **M3-05 implemented** (opt-in offline platform decoder
+`jxl-oxide`, line-JSON sidecar), **FMT-05 implemented** (cross-platform PSD/PSB merged-composite preview in `packs/codec`, bounded pure-Rust parser + CI fixtures), **FMT-06 implemented** (static SVG/SVGZ raster preview through `resvg`, shared GUI/CLI/MCP host route + CI fixtures), **M3-05 implemented** (opt-in offline platform decoder
 shims in `packs/platform-codec/` for macOS ImageIO and Windows WIC, plus the
 `peekaboo-codecs` host route used by CLI and MCP), **macOS GUI ImageIO route implemented**
 (bounded proxy transcode in `peekaboo-app`, see below), and **FMT-01 policy recorded**
@@ -12,7 +12,7 @@ answer below). RAW through the platform route is implemented where the OS declar
 RAW decoder; a Linux RAW sidecar evaluation remains open.
 
 Peekaboo decodes **JPEG and PNG** with its built-in decoders (`image` features `jpeg`,
-`png`; `zune-jpeg` for the reduced-IDCT thumbnail path). HEIC, AVIF, JPEG XL, PSD/PSB and camera
+`png`; `zune-jpeg` for the reduced-IDCT thumbnail path). HEIC, AVIF, JPEG XL, PSD/PSB, SVG/SVGZ and camera
 RAW are recognised by header bytes and reported as **optional** formats: they need an OS
 codec or a sidecar pack, and never grow the default binary.
 
@@ -31,7 +31,7 @@ no telemetry).
 | --- | --- | --- | --- |
 | **in-core** | JPEG (`.jpg`, `.jpeg`), PNG (`.png`) | always compiled into every binary (`peekaboo`, `peekaboo-mcp`, `peekaboo-gui`); no cargo feature, no pack, no runtime dependency | `peekaboo-core` built-ins: `image` 0.25 with only `png` + `jpeg` features, plus direct streaming `zune-jpeg` for full JPEG; `peekaboo formats` reports `decoder: "builtin"`, `available: true` |
 | **cargo feature** | none today (reserved tier; §9.7 named WebP, GIF and a cheap pure-Rust AVIF as examples) | non-default compile-time opt-in (`--features`); never part of the default artefacts; size cost stated in the PR and measured like the table below | feature-gated decoder in `peekaboo-core`; still bound by the licence and patent parts of the entry rule |
-| **runtime pack** | HEIC/HEIF, AVIF, JPEG XL, PSD/PSB merged composite (`codec` pack); RAW (`raw` pack, planned); anything platform-bound | separate process on the M4-04 lifecycle ([PACKS.md](PACKS.md)); never linked into `peekaboo-core`, `peekaboo-gui` or `peekaboo-mcp`, never installed or started automatically | `packs/codec` sidecar (`heifer` 1.9 for HEIC/AVIF, `jxl-oxide` 0.12 for JPEG XL, pure-Rust PSD/PSB composite parser); RAW through an OS codec or an external sidecar; on the macOS GUI the platform ImageIO route also decodes HEIC/HEIF, AVIF, WebP, JPEG XL, RAW, GIF, TIFF, BMP, ICO, PSD and SVG with no bundled codec |
+| **runtime pack** | HEIC/HEIF, AVIF, JPEG XL, PSD/PSB merged composite, SVG/SVGZ static raster (`codec` pack); RAW (`raw` pack, planned); anything platform-bound | separate process on the M4-04 lifecycle ([PACKS.md](PACKS.md)); never linked into `peekaboo-core`, `peekaboo-gui` or `peekaboo-mcp`, never installed or started automatically | `packs/codec` sidecar (`heifer` 1.9 for HEIC/AVIF, `jxl-oxide` 0.12 for JPEG XL, pure-Rust PSD/PSB composite parser, `resvg` 0.45 for static SVG/SVGZ); RAW through an OS codec or an external sidecar; on the macOS GUI the platform ImageIO route also decodes HEIC/HEIF, AVIF, WebP, JPEG XL, RAW, GIF, TIFF, BMP, ICO, PSD and SVG with no bundled codec |
 
 No workspace crate currently declares an optional format feature, so the cargo-feature tier is
 empty: the only formats linked into the binaries are JPEG and PNG. A format that is not in-core
@@ -91,7 +91,7 @@ Full shipped pack (from the repository root):
 ```bash
 cargo build --release --offline --manifest-path packs/codec/Cargo.toml --target-dir target/codec-pack
 stat -f %z target/codec-pack/release/peekaboo-codec
-# 4634848  (4.42 MiB); sha256 1d49d63ade318f41f9cc8b7eae7ed7bef45ffdca4cadefb3f04279f1a0afb08b
+# 6371872  (6.08 MiB); sha256 ea6e32053d3723bb7c9e693bdd40e0b3020481d774838c0321612e3e353fd77e
 ```
 
 Per-codec attribution: the same source was built from scratch copies under `/tmp` with only
@@ -107,7 +107,8 @@ stat -f %z target/codec-pack/release/peekaboo-codec
 | Variant (codecs in binary) | Release binary | Added over the no-codec base | Decision under the entry rule |
 | --- | --- | --- | --- |
 | `codec` full pack: HEIC + AVIF + JPEG XL | 4,568,320 B (4.36 MiB) | +4,132,064 B (+4,035.2 KiB) | runtime pack `codec` (measured at `a96e9fe`, before FMT-05) |
-| `codec` full pack + PSD/PSB composite (FMT-05) | **4,634,848 B (4.42 MiB)** | +66,528 B (+65.0 KiB) over the `a96e9fe` pack | runtime pack `codec` (measured 2026-12-30, macOS 27.0.0 arm64, rustc 1.94.1) |
+| `codec` full pack + PSD/PSB composite (FMT-05) | 4,634,848 B (4.42 MiB) | +66,528 B (+65.0 KiB) over the `a96e9fe` pack | runtime pack `codec` (measured 2026-12-30, macOS 27.0.0 arm64, rustc 1.94.1) |
+| `codec` full pack + PSD/PSB + SVG/SVGZ (FMT-06) | **6,371,872 B (6.08 MiB)** | +1,737,024 B (+1,696.5 KiB) over the FMT-05 pack (`resvg` + `usvg` + `fontdb`) | runtime pack `codec` (measured 2026-12-30, macOS 27.0.0 arm64, rustc 1.94.1) |
 | `heifer` both features: HEIC + AVIF | 2,943,568 B (2.81 MiB) | +2,507,312 B (+2,448.5 KiB) | fails rule 1 and 4 |
 | `heifer` `heic` only: HEIC | 1,457,136 B (1.39 MiB) | +1,020,880 B (+997.0 KiB) | fails rule 1 and 4 |
 | `heifer` `avif` only: AVIF | 2,526,576 B (2.41 MiB) | +2,090,320 B (+2,041.3 KiB) | fails rule 1 and 4 |
@@ -139,14 +140,14 @@ download, spawn, install or write anything on its own.
 
 | Format | Required pack | Pack size (measured, macOS arm64) | One install command |
 | --- | --- | --- | --- |
-| HEIC/HEIF, AVIF, JPEG XL, PSD/PSB (merged composite) | `codec` | **4.42 MiB** (4,634,848 B, release sidecar above; a published platform build records its own measured size) | `bash packs/codec/build.sh` (macOS/Linux) or `powershell -File packs\codec\build.ps1` (Windows); both run the M4-04 local install `peekaboo pack install codec --allow-writes --from-local <built>`. Once a manifest carries an HTTPS `url`, the single command is `peekaboo pack install codec --allow-writes` |
+| HEIC/HEIF, AVIF, JPEG XL, PSD/PSB (merged composite), SVG/SVGZ (static raster) | `codec` | **6.08 MiB** (6,371,872 B, release sidecar above; a published platform build records its own measured size) | `bash packs/codec/build.sh` (macOS/Linux) or `powershell -File packs\codec\build.ps1` (Windows); both run the M4-04 local install `peekaboo pack install codec --allow-writes --from-local <built>`. Once a manifest carries an HTTPS `url`, the single command is `peekaboo pack install codec --allow-writes` |
 | RAW | `raw` (planned, not published) | no published pack, so no size exists yet | none exists yet — use an OS codec (macOS ImageIO; Windows Raw Image Extension) or an external sidecar (`darktable-cli` / LibRaw). Do not print a fake install command |
 
 Example of the message shape for HEIC (the core `OptionalFormat::hint`, emitted by CLI and MCP
 `unsupported_format` errors, carries exactly this information):
 
 ```json
-{"schema_version":1,"error":{"code":"unsupported_format","message":"unsupported format HEIC: install the optional 'codec' pack (4.42 MiB) with `bash packs/codec/build.sh`, or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)","format":"HEIC"}}
+{"schema_version":1,"error":{"code":"unsupported_format","message":"unsupported format HEIC: install the optional 'codec' pack (6.08 MiB) with `bash packs/codec/build.sh`, or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)","format":"HEIC"}}
 ```
 
 Why nothing is installed silently: `peekaboo-core` does not link `peekaboo-packs` or any
@@ -160,7 +161,7 @@ rather than a black canvas or an unsolicited installer.
 ### Current implementation status and remaining gaps (FMT-01)
 
 `crates/peekaboo-core/src/formats.rs` (`OptionalFormat::hint`) now names the required `codec`
-pack, its measured 4.42 MiB size and exactly one install command for the host platform
+pack, its measured 6.08 MiB size and exactly one install command for the host platform
 (`bash packs/codec/build.sh` on Unix, `powershell -File packs\codec\build.ps1` on Windows), and
 the same text feeds `DecodeError::UnsupportedFormat`, the `formats` capability report and the
 CLI/MCP `unsupported_format` errors; `optional_hints_name_the_pack_size_and_one_install_command`
@@ -171,12 +172,12 @@ The other pack-aware surfaces share these facts through
 `peekaboo_core::formats::{CODEC_PACK_SIZE, CODEC_PACK_INSTALL, pack_for_format, pack_unavailable_reason}`:
 
 - `crates/peekaboo-cli/src/assoc.rs` (`assoc status` / `install` / `remove`) maps formats with
-  `pack_for_format` and renders skipped rows with `pack_unavailable_reason`, so HEIC/AVIF/JPEG XL/PSD/PSB
-  now read: codec pack 'codec' is not installed (4.42 MiB); install it with
+  `pack_for_format` and renders skipped rows with `pack_unavailable_reason`, so HEIC/AVIF/JPEG XL/PSD/PSB/SVG
+  now read: codec pack 'codec' is not installed (6.08 MiB); install it with
   `bash packs/codec/build.sh` (explicit, no download) — the PowerShell command on Windows.
   RAW reads: codec pack 'raw' is not installed (planned; no published build or size yet).
 - The macOS GUI guidance (`crates/peekaboo-app/src/welcome.rs`) names the `codec` pack, its
-  4.42 MiB size and the single host install command for unsupported formats, and gives RAW an
+  6.08 MiB size and the single host install command for unsupported formats, and gives RAW an
   honest conversion route without a size or command. Neither surface auto-downloads or installs.
 
 Remaining gap:
@@ -196,13 +197,14 @@ Remaining gap:
 | AVIF | ISO-BMFF `ftyp` with an `avif`/`avis` brand | `AVIF` |
 | JPEG XL | container signature `\0\0\0\x0cJXL \r\n\x87\n` or naked codestream `FF 0A` | `JPEG XL` |
 | PSD / PSB | `8BPS` signature (version 1 = PSD, 2 = PSB) | `PSD/PSB` |
+| SVG / SVGZ | `<svg` root element (case-insensitive), or gzip magic `1F 8B` with `.svgz` extension | `SVG` |
 | RAW | Canon CR3 (`ftyp` brand `crx `), Fujifilm RAF (`FUJIFILMCCD-RAW `), Sigma X3F (`FOVb`), Minolta MRW (`\0MRM`), or a TIFF-based container (`II*\0` / `MM\0*`) with a RAW extension (`.cr2`, `.nef`, `.arw`, `.dng`, `.rw2`, `.orf`, `.pef`, `.srw`, ...) | `RAW` |
 
 Files in those families fail cleanly with a structured error instead of a generic
 `decode_error`; the format name is stable for agents to branch on:
 
 ```json
-{"schema_version":1,"error":{"code":"unsupported_format","message":"unsupported format HEIC: HEIC/HEIF is not decoded by this build; install the optional 'codec' pack (4.42 MiB) with `bash packs/codec/build.sh`, or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)","format":"HEIC"}}
+{"schema_version":1,"error":{"code":"unsupported_format","message":"unsupported format HEIC: HEIC/HEIF is not decoded by this build; install the optional 'codec' pack (6.08 MiB) with `bash packs/codec/build.sh`, or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)","format":"HEIC"}}
 ```
 
 `peekaboo formats [--pretty]` reports every family with its decoder route and whether
@@ -218,6 +220,7 @@ this build can decode it right now:
     {"format": "AVIF", "extensions": ["avif"], "decoder": "optional", "available": false, "hint": "AVIF is not decoded by this build; …"},
     {"format": "JPEG XL", "extensions": ["jxl"], "decoder": "optional", "available": false, "hint": "…"},
     {"format": "PSD/PSB", "extensions": ["psd", "psb"], "decoder": "optional", "available": false, "hint": "…"},
+    {"format": "SVG", "extensions": ["svg", "svgz"], "decoder": "optional", "available": false, "hint": "…"},
     {"format": "RAW", "extensions": ["3fr", "arw", "cr2", "cr3", "dng", "nef", "raf", …], "decoder": "optional", "available": false, "hint": "…"},
     …
   ]
@@ -265,6 +268,8 @@ Findings:
 ## Platform decoders (the "platform decoders are preferred" rule)
 
 PSD/PSB merged-composite preview is **cross-platform** through the `codec` pack (FMT-05): 8/16-bit RGB and grayscale, raw/RLE/ZIP/ZIP+prediction, bounded by `max_pixels` and `max_alloc_bytes`; no layer, mask, adjustment, text or full PSD editing is claimed. A missing or unsupported composite returns a structured error.
+
+Static SVG/SVGZ raster preview (FMT-06) is **cross-platform** through the same `codec` pack using `resvg` 0.45, independent of macOS ImageIO / Windows WIC. `<script>` elements are rejected, `resources_dir` is `None` and both `image_href` resolvers return `None` (no external file or network fetch). Raw SVG is capped at 2 MiB, SVGZ at 512 KiB compressed / 8 MiB decompressed, and raster pixels are bounded by `max_pixels` / `max_alloc_bytes`. Fonts are loaded from the local system font database only (`fontdb::load_system_fonts`); a missing family falls back to the system serif/default font and missing glyphs are omitted — no font is downloaded or embedded. GUI ingest and thumbnails, CLI `thumb`, and MCP `thumbnail` all use the shared `peekaboo-codecs` host route, which prefers the `codec` pack over OS-only shims for SVG.
 
 | Platform | HEIC | AVIF | JPEG XL | RAW |
 | --- | --- | --- | --- | --- |
@@ -398,7 +403,7 @@ reporting the capability.
   pack install codec --allow-writes --from-local`. Details and the verified transcript are
   in [PACKS.md](PACKS.md#local-codec-pack-m3-07).
 - The CLI/MCP do **not** invoke the pack automatically yet: `peekaboo info` still reports
-  `unsupported_format` for HEIC/AVIF/JPEG XL/PSD/PSB until a host-side route lands (candidate:
+  `unsupported_format` for HEIC/AVIF/JPEG XL/PSD/PSB/SVG until a host-side route lands (candidate:
   `peekaboo decode`-style hand-off or CLI fallback when the pack is installed).
 
 ## Next steps (M3-05)

@@ -3830,6 +3830,7 @@ version = "0.2.0"
 dependencies = [
  "gpui",
  "image",
+ "peekaboo-codecs",
  "peekaboo-core",
  "raw-window-handle",
  "serde",

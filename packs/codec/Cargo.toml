@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 publish = false
-description = "Optional Peekaboo codec pack: HEIC/AVIF (heifer), JPEG XL (jxl-oxide) and PSD/PSB composite preview to PNG over the line-JSON pack protocol"
+description = "Optional Peekaboo codec pack: HEIC/AVIF (heifer), JPEG XL (jxl-oxide), PSD/PSB composite preview and static SVG/SVGZ raster preview to PNG over the line-JSON pack protocol"
 
 # Standalone package: not a member of the root workspace and never linked into the
 # core viewer. Built and installed as a sidecar by packs/codec/build.sh.
@@ -13,6 +13,7 @@ description = "Optional Peekaboo codec pack: HEIC/AVIF (heifer), JPEG XL (jxl-ox
 [dependencies]
 heifer = { version = "1.9", default-features = false, features = ["heic", "avif"] }
 jxl-oxide = { version = "0.12", default-features = false }
+resvg = { version = "0.45", default-features = false, features = ["text", "system-fonts"] }
 flate2 = "1"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }

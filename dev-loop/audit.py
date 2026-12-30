@@ -296,7 +296,7 @@ def check_m4_05() -> None:
 
 
 CODEC_DIR = ROOT / "packs" / "codec"
-CODEC_DEPS = ("heifer", "jxl-oxide")
+CODEC_DEPS = ("heifer", "jxl-oxide", "resvg")
 
 
 def check_m3_07() -> None:
