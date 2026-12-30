@@ -17,6 +17,7 @@ use crate::analysis::PROBE_TILE_SIZE;
 use crate::cache::{RawTileDecoder, RegionDecoder, TileCache, TileDecoder, TileGrid};
 use crate::color::{ColorSpace, SrgbTransform, read_header};
 use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
+use crate::display_color::RenderingIntent;
 use crate::quota::QuotaManager;
 use crate::region::Region;
 use crate::streaming::RowStream;
@@ -73,6 +74,7 @@ impl Histogram {
     /// Accumulates the pixels of an RGBA band starting at `global_row_start` that fall inside
     /// `region`. `stride` subsamples region-local rows and columns (origin at the region's
     /// top-left corner). Returns how many rows of the band lie inside the region.
+    #[allow(clippy::too_many_arguments)]
     fn accumulate_region_band(
         &mut self,
         rgba: &[u8],
@@ -81,6 +83,7 @@ impl Histogram {
         stride: usize,
         region: Region,
         transform: Option<&SrgbTransform>,
+        intent: RenderingIntent,
     ) -> u32 {
         let stride = stride.max(1);
         let width = width.max(1);
@@ -111,7 +114,7 @@ impl Histogram {
                 .iter()
                 .step_by(stride)
             {
-                self.push_rgba(px, transform);
+                self.push_rgba(px, transform, intent);
             }
         }
         rows_in_region
@@ -125,6 +128,7 @@ impl Histogram {
         stride: usize,
         region: Region,
         transform: Option<&SrgbTransform>,
+        intent: RenderingIntent,
     ) {
         let stride = stride.max(1);
         let rgba = tile.rgba.as_slice();
@@ -162,14 +166,19 @@ impl Histogram {
             let row_base = (gy - tile.y) as usize * tile_row_bytes;
             let row_slice = &rgba[row_base + first_col_in_tile * 4..row_base + end_col_in_tile * 4];
             for px in row_slice.as_chunks::<4>().0.iter().step_by(stride) {
-                self.push_rgba(px, transform);
+                self.push_rgba(px, transform, intent);
             }
         }
     }
 
-    fn push_rgba(&mut self, pixel: &[u8; 4], transform: Option<&SrgbTransform>) {
+    fn push_rgba(
+        &mut self,
+        pixel: &[u8; 4],
+        transform: Option<&SrgbTransform>,
+        intent: RenderingIntent,
+    ) {
         let (r, g, b) = match transform {
-            Some(t) => t.convert_rgba8(pixel[0], pixel[1], pixel[2]),
+            Some(t) => t.convert_rgba8_with_intent(pixel[0], pixel[1], pixel[2], intent),
             None => (pixel[0], pixel[1], pixel[2]),
         };
         let y = ((299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b)) / 1000) as u8;
@@ -192,7 +201,7 @@ impl Histogram {
             let start = row * row_bytes;
             let end = (start + row_bytes).min(rgba.len());
             for px in rgba[start..end].as_chunks::<4>().0.iter().step_by(stride) {
-                self.push_rgba(px, None);
+                self.push_rgba(px, None, RenderingIntent::RelativeColorimetric);
             }
         }
     }
@@ -249,7 +258,13 @@ pub fn histogram_from_tiles_region<D: TileDecoder>(
     for ty in ty0..=ty1 {
         for tx in tx0..=tx1 {
             cache.with_tile(tx, ty, |tile| {
-                hist.accumulate_tile_region(tile, stride, region, None);
+                hist.accumulate_tile_region(
+                    tile,
+                    stride,
+                    region,
+                    None,
+                    RenderingIntent::RelativeColorimetric,
+                );
             })?;
             cache.retain_tiles(|_, _| false);
         }
@@ -376,13 +391,33 @@ pub fn histogram_file_region_with_color_space(
     profile: Profile,
     color_space: ColorSpace,
 ) -> Result<Histogram, Box<dyn Error>> {
-    histogram_file_region_with_quota_and_color_space(
+    histogram_file_region_with_color_space_and_intent(
+        path,
+        stride,
+        region,
+        profile,
+        color_space,
+        RenderingIntent::RelativeColorimetric,
+    )
+}
+
+/// [`histogram_file_region_with_color_space`] with an explicit rendering intent (M3-11).
+pub fn histogram_file_region_with_color_space_and_intent(
+    path: &Path,
+    stride: usize,
+    region: Option<Region>,
+    profile: Profile,
+    color_space: ColorSpace,
+    intent: RenderingIntent,
+) -> Result<Histogram, Box<dyn Error>> {
+    histogram_file_region_with_quota_and_color_space_and_intent(
         path,
         stride,
         region,
         DecodeLimits::for_profile(profile),
         &QuotaManager::new(profile),
         color_space,
+        intent,
     )
     .map_err(|e| ProfileError::wrap(profile, e))
 }
@@ -427,6 +462,27 @@ pub fn histogram_file_region_with_quota_and_color_space(
     quota: &QuotaManager,
     color_space: ColorSpace,
 ) -> Result<Histogram, Box<dyn Error>> {
+    histogram_file_region_with_quota_and_color_space_and_intent(
+        path,
+        stride,
+        region,
+        limits,
+        quota,
+        color_space,
+        RenderingIntent::RelativeColorimetric,
+    )
+}
+
+/// [`histogram_file_region_with_quota_and_color_space`] with an explicit rendering intent (M3-11).
+pub fn histogram_file_region_with_quota_and_color_space_and_intent(
+    path: &Path,
+    stride: usize,
+    region: Option<Region>,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+    color_space: ColorSpace,
+    intent: RenderingIntent,
+) -> Result<Histogram, Box<dyn Error>> {
     let stride = stride.max(1);
     let transform = match color_space {
         ColorSpace::Raw => None,
@@ -458,6 +514,7 @@ pub fn histogram_file_region_with_quota_and_color_space(
                 stride,
                 eff,
                 transform.as_ref(),
+                intent,
             ));
             hist.peak_bytes = hist.peak_bytes.max(band.len());
             next_row += band_rows as u32;
@@ -479,7 +536,7 @@ pub fn histogram_file_region_with_quota_and_color_space(
     let mut rgba = decode_limited(path, limits)?.to_rgba8();
     if let Some(t) = &transform {
         for px in rgba.as_mut().as_chunks_mut::<4>().0 {
-            let (r, g, b) = t.convert_rgba8(px[0], px[1], px[2]);
+            let (r, g, b) = t.convert_rgba8_with_intent(px[0], px[1], px[2], intent);
             px[0] = r;
             px[1] = g;
             px[2] = b;

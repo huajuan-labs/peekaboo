@@ -106,6 +106,7 @@ Options:
   --immersive       start in fullscreen immersive mode (chrome hidden)
   --no-cache        use a temporary ingest cache for this session (cleared on exit)
   --profile NAME    memory budget profile: lean, default (default), roomy
+  --rendering-intent INTENT  ICC rendering intent: relative-colorimetric (default) or perceptual
   --debug           show developer diagnostics (memory budget) in the info sidebar
   --settings        open the settings dialog on launch
   --control stdio   human–agent co-viewing channel (VIEW-05): read newline-delimited JSON
@@ -151,6 +152,8 @@ pub(crate) struct Args {
     allow_ui_control: bool,
     /// A/B comparison launch options (VIEW-03).
     compare: CompareLaunch,
+    /// ICC rendering intent override for the display colour pass (M3-11).
+    rendering_intent: Option<peekaboo_core::RenderingIntent>,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
@@ -170,6 +173,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
     let mut compare = CompareLaunch::default();
     let mut positional: Vec<PathBuf> = Vec::new();
     let mut profile = Profile::Default;
+    let mut rendering_intent = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-V" | "--version" => {
@@ -306,6 +310,16 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
             "--no-cache" => no_cache = true,
             "--debug" => debug = true,
             "--settings" => open_settings = true,
+            "--rendering-intent" => {
+                let name = args.next().ok_or("--rendering-intent requires a value")?;
+                rendering_intent = Some(peekaboo_core::RenderingIntent::parse(&name).ok_or_else(
+                    || {
+                        format!(
+                            "unknown rendering intent: {name} (expected relative-colorimetric or perceptual)"
+                        )
+                    },
+                )?);
+            }
             "--profile" => {
                 let name = args.next().ok_or("--profile requires a value")?;
                 profile = match name.as_str() {
@@ -360,6 +374,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Args>, St
         control_stdio,
         allow_ui_control,
         compare,
+        rendering_intent,
     }))
 }
 

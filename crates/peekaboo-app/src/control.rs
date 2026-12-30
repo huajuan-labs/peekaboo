@@ -151,6 +151,82 @@ pub fn view_state_json(state: &ShellState) -> Value {
     serde_json::to_value(&view).unwrap_or(Value::Null)
 }
 
+/// Colour / rendering view settings exposed to CLI `--control stdio` agents.
+pub fn view_settings_json(state: &ShellState) -> Value {
+    serde_json::json!({
+        "display_profile": state.display_profile.id(),
+        "always_apply_color": state.always_apply_color,
+        "hdr_tone_map": state.hdr_tone_map,
+        "rendering_intent": state.rendering_intent.as_str(),
+    })
+}
+
+fn set_view_settings(state: &mut ShellState, params: &Value) -> Result<Value, ControlError> {
+    let Some(obj) = params.as_object() else {
+        return Err(ControlError::new(
+            "invalid_argument",
+            "view settings must be a JSON object",
+        ));
+    };
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "rendering_intent" | "always_apply_color" | "hdr_tone_map"
+        ) {
+            return Err(ControlError::new(
+                "invalid_argument",
+                format!("unknown view setting '{key}'"),
+            ));
+        }
+    }
+    let intent = match obj.get("rendering_intent") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(
+            peekaboo_core::RenderingIntent::parse(s).ok_or_else(|| {
+                ControlError::new(
+                    "invalid_argument",
+                    format!(
+                        "unknown rendering_intent '{s}' (expected relative-colorimetric or perceptual)"
+                    ),
+                )
+            })?,
+        ),
+        Some(_) => {
+            return Err(ControlError::new(
+                "invalid_argument",
+                "rendering_intent must be a string",
+            ));
+        }
+    };
+    let always_apply = match obj.get("always_apply_color") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return Err(ControlError::new(
+                "invalid_argument",
+                "always_apply_color must be a boolean",
+            ));
+        }
+    };
+    let hdr_tone_map = match obj.get("hdr_tone_map") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => {
+            return Err(ControlError::new(
+                "invalid_argument",
+                "hdr_tone_map must be a boolean",
+            ));
+        }
+    };
+    if always_apply.is_some() || hdr_tone_map.is_some() {
+        state.refresh_display_color(always_apply, hdr_tone_map);
+    }
+    if let Some(intent) = intent {
+        state.set_rendering_intent(intent);
+    }
+    Ok(view_settings_json(state))
+}
+
 fn image_size(state: &ShellState) -> Result<(u32, u32), ControlError> {
     state
         .info
@@ -238,6 +314,16 @@ fn handle_request(
     match request.method.as_str() {
         "ping" => Ok(serde_json::json!({ "pong": true })),
         "get_view_state" => Ok(view_state_json(state)),
+        "get_view_settings" => Ok(view_settings_json(state)),
+        "set_view_settings" => {
+            if !opts.allow_ui_control {
+                return Err(ControlError::new(
+                    "permission_denied",
+                    "set_view_settings requires the --allow-ui-control opt-in (it only changes display settings, never writes the image)",
+                ));
+            }
+            set_view_settings(state, &request.params)
+        }
         "set_view_state" => {
             if !opts.allow_ui_control {
                 return Err(ControlError::new(
@@ -260,7 +346,7 @@ fn handle_request(
         other => Err(ControlError::new(
             "unknown_method",
             format!(
-                "unknown method: {other} (expected ping, get_view_state, set_view_state, set_selection or shutdown)"
+                "unknown method: {other} (expected ping, get_view_state, set_view_state, get_view_settings, set_view_settings, set_selection or shutdown)"
             ),
         )),
     }
@@ -558,6 +644,56 @@ mod tests {
         assert_eq!(value["result"]["selection"]["w"], serde_json::json!(32));
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn view_settings_round_trip_rendering_intent_and_require_opt_in() {
+        let mut state = ShellState::new(Profile::Default);
+        let read = one(
+            &mut state,
+            &opts(false),
+            r#"{"id": 40, "method": "get_view_settings"}"#,
+        );
+        let value: Value = serde_json::from_str(&read).unwrap();
+        assert_eq!(value["result"]["rendering_intent"], "relative-colorimetric");
+
+        let denied = one(
+            &mut state,
+            &opts(false),
+            r#"{"id": 41, "method": "set_view_settings", "params": {"rendering_intent": "perceptual"}}"#,
+        );
+        let value: Value = serde_json::from_str(&denied).unwrap();
+        assert_eq!(value["error"]["code"], "permission_denied");
+        assert_eq!(
+            state.rendering_intent,
+            peekaboo_core::RenderingIntent::RelativeColorimetric
+        );
+
+        let set = one(
+            &mut state,
+            &opts(true),
+            r#"{"id": 42, "method": "set_view_settings", "params": {"rendering_intent": "perceptual", "hdr_tone_map": true}}"#,
+        );
+        let value: Value = serde_json::from_str(&set).unwrap();
+        assert_eq!(value["result"]["rendering_intent"], "perceptual");
+        assert_eq!(value["result"]["hdr_tone_map"], serde_json::json!(true));
+        assert_eq!(
+            state.rendering_intent,
+            peekaboo_core::RenderingIntent::Perceptual
+        );
+        assert!(state.hdr_tone_map);
+
+        let bad = one(
+            &mut state,
+            &opts(true),
+            r#"{"id": 43, "method": "set_view_settings", "params": {"rendering_intent": "magic"}}"#,
+        );
+        let value: Value = serde_json::from_str(&bad).unwrap();
+        assert_eq!(value["error"]["code"], "invalid_argument");
+        assert_eq!(
+            state.rendering_intent,
+            peekaboo_core::RenderingIntent::Perceptual
+        );
     }
 
     #[test]

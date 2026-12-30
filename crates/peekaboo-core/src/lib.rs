@@ -42,8 +42,10 @@ mod resample_quality;
 pub use analysis::{
     ColorSample, CompareResult, PixelDiff, compare_images, compare_images_region_with_profile,
     compare_images_with_profile, compare_images_with_quota, pick_color,
-    pick_color_region_with_color_space, pick_color_region_with_profile,
-    pick_color_region_with_quota_and_color_space, pick_color_with_profile, pick_color_with_quota,
+    pick_color_region_with_color_space, pick_color_region_with_color_space_and_intent,
+    pick_color_region_with_profile, pick_color_region_with_quota_and_color_space,
+    pick_color_region_with_quota_and_color_space_and_intent, pick_color_with_profile,
+    pick_color_with_quota,
 };
 pub use browse::{
     BrowseContext, BrowseFilter, BrowseGroup, BrowseItem, BrowseModel, BrowseView, DEFAULT_CELL_H,
@@ -70,7 +72,7 @@ pub use compare_view::{
 };
 pub use decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
 pub use display_color::{
-    ColorTag, DerivedTileCache, DisplayColorPass, DisplayProfile, HdrMode, fnv1a64,
+    ColorTag, DerivedTileCache, DisplayColorPass, DisplayProfile, HdrMode, RenderingIntent, fnv1a64,
 };
 pub use edit::{
     ADJUST_MAX, ADJUST_MIN, Adjust, AdjustLut, EditError, EditOp, EditRect, EditStack, EditedImage,
@@ -84,8 +86,9 @@ pub use formats::{
 };
 pub use histogram::{
     GUI_HISTOGRAM_MAX_TILES, GUI_HISTOGRAM_STRIDE, HISTOGRAM_BINS, Histogram, histogram_file,
-    histogram_file_region_with_color_space, histogram_file_region_with_profile,
-    histogram_file_region_with_quota_and_color_space, histogram_file_with_profile,
+    histogram_file_region_with_color_space, histogram_file_region_with_color_space_and_intent,
+    histogram_file_region_with_profile, histogram_file_region_with_quota_and_color_space,
+    histogram_file_region_with_quota_and_color_space_and_intent, histogram_file_with_profile,
     histogram_file_with_quota, histogram_file_with_stride, histogram_from_tiles,
     histogram_from_tiles_region, histogram_tiles, histogram_tiles_region, histogram_tiles_sampled,
 };

@@ -79,6 +79,20 @@ pub struct Choice<T> {
     pub detail: &'static str,
 }
 
+/// ICC rendering intent choices for the display colour pass (M3-11).
+pub const RENDERING_INTENTS: [Choice<peekaboo_core::RenderingIntent>; 2] = [
+    Choice {
+        value: peekaboo_core::RenderingIntent::RelativeColorimetric,
+        label: "相对色度（默认）",
+        detail: "精确保持现有矩阵 + TRC 转换，超色域像素裁切到目标边界",
+    },
+    Choice {
+        value: peekaboo_core::RenderingIntent::Perceptual,
+        label: "感知",
+        detail: "对高饱和超色域像素启用柔和肩部压缩，中性白点不变；改变派生图块缓存键",
+    },
+];
+
 /// Chrome appearance choices (UX-05). The image canvas backdrop stays dark in
 /// both light and dark chrome so photo colour judgement is unaffected.
 pub const APPEARANCES: [Choice<Appearance>; 3] = [

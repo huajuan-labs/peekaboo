@@ -52,6 +52,37 @@ impl HdrMode {
     }
 }
 
+/// ICC rendering intent selected by the display colour pass (M3-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum RenderingIntent {
+    /// Relative colorimetric (default): exact matrix + TRC conversion with hard
+    /// clipping of out-of-gamut values. Preserves the pre-M3-11 output byte for byte.
+    #[default]
+    RelativeColorimetric,
+    /// Perceptual: bounded, saturation-weighted soft gamut compression above a
+    /// linear shoulder so chromatic out-of-gamut colours roll off smoothly instead
+    /// of clipping, while neutral tones and the display white point stay unchanged.
+    Perceptual,
+}
+
+impl RenderingIntent {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RelativeColorimetric => "relative-colorimetric",
+            Self::Perceptual => "perceptual",
+        }
+    }
+
+    /// Parses a CLI / MCP / preference token into a rendering intent.
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "relative-colorimetric" | "relative" => Some(Self::RelativeColorimetric),
+            "perceptual" => Some(Self::Perceptual),
+            _ => None,
+        }
+    }
+}
+
 /// Colour tag of one source image, derived from its bounded header without pixel decode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct ColorTag {
@@ -186,6 +217,8 @@ struct DisplayTransform {
     dest_trc: ToneCurve,
     /// Set for the opt-in PQ/HLG → SDR tone map (M3-10).
     hdr_mode: HdrMode,
+    /// ICC rendering intent for the final destination gamut mapping (M3-11).
+    rendering_intent: RenderingIntent,
     /// 256-entry EOTF LUT built once per pass (avoids per-pixel `powf`/`exp`).
     eotf_lut: Option<[f32; 256]>,
     /// 4096-entry ACES + sRGB OETF LUT for an sRGB destination (linear step 1/256).
@@ -193,7 +226,12 @@ struct DisplayTransform {
 }
 
 impl DisplayTransform {
-    fn hdr(dest_inv_matrix: [[f32; 3]; 3], dest_trc: ToneCurve, hdr_mode: HdrMode) -> Self {
+    fn hdr(
+        dest_inv_matrix: [[f32; 3]; 3],
+        dest_trc: ToneCurve,
+        hdr_mode: HdrMode,
+        rendering_intent: RenderingIntent,
+    ) -> Self {
         let eotf = match hdr_mode {
             HdrMode::Pq => pq_eotf,
             HdrMode::Hlg => hlg_eotf,
@@ -215,31 +253,42 @@ impl DisplayTransform {
             dest_inv_matrix,
             dest_trc,
             hdr_mode,
+            rendering_intent,
             eotf_lut: Some(eotf_lut),
             tone_encode_lut,
         }
     }
 
     fn convert_rgba8(&self, r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+        let map_intent = |dest_lin: [f32; 3]| -> [f32; 3] {
+            match self.rendering_intent {
+                RenderingIntent::RelativeColorimetric => dest_lin,
+                RenderingIntent::Perceptual => perceptual_gamut_map(dest_lin),
+            }
+        };
         if self.hdr_mode != HdrMode::None {
             let lut = self.eotf_lut.as_ref().expect("HDR pass has an EOTF LUT");
             let lin = [lut[r as usize], lut[g as usize], lut[b as usize]];
             let sdr = mul3(&self.source_matrix, lin);
-            if let Some(encode_lut) = self.tone_encode_lut.as_ref() {
-                let lookup = |x: f32| {
-                    let idx = (x * 256.0).clamp(0.0, 4095.0) as usize;
-                    encode_lut[idx]
-                };
-                return (lookup(sdr[0]), lookup(sdr[1]), lookup(sdr[2]));
-            }
-            let dest_lin = mul3(
+            let dest_lin = map_intent(mul3(
                 &self.dest_inv_matrix,
                 [
                     aces_tone_map(sdr[0]),
                     aces_tone_map(sdr[1]),
                     aces_tone_map(sdr[2]),
                 ],
-            );
+            ));
+            if let Some(encode_lut) = self.tone_encode_lut.as_ref() {
+                let lookup = |x: f32| {
+                    let idx = (x * 256.0).clamp(0.0, 4095.0) as usize;
+                    encode_lut[idx]
+                };
+                return (
+                    lookup(dest_lin[0]),
+                    lookup(dest_lin[1]),
+                    lookup(dest_lin[2]),
+                );
+            }
             return (
                 encode_with_trc(dest_lin[0], &self.dest_trc),
                 encode_with_trc(dest_lin[1], &self.dest_trc),
@@ -252,13 +301,45 @@ impl DisplayTransform {
             linearize(b, &self.source_trc),
         ];
         let srgb_lin = mul3(&self.source_matrix, lin);
-        let dest_lin = mul3(&self.dest_inv_matrix, srgb_lin);
+        let dest_lin = map_intent(mul3(&self.dest_inv_matrix, srgb_lin));
         (
             encode_with_trc(dest_lin[0], &self.dest_trc),
             encode_with_trc(dest_lin[1], &self.dest_trc),
             encode_with_trc(dest_lin[2], &self.dest_trc),
         )
     }
+}
+
+/// Lightweight perceptual gamut compression on linear destination RGB (M3-11).
+///
+/// A saturation-weighted soft shoulder above `KNEE` rolls chromatic values smoothly
+/// into the destination gamut instead of hard-clipping them. Neutral tones (`sat == 0`,
+/// including white) and all values below `KNEE` are untouched, so the display white
+/// point and ordinary in-gamut midtones stay exact. This is a bounded CPU approximation
+/// suitable for the streaming tile path, not a full ICC CMM lookup-table evaluation.
+pub(crate) fn perceptual_gamut_map(rgb: [f32; 3]) -> [f32; 3] {
+    const KNEE: f32 = 0.6;
+    let max_c = rgb[0].max(rgb[1]).max(rgb[2]);
+    let min_c = rgb[0].min(rgb[1]).min(rgb[2]);
+    if max_c <= KNEE || max_c <= 0.0 {
+        return rgb;
+    }
+    let sat = ((max_c - min_c) / max_c).clamp(0.0, 1.0);
+    if sat <= 0.0 {
+        return rgb;
+    }
+    let shoulder = |x: f32| {
+        if x <= KNEE {
+            x
+        } else {
+            KNEE + (1.0 - KNEE) * (1.0 - (-((x - KNEE) / (1.0 - KNEE))).exp())
+        }
+    };
+    [
+        rgb[0] + (shoulder(rgb[0]) - rgb[0]) * sat,
+        rgb[1] + (shoulder(rgb[1]) - rgb[1]) * sat,
+        rgb[2] + (shoulder(rgb[2]) - rgb[2]) * sat,
+    ]
 }
 
 /// SMPTE ST 2084 PQ EOTF normalised to 100-nit SDR white (10000-nit peak = 100× white)
@@ -361,6 +442,8 @@ pub struct DisplayColorPass {
     pub always_apply: bool,
     /// Opt-in PQ/HLG → SDR tone map (M3-10), default `false`.
     pub hdr_tone_map: bool,
+    /// ICC rendering intent (M3-11), default relative colorimetric.
+    pub rendering_intent: RenderingIntent,
     /// True when an enabled transform was refused because the transfer function is
     /// unsupported; the frame stays untransformed instead of showing wrong numbers.
     pub color_unmanaged: bool,
@@ -391,8 +474,33 @@ impl DisplayColorPass {
         always_apply: bool,
         hdr_tone_map: bool,
     ) -> Self {
+        Self::build_with_intent(
+            tag,
+            destination,
+            generation,
+            always_apply,
+            hdr_tone_map,
+            RenderingIntent::RelativeColorimetric,
+        )
+    }
+
+    /// Builds the pass with an explicit ICC rendering intent (M3-11).
+    pub fn build_with_intent(
+        tag: &ColorTag,
+        destination: DisplayProfile,
+        generation: u64,
+        always_apply: bool,
+        hdr_tone_map: bool,
+        rendering_intent: RenderingIntent,
+    ) -> Self {
         let color_unmanaged = hdr_tone_map && tag.hdr_mode == HdrMode::Unsupported;
-        let transform = Self::build_transform(tag, destination, always_apply, hdr_tone_map);
+        let transform = Self::build_transform(
+            tag,
+            destination,
+            always_apply,
+            hdr_tone_map,
+            rendering_intent,
+        );
         Self {
             source_icc_hash: tag.icc_hash,
             destination_profile_id: destination.id().to_string(),
@@ -400,6 +508,7 @@ impl DisplayColorPass {
             generation,
             always_apply,
             hdr_tone_map,
+            rendering_intent,
             color_unmanaged,
             transform,
         }
@@ -410,6 +519,7 @@ impl DisplayColorPass {
         destination: DisplayProfile,
         always_apply: bool,
         hdr_tone_map: bool,
+        rendering_intent: RenderingIntent,
     ) -> Option<DisplayTransform> {
         let dest = destination.srgb_transform();
         let (Some(dest_matrix), Some(dest_trc)) = (dest.matrix, dest.trc) else {
@@ -424,7 +534,12 @@ impl DisplayColorPass {
                 HdrMode::Pq | HdrMode::Hlg => tag.hdr_mode,
                 _ => return None,
             };
-            return Some(DisplayTransform::hdr(dest_inv_matrix, dest_trc, hdr_mode));
+            return Some(DisplayTransform::hdr(
+                dest_inv_matrix,
+                dest_trc,
+                hdr_mode,
+                rendering_intent,
+            ));
         }
         if tag.icc_hash.is_none() && !always_apply {
             return None;
@@ -451,6 +566,7 @@ impl DisplayColorPass {
             dest_inv_matrix,
             dest_trc,
             hdr_mode: HdrMode::None,
+            rendering_intent,
             eotf_lut: None,
             tone_encode_lut: None,
         })
@@ -464,13 +580,14 @@ impl DisplayColorPass {
     /// Stable hash of the value fields describing this transform and generation.
     pub fn pass_hash(&self) -> u64 {
         let mut key = format!(
-            "display-color-v2|{:?}|{}|{}|{}|{}|{}|{}",
+            "display-color-v3|{:?}|{}|{}|{}|{}|{}|{}|{}",
             self.source_icc_hash,
             self.destination_profile_id,
             self.hdr_mode.as_str(),
             self.generation,
             self.always_apply,
             self.hdr_tone_map,
+            self.rendering_intent.as_str(),
             self.color_unmanaged
         );
         if let Some(t) = &self.transform {
@@ -488,10 +605,11 @@ impl DisplayColorPass {
             }
             key.push('|');
             key.push_str(&format!(
-                "{:?}|{:?}|{}",
+                "{:?}|{:?}|{}|{}",
                 t.source_trc,
                 t.dest_trc,
-                t.hdr_mode.as_str()
+                t.hdr_mode.as_str(),
+                t.rendering_intent.as_str()
             ));
         }
         fnv1a64(key.as_bytes())
@@ -807,5 +925,168 @@ mod tests {
         let mut rgba = [200, 150, 100, 255];
         assert!(!pass.convert_rgba8(&mut rgba));
         assert_eq!(rgba, [200, 150, 100, 255]);
+    }
+
+    /// Synthetic wide-gamut ICC tag: distinct profile hash, known matrix + TRC.
+    fn synthetic_wide_gamut_tag() -> ColorTag {
+        ColorTag {
+            icc_hash: Some(fnv1a64(b"peekaboo-synthetic-display-p3-icc")),
+            icc_name: Some("Synthetic Display P3".into()),
+            color_space: Some("RGB ".into()),
+            hdr_mode: HdrMode::None,
+            bits_per_channel: Some(8),
+        }
+    }
+
+    #[test]
+    fn default_rendering_intent_is_relative_colorimetric_and_preserves_legacy_output() {
+        assert_eq!(
+            RenderingIntent::default(),
+            RenderingIntent::RelativeColorimetric
+        );
+        assert_eq!(
+            RenderingIntent::parse("relative-colorimetric"),
+            Some(RenderingIntent::RelativeColorimetric)
+        );
+        assert_eq!(
+            RenderingIntent::parse("perceptual"),
+            Some(RenderingIntent::Perceptual)
+        );
+        assert_eq!(RenderingIntent::parse("unknown"), None);
+        assert_eq!(
+            RenderingIntent::RelativeColorimetric.as_str(),
+            "relative-colorimetric"
+        );
+
+        let tag = synthetic_wide_gamut_tag();
+        let legacy =
+            DisplayColorPass::build_with_options(&tag, DisplayProfile::Srgb, 7, false, false);
+        let default = DisplayColorPass::build_with_intent(
+            &tag,
+            DisplayProfile::Srgb,
+            7,
+            false,
+            false,
+            RenderingIntent::RelativeColorimetric,
+        );
+        assert_eq!(
+            default.rendering_intent,
+            RenderingIntent::RelativeColorimetric
+        );
+        assert!(!default.is_noop());
+        assert_eq!(legacy.pass_hash(), default.pass_hash());
+        for px in [
+            [255, 0, 0, 255],
+            [255, 128, 64, 255],
+            [240, 240, 240, 255],
+            [18, 52, 96, 255],
+            [255, 255, 255, 255],
+        ] {
+            let mut a = px;
+            let mut b = px;
+            assert!(legacy.convert_rgba8(&mut a));
+            assert!(default.convert_rgba8(&mut b));
+            assert_eq!(
+                a, b,
+                "relative-colorimetric must preserve legacy pixels for {px:?}"
+            );
+        }
+        // Relative colorimetric clips out-of-gamut chromatic values to the destination edge.
+        let mut red = [255, 0, 0, 255];
+        assert!(default.convert_rgba8(&mut red));
+        assert_eq!(red, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn perceptual_intent_differs_from_relative_and_preserves_neutral_white() {
+        let tag = synthetic_wide_gamut_tag();
+        let relative = DisplayColorPass::build_with_intent(
+            &tag,
+            DisplayProfile::Srgb,
+            7,
+            false,
+            false,
+            RenderingIntent::RelativeColorimetric,
+        );
+        let perceptual = DisplayColorPass::build_with_intent(
+            &tag,
+            DisplayProfile::Srgb,
+            7,
+            false,
+            false,
+            RenderingIntent::Perceptual,
+        );
+        assert_ne!(relative.pass_hash(), perceptual.pass_hash());
+
+        let mut rel_chroma = [255, 0, 0, 255];
+        let mut per_chroma = [255, 0, 0, 255];
+        assert!(relative.convert_rgba8(&mut rel_chroma));
+        assert!(perceptual.convert_rgba8(&mut per_chroma));
+        assert_ne!(
+            rel_chroma, per_chroma,
+            "perceptual must roll off clipped chroma"
+        );
+        assert!(per_chroma[0] < rel_chroma[0]);
+        assert_eq!(per_chroma[3], 255);
+
+        let mut rel_white = [255, 255, 255, 255];
+        let mut per_white = [255, 255, 255, 255];
+        assert!(relative.convert_rgba8(&mut rel_white));
+        assert!(perceptual.convert_rgba8(&mut per_white));
+        assert_eq!(rel_white, [255, 255, 255, 255]);
+        assert_eq!(
+            per_white, rel_white,
+            "neutral display white point must be preserved"
+        );
+
+        // Changing intent at the same generation must invalidate derived tiles.
+        let mut derived = DerivedTileCache::new(16);
+        let tile = TileData {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+            rgba: TilePixels::Owned(vec![255, 0, 0, 255]),
+        };
+        assert!(derived.insert(0, 0, relative.pass_hash(), tile.clone()));
+        assert!(!derived.contains(0, 0, perceptual.pass_hash()));
+        assert!(derived.insert(0, 0, perceptual.pass_hash(), tile));
+        assert_eq!(derived.len(), 2);
+    }
+
+    #[test]
+    fn perceptual_intent_applies_to_hdr_tone_map_pass() {
+        let tag = hdr_tag(HdrMode::Pq);
+        let relative = DisplayColorPass::build_with_intent(
+            &tag,
+            DisplayProfile::Srgb,
+            3,
+            false,
+            true,
+            RenderingIntent::RelativeColorimetric,
+        );
+        let perceptual = DisplayColorPass::build_with_intent(
+            &tag,
+            DisplayProfile::Srgb,
+            3,
+            false,
+            true,
+            RenderingIntent::Perceptual,
+        );
+        assert_ne!(relative.pass_hash(), perceptual.pass_hash());
+        let mut diff_found = false;
+        for g in [0_u8, 32, 64, 128, 200, 255] {
+            for b in [0_u8, 96, 192, 255] {
+                let mut a = [255, g, b, 255];
+                let mut c = a;
+                assert!(relative.convert_rgba8(&mut a));
+                assert!(perceptual.convert_rgba8(&mut c));
+                diff_found |= a != c;
+            }
+        }
+        assert!(
+            diff_found,
+            "perceptual HDR tone map must differ on saturated highlights"
+        );
     }
 }

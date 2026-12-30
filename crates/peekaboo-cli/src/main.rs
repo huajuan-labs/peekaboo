@@ -168,6 +168,25 @@ pub(crate) fn emit<T: Serialize>(value: &T, pretty: bool) {
     println!("{text}");
 }
 
+fn parse_rendering_intent(raw: &str) -> Result<peekaboo_core::RenderingIntent, Box<dyn Error>> {
+    peekaboo_core::RenderingIntent::parse(raw).ok_or_else(|| {
+        CliError::boxed(
+            "invalid_argument",
+            format!(
+                "invalid --rendering-intent '{raw}' (expected relative-colorimetric or perceptual)"
+            ),
+        )
+    })
+}
+
+fn emit_with_intent<T: Serialize>(value: &T, intent: peekaboo_core::RenderingIntent, pretty: bool) {
+    let mut json = serde_json::to_value(value).expect("serialize json");
+    if let Some(obj) = json.as_object_mut() {
+        obj.insert("rendering_intent".to_string(), json!(intent.as_str()));
+    }
+    emit(&json, pretty);
+}
+
 fn parse_region_flag(raw: Option<String>) -> Result<Option<peekaboo_core::Region>, Box<dyn Error>> {
     raw.map(|s| peekaboo_core::Region::parse(&s))
         .transpose()
@@ -241,6 +260,9 @@ enum Command {
         /// Colour space of returned values: raw (default) or srgb
         #[arg(long, default_value = "raw")]
         color_space: String,
+        /// ICC rendering intent for colour normalisation: relative-colorimetric (default) or perceptual
+        #[arg(long, default_value = "relative-colorimetric")]
+        rendering_intent: String,
     },
     /// Sample a source-pixel grid around one coordinate (the GUI magnifier's CLI
     /// equivalent), optionally isolating one channel, and emit JSON.
@@ -339,6 +361,9 @@ enum Command {
         /// Colour space of returned values: raw (default) or srgb
         #[arg(long, default_value = "raw")]
         color_space: String,
+        /// ICC rendering intent for colour normalisation: relative-colorimetric (default) or perceptual
+        #[arg(long, default_value = "relative-colorimetric")]
+        rendering_intent: String,
     },
     /// Print the memory budget policy as JSON.
     Budget {
@@ -398,6 +423,9 @@ enum Command {
         /// Start with the difference highlight on
         #[arg(long)]
         diff: bool,
+        /// ICC rendering intent for the display colour pass: relative-colorimetric (default) or perceptual
+        #[arg(long)]
+        rendering_intent: Option<String>,
     },
     /// Layered offline scan of user-named roots (L0 entries, L1 headers, optional L2 thumbs).
     Scan {
@@ -720,6 +748,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             region,
             profile,
             color_space,
+            rendering_intent,
         } => {
             let (x, y) = parse_at(&at).map_err(|e| CliError::boxed("invalid_argument", e))?;
             let region = parse_region_flag(region)?;
@@ -730,15 +759,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     format!("invalid --color-space '{color_space}' (expected raw or srgb)"),
                 )
             })?;
-            let sample = peekaboo_core::pick_color_region_with_color_space(
+            let intent = parse_rendering_intent(&rendering_intent)?;
+            let sample = peekaboo_core::pick_color_region_with_color_space_and_intent(
                 &path,
                 x,
                 y,
                 region,
                 profile,
                 color_space,
+                intent,
             )?;
-            emit(&sample, !compact);
+            emit_with_intent(&sample, intent, !compact);
         }
         Command::Inspect {
             path,
@@ -843,6 +874,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             region,
             profile,
             color_space,
+            rendering_intent,
         } => {
             if stride == 0 {
                 return Err(CliError::boxed(
@@ -866,12 +898,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     format!("invalid --color-space '{color_space}' (expected raw or srgb)"),
                 )
             })?;
-            let mut hist = peekaboo_core::histogram_file_region_with_color_space(
+            let intent = parse_rendering_intent(&rendering_intent)?;
+            let mut hist = peekaboo_core::histogram_file_region_with_color_space_and_intent(
                 &path,
                 stride,
                 region,
                 profile,
                 color_space,
+                intent,
             )?;
             if let Some(b) = buckets {
                 let (red, green, blue, luma) = hist.buckets(b);
@@ -884,7 +918,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     ..hist
                 };
             }
-            emit(&hist, !compact);
+            emit_with_intent(&hist, intent, !compact);
         }
         Command::Budget { profile } => {
             let profile = peekaboo_core::Profile::parse(&profile).ok_or_else(|| {
@@ -973,7 +1007,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             compare_mode,
             split,
             diff,
+            rendering_intent,
         } => {
+            if let Some(name) = &rendering_intent {
+                parse_rendering_intent(name)?;
+            }
             if let Some(name) = &profile {
                 peekaboo_core::Profile::parse(name).ok_or_else(|| {
                     CliError::boxed(
@@ -1019,6 +1057,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 control_stdio,
                 allow_ui_control,
                 &compare_opts,
+                rendering_intent.as_deref(),
             )?;
             emit(&result, !compact);
         }

@@ -138,7 +138,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [x] Slideshow mode: interval, loop, random order and keyboard control (BRW-04, P2)
 - [x] PSD/PSB composite preview through the codec pack (FMT-05, P1)
 - [x] SVG/SVGZ raster preview through the codec pack (FMT-06, P1)
-- [ ] ICC rendering intent handling in the display colour pass (M3-11, P2)
+- [x] ICC rendering intent handling in the display colour pass (M3-11, P2)
 - [x] Printing on Windows and Linux: system print flow or print-to-PDF (PRINT-02, P1)
 - [ ] Multi-image print layouts: contact sheet and page presets (PRINT-03, P2)
 - [x] Windows local AI parity: upscale/denoise and background removal (M4-07, P1)

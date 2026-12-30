@@ -1031,6 +1031,8 @@ pub struct ShellState {
     pub always_apply_color: bool,
     /// Opt-in PQ/HLG → SDR tone map (M3-10), default `false`.
     pub hdr_tone_map: bool,
+    /// ICC rendering intent of the display colour pass (M3-11), default relative colorimetric.
+    pub rendering_intent: peekaboo_core::RenderingIntent,
 }
 
 /// Mosaic block-size preset (EDIT-04): coarser presets destroy more residual structure.
@@ -1126,6 +1128,7 @@ impl ShellState {
             display_generation: 0,
             always_apply_color: false,
             hdr_tone_map: false,
+            rendering_intent: peekaboo_core::RenderingIntent::RelativeColorimetric,
         }
     }
 
@@ -1150,6 +1153,17 @@ impl ShellState {
         self.apply_display_color_pass();
     }
 
+    /// Sets the ICC rendering intent and rebuilds the derived display colour pass.
+    /// Derived tiles are keyed by `pass_hash()`, which includes the intent, so a
+    /// change never touches raw tiles or the on-disk cache.
+    pub fn set_rendering_intent(&mut self, intent: peekaboo_core::RenderingIntent) {
+        if self.rendering_intent == intent {
+            return;
+        }
+        self.rendering_intent = intent;
+        self.apply_display_color_pass();
+    }
+
     /// Installs the value-type [`DisplayColorPass`] on the active prepared image.
     /// Raw tiles and the disk cache stay colour-neutral.
     fn apply_display_color_pass(&mut self) {
@@ -1162,12 +1176,13 @@ impl ShellState {
             .or_else(|| image.source_file())
             .map(peekaboo_core::ColorTag::from_file)
             .unwrap_or_default();
-        let pass = peekaboo_core::DisplayColorPass::build_with_options(
+        let pass = peekaboo_core::DisplayColorPass::build_with_intent(
             &tag,
             self.display_profile,
             self.display_generation,
             self.always_apply_color,
             self.hdr_tone_map,
+            self.rendering_intent,
         );
         if image.display_color_pass() != &pass {
             image.set_display_color_pass(pass);

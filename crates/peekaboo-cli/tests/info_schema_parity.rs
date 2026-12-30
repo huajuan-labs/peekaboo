@@ -397,7 +397,72 @@ fn icc_metadata_and_color_space_parity_across_cli_mcp_and_index() {
         mcp_call("histogram", json!({"path": p3_str, "color_space": "srgb"}))
     );
 
-    // Invalid --color-space is rejected with structured invalid_argument.
+    // M3-11: rendering intent is configurable in CLI/MCP and reported in JSON.
+    let p3_saturated = dir.join("display-p3-saturated.png");
+    write_png_with_icc(
+        &p3_saturated,
+        &icc_profile("Display P3"),
+        image::RgbImage::from_pixel(4, 4, image::Rgb([255, 0, 0])),
+    );
+    let sat_str = p3_saturated.display().to_string();
+    let rel = cli_run(
+        bin,
+        &[
+            "pick-color",
+            &sat_str,
+            "--at",
+            "0,0",
+            "--color-space",
+            "srgb",
+            "--rendering-intent",
+            "relative-colorimetric",
+        ],
+    );
+    let per = cli_run(
+        bin,
+        &[
+            "pick-color",
+            &sat_str,
+            "--at",
+            "0,0",
+            "--color-space",
+            "srgb",
+            "--rendering-intent",
+            "perceptual",
+        ],
+    );
+    assert_eq!(rel["rendering_intent"], "relative-colorimetric");
+    assert_eq!(per["rendering_intent"], "perceptual");
+    assert_eq!(rel["r"], 255);
+    assert!(per["r"].as_u64().unwrap() < 255);
+    assert_eq!(
+        per,
+        mcp_call(
+            "pick_color",
+            json!({"path": sat_str, "x": 0, "y": 0, "color_space": "srgb", "rendering_intent": "perceptual"})
+        )
+    );
+    let per_hist = cli_run(
+        bin,
+        &[
+            "histogram",
+            &sat_str,
+            "--color-space",
+            "srgb",
+            "--rendering-intent",
+            "perceptual",
+        ],
+    );
+    assert_eq!(per_hist["rendering_intent"], "perceptual");
+    assert_eq!(
+        per_hist,
+        mcp_call(
+            "histogram",
+            json!({"path": sat_str, "color_space": "srgb", "rendering_intent": "perceptual"})
+        )
+    );
+
+    // Invalid --color-space / --rendering-intent is rejected with structured invalid_argument.
     let bad = Command::new(bin)
         .args([
             "pick-color",
