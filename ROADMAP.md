@@ -140,7 +140,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [x] SVG/SVGZ raster preview through the codec pack (FMT-06, P1)
 - [ ] ICC rendering intent handling in the display colour pass (M3-11, P2)
 - [x] Printing on Windows and Linux: system print flow or print-to-PDF (PRINT-02, P1)
-- [ ] Multi-image print layouts: contact sheet and page presets (PRINT-03, P2)
+- [x] Multi-image print layouts: contact sheet and page presets (PRINT-03, P2)
 - [x] Windows local AI parity: upscale/denoise and background removal (M4-07, P1)
 - [ ] Generic local AI backend bridge for Linux and other hosts (M4-08, P2)
 - [x] Close >100 MP footprint and window-visible gate misses (BENCH-06, P1)

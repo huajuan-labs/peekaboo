@@ -5,6 +5,7 @@
 //! through [`crate::state::ShellState`] and [`crate::prefs::Preferences`].
 
 use crate::prefs::Appearance;
+use crate::print_layout::LayoutPreset;
 use crate::state::{Grouping, ScanScope, ScrollMode, StripPosition};
 use peekaboo_core::SortMode;
 
@@ -17,18 +18,20 @@ pub enum SettingsSection {
     Recent,
     Associations,
     Cache,
+    Print,
     About,
 }
 
 impl SettingsSection {
     /// Navigation order shown in the dialog's left column.
-    pub const ALL: [SettingsSection; 7] = [
+    pub const ALL: [SettingsSection; 8] = [
         SettingsSection::Interface,
         SettingsSection::Interaction,
         SettingsSection::Browsing,
         SettingsSection::Recent,
         SettingsSection::Associations,
         SettingsSection::Cache,
+        SettingsSection::Print,
         SettingsSection::About,
     ];
 
@@ -41,6 +44,7 @@ impl SettingsSection {
             Self::Recent => "最近打开",
             Self::Associations => "文件关联",
             Self::Cache => "缓存",
+            Self::Print => "打印",
             Self::About => "关于",
         }
     }
@@ -54,6 +58,7 @@ impl SettingsSection {
             Self::Recent => "最近打开",
             Self::Associations => "默认查看器",
             Self::Cache => "缓存与空间",
+            Self::Print => "打印布局",
             Self::About => "关于秒看",
         }
     }
@@ -300,6 +305,30 @@ pub const SLIDESHOW_INTERVALS: [Choice<u32>; 6] = [
     },
 ];
 
+/// Multi-image print layout presets (PRINT-03).
+pub const PRINT_LAYOUTS: [Choice<LayoutPreset>; 4] = [
+    Choice {
+        value: LayoutPreset::OneUp,
+        label: LayoutPreset::OneUp.label(),
+        detail: LayoutPreset::OneUp.detail(),
+    },
+    Choice {
+        value: LayoutPreset::TwoUp,
+        label: LayoutPreset::TwoUp.label(),
+        detail: LayoutPreset::TwoUp.detail(),
+    },
+    Choice {
+        value: LayoutPreset::FourUp,
+        label: LayoutPreset::FourUp.label(),
+        detail: LayoutPreset::FourUp.detail(),
+    },
+    Choice {
+        value: LayoutPreset::ContactSheet,
+        label: LayoutPreset::ContactSheet.label(),
+        detail: LayoutPreset::ContactSheet.detail(),
+    },
+];
+
 /// How the thumbnail strip arranges images.
 pub const GROUPINGS: [Choice<Grouping>; 2] = [
     Choice {
@@ -331,14 +360,16 @@ mod tests {
                 section.label()
             );
         }
-        assert_eq!(SettingsSection::ALL.len(), 7);
+        assert_eq!(SettingsSection::ALL.len(), 8);
         for section in SettingsSection::ALL {
             assert_eq!(section.next().prev(), section);
             assert_eq!(section.prev().next(), section);
         }
         assert_eq!(SettingsSection::Interface.prev(), SettingsSection::About);
         assert_eq!(SettingsSection::About.next(), SettingsSection::Interface);
-        assert_eq!(SettingsSection::Cache.next(), SettingsSection::About);
+        assert_eq!(SettingsSection::Cache.next(), SettingsSection::Print);
+        assert_eq!(SettingsSection::Print.next(), SettingsSection::About);
+        assert_eq!(SettingsSection::Print.prev(), SettingsSection::Cache);
         assert_eq!(SettingsSection::Cache.prev(), SettingsSection::Associations);
     }
 
@@ -368,6 +399,9 @@ mod tests {
 
         let groupings: Vec<_> = GROUPINGS.iter().map(|choice| choice.value).collect();
         assert_eq!(groupings, vec![Grouping::Flat, Grouping::ByFolder]);
+
+        let layouts: Vec<_> = PRINT_LAYOUTS.iter().map(|choice| choice.value).collect();
+        assert_eq!(layouts, LayoutPreset::ALL.to_vec());
 
         let sorts: Vec<_> = SORT_MODES.iter().map(|choice| choice.value).collect();
         assert_eq!(
@@ -437,6 +471,11 @@ mod tests {
             )
             .chain(
                 ZOOM_STEP_CHOICES
+                    .iter()
+                    .map(|choice| (choice.label, choice.detail)),
+            )
+            .chain(
+                PRINT_LAYOUTS
                     .iter()
                     .map(|choice| (choice.label, choice.detail)),
             )

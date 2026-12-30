@@ -82,7 +82,7 @@ Toolchain prerequisites are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); every
 
 ## What works today
 
-- **GUI (macOS, Windows):** opens JPEG/PNG files and folders directly, thumbnail strip, pan/zoom/rotate/fit/1:1, EXIF and histogram sidebars, a settings dialog (strip, sidebar, scroll mode, scan scope, grouping, recent, associations), opt-in file associations, macOS system print panel (⌘P fit / ⇧⌘P actual size, [docs/PRINTING.md](docs/PRINTING.md))
+- **GUI (macOS, Windows):** opens JPEG/PNG files and folders directly, thumbnail strip, pan/zoom/rotate/fit/1:1, EXIF and histogram sidebars, a settings dialog (strip, sidebar, scroll mode, scan scope, grouping, recent, associations, print layouts), opt-in file associations, macOS system print panel (⌘P fit / ⇧⌘P actual size) and multi-image print layouts with preview (⌘⌥P, 1-up / 2-up / 4-up / 3×3 contact sheet, [docs/PRINTING.md](docs/PRINTING.md))
 - **CLI (macOS, Windows, Linux):** JSON subcommands for header inspection, thumbnails, EXIF, histograms, pixel sampling, comparison, batch convert/rename/resize/copy, logical grouping and virtual collections, index/cache maintenance, sidecar packs and file associations — see [docs/CLI.md](docs/CLI.md)
 - **MCP stdio server:** 11 read-only tools plus 8 opt-in write tools (`--allow-writes`) — see [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md)
 
@@ -127,7 +127,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 - **GUI ingest status:** arbitrary JPEG/PNG files open directly through a bounded ingest pipeline (M1-18), with EXIF orientation normalisation and a reduced preview before full tiles; HEIC/HEIF, AVIF, JPEG XL, PSD/PSB composite, static SVG/SVGZ raster and RAW still require an explicitly installed local `codec` pack or remain unsupported, and prepared tile directories remain available via `--cache-dir`. See [docs/CLI.md](docs/CLI.md), [docs/CODECS.md](docs/CODECS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ingest-pipeline).
 - **Platform coverage:** the Windows, macOS and Linux (X11/Wayland) GPUI shells are built (M1-16, M1-17), but per-platform footprint and startup target misses are recorded honestly in [BENCHMARKS.md](docs/BENCHMARKS.md). Windows Precision Touchpad pinch uses the Ctrl+wheel subclass path and has not been confirmed on physical hardware; Linux has no native magnify event and uses Ctrl+wheel zoom.
 - **Colour management:** header-only ICC metadata, sRGB normalisation and a display colour pass for matrix + TRC profiles (sRGB, Display P3, Adobe RGB) are implemented (M3-04, M3-09); the pass is derived-cached per display generation and keeps raw tiles and the disk cache colour-neutral. Unsupported profiles report `color_unmanaged: true` and skip the pass; an opt-in PQ/HLG → SDR tone map (default off, derived-cached) compresses HDR highlights, while unsupported HDR transfer functions stay untransformed and rendering-intent handling remains open.
-- **Browsing and editing:** the GUI is a viewer with bounded non-destructive edits (export writes a copy). The thumbnail wall, full-screen slideshow, magnifier/minimap, channel view, A/B comparison and virtual collections have landed (BRW-01, BRW-04, VIEW-02, VIEW-03, IDX-04); still open are multi-image print layouts and ICC rendering-intent handling, tracked in [ROADMAP.md](ROADMAP.md).
+- **Browsing and editing:** the GUI is a viewer with bounded non-destructive edits (export writes a copy). The thumbnail wall, full-screen slideshow, magnifier/minimap, channel view, A/B comparison and virtual collections have landed (BRW-01, BRW-04, VIEW-02, VIEW-03, IDX-04); multi-image print layouts with preview have landed (PRINT-03); still open is ICC rendering-intent handling, tracked in [ROADMAP.md](ROADMAP.md).
 
 ## Documentation
 
@@ -143,7 +143,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 | [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | how to measure, version baselines, regression gates, stretch targets, optimization log |
 | [docs/SPIKE-M0.5.md](docs/SPIKE-M0.5.md) | the CPUI spike plan and its pass criteria |
 | [docs/DESIGN-TOKENS.md](docs/DESIGN-TOKENS.md) | UI design tokens for the GPUI shell: color, type, spacing, sizes, a11y notes |
-| [docs/PRINTING.md](docs/PRINTING.md) | macOS system print panel shortcuts, fit vs 1:1 behaviour, read-only source guarantee |
+| [docs/PRINTING.md](docs/PRINTING.md) | print shortcuts, fit vs 1:1 behaviour, multi-image layout presets, read-only source guarantee |
 | [docs/RETOUCH.md](docs/RETOUCH.md) | local AI retouch line-JSON protocol, backend setup, cancellation and output safety |
 | [docs/AGENT-EDIT.md](docs/AGENT-EDIT.md) | local AI chat-edit agent plan protocol, validation, undo and offline default |
 | [docs/UPSCALE.md](docs/UPSCALE.md) | on-demand upscale / denoise / deblur sidecar protocol and output guarantees |
