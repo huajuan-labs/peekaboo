@@ -67,6 +67,8 @@ verify = ["...", "..."]        # shell commands run from the repository root
 # done_at / commit / notes (done) — do not edit by hand
 ```
 
+Verification provenance: `lint` warns when a `done` requirement has no `verified_at` or no `commit`. Records that predate this gate are listed explicitly in `meta.legacy_verification`; remove an id from that list once its provenance is recorded.
+
 Adding a requirement: append a `[[requirement]]` block, run `lint`, and reference it from `ROADMAP.md` if it belongs to a milestone. Never delete a requirement — close it as `done` or, if it is dropped, keep it with a `notes` line saying why.
 
 ## Where requirements come from
