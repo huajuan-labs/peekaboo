@@ -162,7 +162,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 | M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **已完成** —— macOS、Windows 与 Linux（x11/wayland）GPUI 外壳、手势与缩放上下限、设置页、浅色界面、放大镜/小地图/通道视图、A/B 对比、动图播放、人机共享视图状态、缩略图流水线、瓦片预取、懒启动、任意原图导入与 EXIF 方向归一化均已落地 |
 | M2 | CLI + MCP 服务与 agent 原生工具 | **已完成** —— JSON CLI（含 `view`、`exif`、`formats`、`index`、`cache`、`collection`、`measure`、`watch`）、MCP stdio 服务（只读与需显式开启的写入工具）、批量日志/续跑、流式像素命令与稳定版 Image Info Schema v1 已落地 |
 | M3 | 批量转换/重命名、EXIF、直方图、格式支持 | **已完成** —— 批量 dry-run/日志/续跑、EXIF 查看器、直方图、色彩元数据、显示色彩转换、可选 HDR 色调映射、可选格式嗅探（`formats`）、编解码扩展包能力契约、离线平台解码器 shim 与 CLI/MCP 宿主路由（M3-05）以及逻辑分组/虚拟集合（IDX-04）已落地 |
-| M4 | 可选 AI 扩展包（OCR、超分、抠图）以独立 sidecar 运行 | **已完成** —— 扩展包生命周期（M4-04）与崩溃隔离（M4-06）、本地 macOS Vision 与 Windows OCR sidecar（M4-01/M4-05）、编解码扩展包（M3-07）、按需放大/降噪/去模糊（M4-02）、去除背景（M4-03）、本地 AI 修复（PLUG-03）与对话改图（PLUG-04）已落地 |
+| M4 | 可选 AI 扩展包（OCR、超分、抠图）以独立 sidecar 运行 | **已完成** —— 扩展包生命周期（M4-04）与崩溃隔离（M4-06）、本地 macOS Vision 与 Windows OCR sidecar（M4-01/M4-05）、Windows GDI+ 增强与去背景 sidecar（M4-07）、编解码扩展包（M3-07）、按需放大/降噪/去模糊（M4-02）、去除背景（M4-03）、本地 AI 修复（PLUG-03）与对话改图（PLUG-04）已落地 |
 
 每条路线图需求都在 [`dev-loop/backlog.toml`](dev-loop/backlog.toml) 中记录验收标准与验证命令；运行 `python3 dev-loop/dev_loop.py next` 可查看下一个待办。
 

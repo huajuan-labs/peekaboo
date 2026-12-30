@@ -141,7 +141,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [ ] ICC rendering intent handling in the display colour pass (M3-11, P2)
 - [ ] Printing on Windows and Linux: system print flow or print-to-PDF (PRINT-02, P1)
 - [ ] Multi-image print layouts: contact sheet and page presets (PRINT-03, P2)
-- [ ] Windows local AI parity: upscale/denoise and background removal (M4-07, P1)
+- [x] Windows local AI parity: upscale/denoise and background removal (M4-07, P1)
 - [ ] Generic local AI backend bridge for Linux and other hosts (M4-08, P2)
 - [ ] Close >100 MP footprint and window-visible gate misses (BENCH-06, P1)
 - [ ] Tail latency and headless pan coverage: Windows zoom p99, Linux Xvfb pan (BENCH-07, P1)

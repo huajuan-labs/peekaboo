@@ -78,6 +78,10 @@ jobs:
         run: |
           python3 benches/large_image.py --gui-binary target/release/peekaboo-gui.exe --runs 3 --secs 3 --out target/fixtures/bench-05-windows.json
           Get-Content target/fixtures/bench-05-windows.json
+      - name: Smoke-test Windows offline AI sidecars (M4-07)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: powershell -File packs\windows-ai-smoke.ps1
 
   memory-ceiling:
     name: Assert CLI peak-RSS ceilings

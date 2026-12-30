@@ -15,11 +15,25 @@ On macOS, build the bundled CPU Core Image sidecar (no download, no model):
 bash packs/upscale/build.sh
 ```
 
+On Windows 10/11, build the bundled offline GDI+ sidecar (no download, no model):
+
+```powershell
+powershell -File packs\upscale-windows\build.ps1
+```
+
 On any platform, set `PEEKABOO_UPSCALE_BIN` to a local executable that speaks
 the line-JSON protocol below. The viewer also looks for the newest installed
-`upscale/<version>/peekaboo-upscale` in the local pack store, then
-`peekaboo-upscale` on `PATH`. Without a backend the sidebar shows a clear hint
-and never downloads anything.
+`upscale/<version>/peekaboo-upscale` (`.exe` on Windows) in the local pack
+store, then `peekaboo-upscale` (`.exe` on Windows) on `PATH`. Without a backend
+the sidebar shows a clear hint and never downloads anything.
+
+### Platform parity (M4-07)
+
+| Platform | Engine | Offline guarantee | Limits |
+| --- | --- | --- | --- |
+| macOS | CPU Core Image (`CILanczosScaleTransform`, `CINoiseReduction`, `CISharpenLuminance`) | OS framework, no shipped model | `denoise` is a noise-reduction filter; `deblur` is a sharpening approximation |
+| Windows 10/11 | .NET Framework GDI+ (`System.Drawing`): `HighQualityBicubic` resample, separable 3×3 Gaussian, unsharp mask | `csc.exe` + OS GDI+, no model weights, no network | Algorithmic enhancement, not ML super-resolution; output capped at 200 MP / 128 MiB |
+| Linux | none bundled | — | Fails with `pack_missing` and a clear hint until a local backend is supplied via `PEEKABOO_UPSCALE_BIN` |
 
 ## Using the viewer
 
@@ -59,4 +73,8 @@ run in `docs/BENCHMARKS.md`.
 
 - `cargo test -p peekaboo-app --locked` covers protocol parsing, validation,
   backend discovery, progress/metrics, error cleanup, timeout and cancellation.
+- `powershell -File packs\windows-ai-smoke.ps1` (Windows CI) builds and installs
+  the `upscale` pack through `peekaboo pack install`, asserts `pack status`
+  reports it available, then drives `denoise`, `upscale 2×` and `deblur` on a
+  deterministic 16×12 PNG fixture and checks the error contract.
 - `python3 dev-loop/audit.py` confirms the viewer stays offline and GPU-free.

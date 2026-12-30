@@ -295,6 +295,38 @@ def check_m4_05() -> None:
     print("ok  M4-05: offline Windows.Media.Ocr sidecar, offline build, platform-aware discovery")
 
 
+def check_m4_07() -> None:
+    """Windows upscale/bgremove parity uses offline GDI+ sidecars on the existing pack lifecycle."""
+    paths = (
+        ROOT / "packs" / "upscale-windows" / "peekaboo-upscale.cs",
+        ROOT / "packs" / "upscale-windows" / "build.ps1",
+        ROOT / "packs" / "bgremove-windows" / "peekaboo-bgremove.cs",
+        ROOT / "packs" / "bgremove-windows" / "build.ps1",
+        ROOT / "packs" / "windows-ai-smoke.ps1",
+    )
+    for path in paths:
+        if not path.is_file() or path.stat().st_size == 0:
+            fail(f"M4-07: missing or empty Windows AI sidecar file '{path.relative_to(ROOT)}'")
+        content = path.read_text(encoding="utf-8").lower()
+        for marker in OCR_NETWORK_MARKERS:
+            if marker in content:
+                fail(f"M4-07: network marker '{marker}' in {path.relative_to(ROOT)}")
+    for name in ("upscale-windows", "bgremove-windows"):
+        source = (ROOT / "packs" / name / f"peekaboo-{name.split('-')[0]}.cs").read_text(encoding="utf-8")
+        build = (ROOT / "packs" / name / "build.ps1").read_text(encoding="utf-8")
+        if "System.Drawing" not in source or "JavaScriptSerializer" not in source:
+            fail(f"M4-07: {name} sidecar must use local GDI+ and line-JSON")
+        if "csc.exe" not in build or "pack install" not in build:
+            fail(f"M4-07: {name} build.ps1 must compile offline with csc.exe and install via pack install")
+    plugins = (ROOT / "crates" / "peekaboo-app" / "src" / "plugins.rs").read_text(encoding="utf-8")
+    if "pub(crate) fn binary_name(stem: &str) -> String" not in plugins:
+        fail("M4-07: app plugins must append .exe for Windows sidecar discovery")
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    if "packs\\windows-ai-smoke.ps1" not in ci:
+        fail("M4-07: CI must smoke-test the Windows AI sidecars")
+    print("ok  M4-07: offline Windows GDI+ upscale/bgremove sidecars and smoke verification")
+
+
 CODEC_DIR = ROOT / "packs" / "codec"
 CODEC_DEPS = ("heifer", "jxl-oxide", "resvg")
 
@@ -398,6 +430,7 @@ def main() -> None:
     check_m4_04(meta)
     check_m4_01()
     check_m4_05()
+    check_m4_07()
     check_m3_07()
     check_m3_05()
     check_readme_sync()

@@ -411,18 +411,28 @@ pub fn find_ocr_binary_in(
     path_var.and_then(|var| find_in_path(OCR_BINARY_NAME, var))
 }
 
+/// Native sidecar filename for `stem` (`.exe` on Windows, bare stem elsewhere).
+pub(crate) fn binary_name(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
 /// Picks the highest installed `<pack>/<version>/<binary>`.
 ///
 /// Versions are compared as dot-separated numeric components (`0.10.0` > `0.9.0`),
 /// with a lexicographic name tie-break for non-numeric suffixes. Kept deliberately
 /// simple: no semver dependency and no manifest lookup.
 pub(crate) fn newest_pack_binary(root: &Path, pack: &str, binary: &str) -> Option<PathBuf> {
+    let file_name = binary_name(binary);
     let mut candidates: Vec<(Vec<u64>, String, PathBuf)> = std::fs::read_dir(root.join(pack))
         .ok()?
         .filter_map(|entry| entry.ok())
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let candidate = entry.path().join(binary);
+            let candidate = entry.path().join(&file_name);
             is_executable(&candidate).then(|| (version_key(&name), name, candidate))
         })
         .collect();
@@ -441,8 +451,9 @@ pub(crate) fn version_key(version: &str) -> Vec<u64> {
 }
 
 pub(crate) fn find_in_path(name: &str, path_var: &OsStr) -> Option<PathBuf> {
+    let binary = binary_name(name);
     std::env::split_paths(path_var)
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(&binary))
         .find(|candidate| is_executable(candidate))
 }
 
@@ -708,6 +719,37 @@ mod tests {
 
     #[cfg(unix)]
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn binary_name_matches_the_host_executable_convention() {
+        assert_eq!(
+            binary_name("peekaboo-upscale"),
+            if cfg!(windows) {
+                "peekaboo-upscale.exe"
+            } else {
+                "peekaboo-upscale"
+            }
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_pack_discovery_finds_dot_exe_sidecars() {
+        let root = temp_dir("win-bin");
+        let binary = root.join("upscale/0.1.0/peekaboo-upscale.exe");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, b"exe").unwrap();
+        assert_eq!(
+            newest_pack_binary(&root, "upscale", "peekaboo-upscale"),
+            Some(binary.clone())
+        );
+        let path_var = std::ffi::OsString::from(binary.parent().unwrap().as_os_str());
+        assert_eq!(
+            find_in_path("peekaboo-upscale", path_var.as_os_str()),
+            Some(binary)
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let stamp = SystemTime::now()

@@ -16,16 +16,29 @@ On macOS 11+, build the bundled CPU Vision sidecar (no download, no model):
 bash packs/bgremove/build.sh
 ```
 
+On Windows 10/11, build the bundled offline GDI+ sidecar (no download, no model):
+
+```powershell
+powershell -File packs\bgremove-windows\build.ps1
+```
+
 On any platform, set `PEEKABOO_BGREMOVE_BIN` to a local executable that speaks
 the line-JSON protocol below. The viewer also looks for the newest installed
-`bgremove/<version>/peekaboo-bgremove` in the local pack store, then
-`peekaboo-bgremove` on `PATH`. Without a backend the sidebar shows a clear hint
-and never downloads anything.
+`bgremove/<version>/peekaboo-bgremove` (`.exe` on Windows) in the local pack
+store, then `peekaboo-bgremove` (`.exe` on Windows) on `PATH`. Without a backend
+the sidebar shows a clear hint and never downloads anything.
 
-The bundled sidecar uses Apple Vision `VNGeneratePersonSegmentationRequest`
+The macOS sidecar uses Apple Vision `VNGeneratePersonSegmentationRequest`
 with `usesCPUOnly = true` on system-provided segmentation, so it works offline
-with no shipped weights. It segments people, not arbitrary objects; a custom
-local backend can replace it for general matting.
+with no shipped weights. It segments people, not arbitrary objects.
+
+### Platform parity (M4-07)
+
+| Platform | Engine | Offline guarantee | Scope |
+| --- | --- | --- | --- |
+| macOS 11+ | CPU Apple Vision person segmentation (`VNGeneratePersonSegmentationRequest`) | OS framework, no shipped weights | People only, not arbitrary objects |
+| Windows 10/11 | .NET Framework GDI+ (`System.Drawing`): border-connected colour flood-fill from the four corner patches with a 2 px feather and configurable `tolerance` (8..128, default 32) | `csc.exe` + OS GDI+, no model weights, no network | Uniform / studio-like backdrops only; **not** ML person segmentation. Supply a local backend via `PEEKABOO_BGREMOVE_BIN` for general matting |
+| Linux | none bundled | — | Fails with `pack_missing` and a clear hint until a local backend is supplied via `PEEKABOO_BGREMOVE_BIN` |
 
 ## Using the viewer
 
@@ -65,4 +78,9 @@ run in `docs/BENCHMARKS.md`.
 
 - `cargo test -p peekaboo-app --locked` covers protocol parsing, validation,
   backend discovery, progress/metrics, error cleanup, timeout and cancellation.
+- `powershell -File packs\windows-ai-smoke.ps1` (Windows CI) builds and installs
+  the `bgremove` pack through `peekaboo pack install`, asserts `pack status`
+  reports it available, then drives `transparent`, `white` and `black` fills on
+  a deterministic 16×12 PNG fixture (blue border, red centre) and verifies the
+  cutout alpha and preserved foreground pixels.
 - `python3 dev-loop/audit.py` confirms the viewer stays offline and GPU-free.

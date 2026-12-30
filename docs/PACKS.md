@@ -290,6 +290,34 @@ peekaboo pack run ocr --request '{"op":"ocr","path":"photo.jpg"}'
 # MCP tool `ocr` (auto-discovers the installed pack or PEEKABOO_OCR_BIN)
 ```
 
+## Windows local AI parity (M4-07)
+
+| Capability | macOS | Windows 10/11 | Linux |
+| --- | --- | --- | --- |
+| Upscale / denoise / deblur | `packs/upscale/build.sh` — CPU Core Image | `packs/upscale-windows/build.ps1` — offline GDI+ (`System.Drawing`) | none bundled; `PEEKABOO_UPSCALE_BIN` |
+| Background removal | `packs/bgremove/build.sh` — CPU Vision person segmentation | `packs/bgremove-windows/build.ps1` — offline GDI+ border-connected colour segmentation for uniform backdrops | none bundled; `PEEKABOO_BGREMOVE_BIN` |
+
+Both Windows sources are C# 5 compatible and compiled offline with the
+Windows-bundled .NET Framework `csc.exe` (`System.Drawing.dll` and
+`System.Web.Extensions.dll`). Each `build.ps1` computes SHA-256, merges its
+entry into `<packs>/packs.json` (`binary: "peekaboo-upscale.exe"` /
+`"peekaboo-bgremove.exe"`, `platforms: ["windows"]`, `idle_secs: 15`,
+`timeout_secs: 180`, UTF-8 without BOM) and installs it through
+`peekaboo pack install <name> --allow-writes --from-local <built>`. The GUI
+discovers the installed `.exe` from the pack store (or from `PATH`) and the
+`pack status` capability report shows `available: true` for both packs.
+Missing framework or sidecar fails with the structured `pack_missing` error and
+a hint naming `PEEKABOO_UPSCALE_BIN` / `PEEKABOO_BGREMOVE_BIN`; there is no
+silent fallback to a network service.
+
+`powershell -File packs\windows-ai-smoke.ps1` (also run on `windows-latest` in
+`.github/workflows/ci.yml`) builds and installs both packs, asserts `pack status`,
+and drives every enhancement mode and background fill on a deterministic 16×12
+PNG fixture plus the existing-output error contract. Scope limits (algorithmic
+enhancement rather than ML super-resolution; uniform backdrops rather than
+general person matting) are documented in [UPSCALE.md](UPSCALE.md) and
+[BG-REMOVE.md](BG-REMOVE.md).
+
 ## User-supplied local sidecar overrides (M4-08)
 
 Hosts without a packaged sidecar (for example Linux) can point Peekaboo at a local executable through environment variables. Discovery is purely local: the env override first, then the newest pack in the pack store, then `PATH`. No model weights are bundled, downloaded or fetched over the network, and a sidecar that is not configured fails with `pack_missing` (CLI) or an actionable local-backend hint (GUI) that names the variable to set.
@@ -316,8 +344,8 @@ install with SHA-256 verification or `--allow-download` opt-in, idle reaping, no
 | `codec` | standalone `packs/codec` crate: `heifer` 1.9 + `jxl-oxide` 0.12 + `resvg` 0.45 (MIT OR Apache-2.0) + pure-Rust PSD/PSB composite parser, sidecar Apache-2.0 | **HEIC (HEVC) and AVIF (AV1) are patent-encumbered** and `heifer` grants no patent rights; opt-in/internal distribution only. JPEG XL has no known patent pool. |
 | `platform-codec` | system ImageIO (macOS) / Windows WIC + Store extensions, local shims Apache-2.0 | Uses the OS/Store codec licence already accepted by the user; Peekaboo ships no decoder and grants no patent rights. Store extensions are optional and probed at runtime. |
 | `ocr` | Apple Vision (`packs/ocr`) / `Windows.Media.Ocr` (`packs/ocr-windows`), local shims Apache-2.0 | OS framework only, no downloaded model weights, no third-party codec. |
-| `upscale` | macOS CPU Core Image (`packs/upscale`), Apache-2.0 | System framework, no shipped model; `deblur` is a sharpening approximation. |
-| `bgremove` | macOS CPU Vision person segmentation (`packs/bgremove`), Apache-2.0 | System framework, no shipped model; person segmentation only. |
+| `upscale` | macOS CPU Core Image (`packs/upscale`) and Windows GDI+ (`packs/upscale-windows`), Apache-2.0 | System frameworks, no shipped model; algorithmic enhancement, `deblur` is a sharpening approximation. |
+| `bgremove` | macOS CPU Vision person segmentation (`packs/bgremove`) and Windows GDI+ colour segmentation (`packs/bgremove-windows`), Apache-2.0 | System frameworks, no shipped model; macOS person segmentation only, Windows uniform backdrops only. |
 | `retouch` / `agent` | offline line-JSON adapters (`packs/retouch`, `packs/agent`), Apache-2.0 | No model weights, no network client; any local LLM/backend is supplied and licensed by the user. |
 
 ## Verification
