@@ -136,7 +136,10 @@ foreach ($background in @('transparent', 'white', 'black')) {
 }
 
 # Error contract: an existing output is refused without overwriting it.
-$existing = Join-Path $fixtureDir 'denoise.png'
+# Use a dedicated protected file created here rather than an earlier mode's
+# output so a cleanup or quarantine of intermediate PNGs cannot break this check.
+$existing = Join-Path $fixtureDir 'protected.png'
+Copy-Item -LiteralPath $fixture -Destination $existing -Force
 $before = (Get-FileHash -Algorithm SHA256 -LiteralPath $existing).Hash
 $errOut = @((@{
     schema_version = 1; id = 'smoke-error'; op = 'enhance'; mode = 'denoise'
