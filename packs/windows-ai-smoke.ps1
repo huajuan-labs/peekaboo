@@ -136,18 +136,25 @@ foreach ($background in @('transparent', 'white', 'black')) {
 }
 
 # Error contract: an existing output is refused without overwriting it.
-# Use a dedicated protected file created here rather than an earlier mode's
-# output so a cleanup or quarantine of intermediate PNGs cannot break this check.
-$existing = Join-Path $fixtureDir 'protected.png'
-Copy-Item -LiteralPath $fixture -Destination $existing -Force
-$before = (Get-FileHash -Algorithm SHA256 -LiteralPath $existing).Hash
+# Keep this file outside target/ and create it with .NET APIs so CI cleanup or
+# PowerShell path resolution cannot make the protected output disappear.
+$existing = Join-Path $env:TEMP 'peekaboo-smoke-protected.png'
+[System.IO.File]::Copy($fixture, $existing, $true)
+if (-not [System.IO.File]::Exists($existing)) {
+    Write-Error "failed to create protected output at $existing"
+    exit 1
+}
+$before = [System.Convert]::ToBase64String(
+    [System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($existing)))
 $errOut = @((@{
     schema_version = 1; id = 'smoke-error'; op = 'enhance'; mode = 'denoise'
     image = $fixture; output = $existing; scale = 1
 } | ConvertTo-Json -Compress) | & $upscaleExe)
 if ($LASTEXITCODE -eq 0) { Write-Error 'expected non-zero exit on existing output'; exit 1 }
 $err = @($errOut | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.event -eq 'error' })
-if ($err.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $existing).Hash -ne $before) {
+$after = [System.Convert]::ToBase64String(
+    [System.Security.Cryptography.SHA256]::Create().ComputeHash([System.IO.File]::ReadAllBytes($existing)))
+if ($err.Count -ne 1 -or $after -ne $before) {
     Write-Error "error contract failed: $($errOut -join ' ')"
     exit 1
 }
