@@ -8,7 +8,9 @@
 
 #[cfg(target_os = "windows")]
 use std::ffi::OsStr;
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(target_os = "linux")]
+use std::io::Write;
+#[cfg(target_os = "windows")]
 use std::io::{BufRead, BufReader, Write};
 #[cfg(any(target_os = "windows", test))]
 use std::path::Path;
@@ -19,7 +21,7 @@ use std::process::{Command, Stdio};
 #[cfg(target_os = "windows")]
 use std::time::{Duration, Instant};
 
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
+#[cfg(any(target_os = "windows", test))]
 use serde_json::json;
 
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
@@ -66,12 +68,15 @@ pub fn run_print(req: &PrintRequest<'_>) -> PrintOutcome {
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = req;
-        export_print_pdf(req, "当前平台没有打印面板")
+        PrintOutcome {
+            submitted: false,
+            message: Some("当前平台没有打印面板".to_string()),
+        }
     }
 }
 
 /// Build the line-JSON request for the Windows `peekaboo-print` sidecar.
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
+#[cfg(any(target_os = "windows", test))]
 pub fn windows_request_json(req: &PrintRequest<'_>) -> Result<String, String> {
     serde_json::to_string(&json!({
         "schema_version": 1,
@@ -201,7 +206,7 @@ fn windows_print(req: &PrintRequest<'_>) -> PrintOutcome {
 }
 
 /// CLI arguments passed to CUPS `lp` for the given print options.
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
+#[cfg(any(target_os = "linux", test))]
 pub fn lp_args(options: &PrintOptions) -> Vec<String> {
     let mut args = vec!["-n".to_string(), options.copies.to_string()];
     if options.fit {
@@ -265,7 +270,7 @@ fn linux_print(req: &PrintRequest<'_>) -> PrintOutcome {
 }
 
 /// Export a print-ready PDF beside the original user file (new file only).
-#[cfg(any(target_os = "windows", target_os = "linux", test))]
+#[cfg(any(target_os = "windows", test))]
 fn export_print_pdf(req: &PrintRequest<'_>, reason: &str) -> PrintOutcome {
     let options = PrintOptions::from_env(req.width, req.height, req.fit);
     let (rgb, width, height) = match load_rgb_for_print(req.path) {

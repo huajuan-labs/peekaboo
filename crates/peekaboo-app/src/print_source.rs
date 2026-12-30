@@ -26,6 +26,7 @@ pub struct PrintRequest<'a> {
     /// Original user file: fallback PDF exports go beside this, never beside a cache proxy.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub original_path: &'a Path,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub title: &'a str,
     pub width: u32,
     pub height: u32,
