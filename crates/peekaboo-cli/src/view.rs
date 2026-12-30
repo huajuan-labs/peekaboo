@@ -66,6 +66,7 @@ pub fn run_view(
     control_stdio: bool,
     allow_ui_control: bool,
     compare: &ViewCompare<'_>,
+    rendering_intent: Option<&str>,
 ) -> Result<ViewOutput, Box<dyn Error>> {
     if !path.exists() {
         return Err(CliError::boxed(
@@ -90,6 +91,9 @@ pub fn run_view(
     }
     if compare.diff {
         cmd.arg("--diff");
+    }
+    if let Some(intent) = rendering_intent {
+        cmd.args(["--rendering-intent", intent]);
     }
     // Control channel (VIEW-05): the GUI speaks line-JSON on stdio, so the CLI
     // inherits the handles and waits instead of capturing output for its own
@@ -169,6 +173,7 @@ mod tests {
             false,
             false,
             &ViewCompare::default(),
+            None,
         )
         .unwrap_err();
         let json = structured_json(&*err);
@@ -217,7 +222,7 @@ mod tests {
         let previous = std::env::var_os("PEEKABOO_GUI");
         // SAFETY: serialized by ENV_LOCK and restored before returning.
         unsafe { std::env::set_var("PEEKABOO_GUI", &stub) };
-        let result = run_view(&input, None, false, false, &ViewCompare::default());
+        let result = run_view(&input, None, false, false, &ViewCompare::default(), None);
         // SAFETY: same ENV_LOCK guard still held; previous environment restored.
         unsafe {
             match previous {

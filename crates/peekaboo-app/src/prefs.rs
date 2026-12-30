@@ -40,6 +40,8 @@ pub const WORKSPACE_TOKENS: &[&str] = &["simple", "browse", "wall"];
 pub const APPEARANCE_TOKENS: &[&str] = &["system", "light", "dark"];
 /// Stable on-disk tokens for [`crate::print_layout::LayoutPreset`] (PRINT-03).
 pub const PRINT_LAYOUT_TOKENS: &[&str] = &["1-up", "2-up", "4-up", "3x3"];
+/// Stable on-disk tokens for ICC rendering intent (M3-11).
+pub const RENDERING_INTENT_TOKENS: &[&str] = &["relative-colorimetric", "perceptual"];
 /// Maximum number of recent files/folders kept in preferences (OPEN-03).
 pub const MAX_RECENT: usize = 12;
 /// Default exponential zoom step in percent (125 = 1.25×, ZOOM-01).
@@ -190,6 +192,9 @@ pub struct Preferences {
     pub always_apply_color: Option<bool>,
     /// Opt-in PQ/HLG → SDR tone map in the derived tile pass (M3-10).
     pub hdr_tone_map: Option<bool>,
+    /// ICC rendering intent of the display colour pass (M3-11):
+    /// `relative-colorimetric` (default) or `perceptual`.
+    pub rendering_intent: Option<String>,
     /// One-click low-data preset: disables layered neighbour prefetch (M1-34).
     pub low_data: Option<bool>,
     /// Chrome appearance override (UX-05); `None` means follow the OS.
@@ -331,6 +336,14 @@ impl Preferences {
         self.zoom_min_pct = Some(min_pct);
         self.zoom_max_pct = Some(max_pct);
         true
+    }
+
+    /// Resolves the persisted ICC rendering intent, defaulting to relative colorimetric.
+    pub fn color_rendering_intent(&self) -> peekaboo_core::RenderingIntent {
+        self.rendering_intent
+            .as_deref()
+            .and_then(peekaboo_core::RenderingIntent::parse)
+            .unwrap_or_default()
     }
 
     /// Clears the persisted view preferences (strip visibility and position, wheel
@@ -525,6 +538,13 @@ impl Preferences {
         }
         if let Some(value) = self.hdr_tone_map {
             fields.push(format!("\"hdr_tone_map\": {value}"));
+        }
+        if let Some(value) = self
+            .rendering_intent
+            .as_deref()
+            .and_then(|v| peekaboo_core::RenderingIntent::parse(v).map(|_| v))
+        {
+            fields.push(format!("\"rendering_intent\": {}", json_string(value)));
         }
         if let Some(value) = self.low_data {
             fields.push(format!("\"low_data\": {value}"));
@@ -853,6 +873,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "hdr_tone_map" => reader
                     .parse_bool()
                     .map(|value| prefs.hdr_tone_map = Some(value)),
+                "rendering_intent" => reader
+                    .parse_token(RENDERING_INTENT_TOKENS, "rendering_intent")
+                    .map(|value| prefs.rendering_intent = Some(value)),
                 "low_data" => reader
                     .parse_bool()
                     .map(|value| prefs.low_data = Some(value)),
@@ -949,6 +972,7 @@ fn is_known_key(key: &str) -> bool {
             | "clear_tiles_on_exit"
             | "always_apply_color"
             | "hdr_tone_map"
+            | "rendering_intent"
             | "low_data"
             | "appearance"
             | "slideshow_interval_secs"
@@ -1399,6 +1423,7 @@ mod tests {
             clear_tiles_on_exit: Some(true),
             always_apply_color: Some(true),
             hdr_tone_map: Some(true),
+            rendering_intent: Some("perceptual".to_string()),
             low_data: Some(true),
             appearance: Some("light".to_string()),
             slideshow_interval_secs: Some(8),

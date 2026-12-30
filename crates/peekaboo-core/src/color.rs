@@ -13,6 +13,7 @@ use std::path::Path;
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 
+use crate::display_color::{RenderingIntent, perceptual_gamut_map};
 use crate::info_schema::ColorInfoV1;
 use crate::scan::L1_HEADER_BYTES;
 
@@ -135,8 +136,22 @@ impl SrgbTransform {
         }
     }
 
-    /// Normalises one RGBA8 pixel triple in place, leaving alpha untouched.
+    /// Normalises one RGBA8 pixel triple in place, leaving alpha untouched, using the
+    /// default relative-colorimetric rendering intent.
     pub fn convert_rgba8(&self, r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+        self.convert_rgba8_with_intent(r, g, b, RenderingIntent::RelativeColorimetric)
+    }
+
+    /// Normalises one RGBA8 pixel triple with an explicit ICC rendering intent (M3-11).
+    /// Relative colorimetric preserves the pre-M3-11 output byte for byte; perceptual
+    /// applies the shared saturation-weighted soft gamut shoulder before sRGB encoding.
+    pub fn convert_rgba8_with_intent(
+        &self,
+        r: u8,
+        g: u8,
+        b: u8,
+        intent: RenderingIntent,
+    ) -> (u8, u8, u8) {
         if self.color_unmanaged {
             return (r, g, b);
         }
@@ -149,6 +164,10 @@ impl SrgbTransform {
             matrix[1][0] * lin[0] + matrix[1][1] * lin[1] + matrix[1][2] * lin[2],
             matrix[2][0] * lin[0] + matrix[2][1] * lin[1] + matrix[2][2] * lin[2],
         ];
+        let out = match intent {
+            RenderingIntent::RelativeColorimetric => out,
+            RenderingIntent::Perceptual => perceptual_gamut_map(out),
+        };
         (
             encode_srgb(out[0]),
             encode_srgb(out[1]),

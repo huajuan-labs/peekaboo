@@ -77,7 +77,7 @@ The most valuable idea in this document is not a feature, it is a shape: **the v
 - `viewport.center_x / center_y` are floats clamped to the image bounds. `scale` is **device pixels per source pixel**, so 1:1 on a 2× display is `2.0`; `fit` is not a magic scale but the absence of a custom one (`"fit": true` may be added as an additive field).
 - `rotation_deg` is restricted to `0 | 90 | 180 | 270`.
 - Every object carries `schema_version`; field names are stable and changes are additive within a minor version, like the rest of the JSON contract.
-- **Reading is free; changing the view is opt-in.** `get_view_state` is read-only. `set_view_state` / `set_selection` change UI state only — they never write to the image file — but they still require an explicit flag (working name `--allow-ui-control`), in the same spirit as `--allow-writes`.
+- **Reading is free; changing the view is opt-in.** `get_view_state` / `get_view_settings` are read-only. `set_view_state` / `set_selection` / `set_view_settings` change UI state only — they never write to the image file — but they still require an explicit flag (working name `--allow-ui-control`), in the same spirit as `--allow-writes`. `set_view_settings` accepts `rendering_intent` (`relative-colorimetric` default or `perceptual`), `always_apply_color` and `hdr_tone_map`; the intent is part of the derived display tile cache key (M3-11).
 - **Determinism.** The same state object must produce the same rendered frame, so a view state can be used as a test fixture and as a regression anchor.
 
 ### 4.3 Transport (decision required in `VIEW-05`)

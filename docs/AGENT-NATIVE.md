@@ -32,10 +32,10 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `formats` | yes | built-in and optional format capability report for the host platform (`core::format_capabilities`) |
 | `budget` | yes | enforced memory caps for `lean` / `default` / `roomy` |
 | `compare_images` | yes | metadata differences + pixel diff (`changed_bbox` in `pixels` gives the absolute source-pixel bounding box of differing pixels, `null` when identical or dimensions differ) when dimensions match; optional `region` (`{x,y,w,h}`) scopes the diff and `profile` picks limits (`core::compare_images_region_with_profile`) |
-| `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache; optional `region` must contain the point, `profile` and `color_space` (`raw` default / `srgb`) optional (`core::pick_color_region_with_color_space`) |
+| `pick_color` | yes | one pixel as RGBA + `#rrggbb` through the tile cache; optional `region` must contain the point, `profile`, `color_space` (`raw` default / `srgb`) and `rendering_intent` (`relative-colorimetric` default / `perceptual`) optional (`core::pick_color_region_with_color_space_and_intent`) |
 | `inspect` | yes | magnifier / pixel-grid / channel-view equivalent (VIEW-02): samples the grid around `x`,`y` (`size` 1..=33, default 15) with optional `channel` (`rgb` / `r` / `g` / `b` / `a` / `luma`), `region` and `profile`; returns the centre pixel RGBA + `#rrggbb` + isolated value and row-major isolated `pixels` (`core::inspect_grid_from_file`) |
 | `exif` | yes | EXIF entries from JPEG APP1 header without pixel decode; empty `entries` when absent/non-JPEG (`core::read_exif`) |
-| `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile`/`color_space` (`core::histogram_file_region_with_color_space`) |
+| `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile`/`color_space`/`rendering_intent` (`core::histogram_file_region_with_color_space_and_intent`) |
 | `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed, and is omitted from `tools/list` and refused with `pack_quarantined` while crash-loop quarantine is active |
 | `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
 | `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
@@ -62,9 +62,13 @@ one canonical header-only object defined in `peekaboo-core::info_schema`
 hdr, transfer, bits_per_channel}`, `alpha`, `frames {count, loop}`, `dpi`, `exif` subset and
 `fingerprint {size, mtime_ns}`. The `color` block is populated from header-only ICC metadata
 (PNG `iCCP` / JPEG `APP2`, ICC v2 `desc` and v4 `mluc`), with `null` fields when untagged or
-absent (M3-04). `pick_color` and `histogram` accept `color_space: "raw" | "srgb"`; `srgb`
+absent (M3-04). `pick_color` and `histogram` accept `color_space: "raw" | "srgb"` and `rendering_intent:
+"relative-colorimetric" | "perceptual"` (default relative colorimetric, reported as
+`rendering_intent` in the result); `srgb`
 normalises matrix + TRC profiles (sRGB, Display P3, Adobe RGB) and sets `color_unmanaged: true`
-on unsupported profiles instead of returning wrong numbers. The full field table and JSON
+on unsupported profiles instead of returning wrong numbers. Perceptual intent applies the
+shared saturation-weighted soft gamut shoulder (M3-11); relative colorimetric preserves
+the previous numeric output byte for byte. The full field table and JSON
 example are in [CLI.md](CLI.md#image-info-schema-v1);
 `crates/peekaboo-cli/tests/info_schema_parity.rs` fails on any key or value drift between CLI,
 MCP and index L1.
@@ -134,7 +138,9 @@ To share the *view* with a human, run the viewer with the stdio control channel 
 - `{"id":2,"method":"get_view_state"}` → the shared view-state object (`schema_version`, `path`, `image {width,height,orientation}`, `viewport {center_x,center_y,scale,rotation_deg,fit}`, `selection {x,y,w,h}|null`, `display {canvas_px,device_pixel_ratio}`), all in source-image pixels after EXIF orientation normalisation (see [VIEWING.md §4](VIEWING.md)). `scale` is device pixels per source pixel (1:1 on a 2× display is `2.0`); `fit: true` marks the fit-to-window zoom.
 - `{"id":3,"method":"set_view_state","params":{…ViewState…}}` moves the window (zoom, centre, rotation, optional selection). Requires `--allow-ui-control`; it never writes to the image file. Errors use stable codes: `permission_denied`, `no_image_open`, `invalid_argument`, `invalid_request`, `unknown_method`. A request whose `scale` falls outside the configured zoom range is rejected, never silently rescaled, so get → set → get round-trips are stable.
 - `{"id":4,"method":"set_selection","params":{"x":..,"y":..,"w":..,"h":..}}` sets the shared selection (`null` clears it); out-of-bounds rects are structured `invalid_argument` errors, never clamped. A selection drawn by the human (crop drag) is readable by the agent and vice versa.
-- `{"id":5,"method":"shutdown"}` → reply then the app quits cleanly.
+- `{"id":5,"method":"get_view_settings"}` → `{"display_profile": "srgb"|"display-p3"|"adobe-rgb", "always_apply_color": bool, "hdr_tone_map": bool, "rendering_intent": "relative-colorimetric"|"perceptual"}` (M3-11); read-only.
+- `{"id":6,"method":"set_view_settings","params":{"rendering_intent": "perceptual"}}` changes display colour view settings (`rendering_intent`, `always_apply_color`, `hdr_tone_map`); requires `--allow-ui-control`, never writes the image file, and invalidates only derived display tiles via `pass_hash()`.
+- `{"id":7,"method":"shutdown"}` → reply then the app quits cleanly.
 
 Because image/EXIF/histogram work starts asynchronously after the window exists (M1-23), poll `get_view_state` until `image` is non-null before `set_*` calls; until then they fail with `no_image_open`. Errors arrive as `{"id":…,"error":{"code":…,"message":…},"is_error":true}`.
 

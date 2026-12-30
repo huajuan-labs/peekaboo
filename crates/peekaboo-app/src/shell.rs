@@ -328,6 +328,7 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
         control_stdio,
         allow_ui_control,
         compare,
+        rendering_intent,
     } = args;
     let mut state = ShellState::new(profile);
     state.set_compare_config(CompareConfig {
@@ -358,6 +359,8 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
     let initial_prefs = loaded_prefs.prefs;
     state.always_apply_color = initial_prefs.always_apply_color.unwrap_or(false);
     state.hdr_tone_map = initial_prefs.hdr_tone_map.unwrap_or(false);
+    state.rendering_intent =
+        rendering_intent.unwrap_or_else(|| initial_prefs.color_rendering_intent());
     state.low_data = initial_prefs.low_data.unwrap_or(false);
     let saved_bounds = resolved.window_bounds;
     let open_settings = view.open_settings;
@@ -6791,6 +6794,20 @@ impl ShellView {
                             this.state.refresh_display_color(None, Some(next));
                             if let Err(err) = this.prefs.save() {
                                 eprintln!("peekaboo-gui: could not save HDR preference: {err}");
+                            }
+                            cx.notify();
+                        },
+                    ),
+                    self.settings_choice_group(
+                        "settings-rendering-intent",
+                        &settings::RENDERING_INTENTS,
+                        self.state.rendering_intent,
+                        cx,
+                        |this, intent, _window, cx| {
+                            this.prefs.rendering_intent = Some(intent.as_str().to_string());
+                            this.state.set_rendering_intent(intent);
+                            if let Err(err) = this.prefs.save() {
+                                eprintln!("peekaboo-gui: could not save rendering intent: {err}");
                             }
                             cx.notify();
                         },

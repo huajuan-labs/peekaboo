@@ -16,6 +16,7 @@ use crate::ImageInfo;
 use crate::Profile;
 use crate::color::{ColorSpace, SrgbTransform, read_header};
 use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited, inspect_limited};
+use crate::display_color::RenderingIntent;
 use crate::quota::QuotaManager;
 use crate::region::{Region, RegionError};
 use crate::streaming::RowStream;
@@ -418,10 +419,11 @@ fn sample_from_rgba_pixel(
     region: Region,
     color_space: &ColorSpace,
     transform: Option<&SrgbTransform>,
+    intent: RenderingIntent,
 ) -> ColorSample {
     let (r, g, b, a) = (px[0], px[1], px[2], px[3]);
     let (r, g, b) = match transform {
-        Some(t) => t.convert_rgba8(r, g, b),
+        Some(t) => t.convert_rgba8_with_intent(r, g, b, intent),
         None => (r, g, b),
     };
     ColorSample {
@@ -479,7 +481,28 @@ pub fn pick_color_region_with_color_space(
     profile: Profile,
     color_space: ColorSpace,
 ) -> Result<ColorSample, Box<dyn Error>> {
-    pick_color_region_with_quota_and_color_space(
+    pick_color_region_with_color_space_and_intent(
+        path,
+        x,
+        y,
+        region,
+        profile,
+        color_space,
+        RenderingIntent::RelativeColorimetric,
+    )
+}
+
+/// [`pick_color_region_with_color_space`] with an explicit ICC rendering intent (M3-11).
+pub fn pick_color_region_with_color_space_and_intent(
+    path: &Path,
+    x: u32,
+    y: u32,
+    region: Option<Region>,
+    profile: Profile,
+    color_space: ColorSpace,
+    intent: RenderingIntent,
+) -> Result<ColorSample, Box<dyn Error>> {
+    pick_color_region_with_quota_and_color_space_and_intent(
         path,
         x,
         y,
@@ -487,6 +510,7 @@ pub fn pick_color_region_with_color_space(
         DecodeLimits::for_profile(profile),
         &QuotaManager::new(profile),
         color_space,
+        intent,
     )
     .map_err(|e| ProfileError::wrap(profile, e))
 }
@@ -512,6 +536,30 @@ pub fn pick_color_region_with_quota_and_color_space(
     limits: DecodeLimits,
     quota: &QuotaManager,
     color_space: ColorSpace,
+) -> Result<ColorSample, Box<dyn Error>> {
+    pick_color_region_with_quota_and_color_space_and_intent(
+        path,
+        x,
+        y,
+        region,
+        limits,
+        quota,
+        color_space,
+        RenderingIntent::RelativeColorimetric,
+    )
+}
+
+/// [`pick_color_region_with_quota_and_color_space`] with an explicit rendering intent (M3-11).
+#[allow(clippy::too_many_arguments)]
+pub fn pick_color_region_with_quota_and_color_space_and_intent(
+    path: &Path,
+    x: u32,
+    y: u32,
+    region: Option<Region>,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+    color_space: ColorSpace,
+    intent: RenderingIntent,
 ) -> Result<ColorSample, Box<dyn Error>> {
     let transform = match color_space {
         ColorSpace::Raw => None,
@@ -561,6 +609,7 @@ pub fn pick_color_region_with_quota_and_color_space(
             eff,
             &color_space,
             transform.as_ref(),
+            intent,
         ));
     }
 
@@ -574,6 +623,7 @@ pub fn pick_color_region_with_quota_and_color_space(
         eff,
         &color_space,
         transform.as_ref(),
+        intent,
     ))
 }
 
