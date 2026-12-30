@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "source": "docs/BENCHMARKS.md §Regression gates (ceilings)",
-  "notes": "Per-platform CI ceilings for the median peak RSS of CLI commands, release binary sizes (M1-33) and GUI peak footprint / working set on a generated prepared directory (INF-07). They allow for runner/allocator variance above the macOS reference-machine gates while still catching large regressions. A version that exceeds one must either fix it or record the miss in docs/BENCHMARKS.md before shipping.",
+  "source": "docs/BENCHMARKS.md \u00a7Regression gates (ceilings); docs/adr/0003-gui-binary-size-budget.md",
+  "notes": "Per-platform CI ceilings for the median peak RSS of CLI commands, release binary sizes (M1-33) and GUI peak footprint / working set on a generated prepared directory (INF-07). They allow for runner/allocator variance above the macOS reference-machine gates while still catching large regressions. A version that exceeds one must either fix it or record the miss in docs/BENCHMARKS.md before shipping. The peekaboo-gui ceilings are the re-baselined product target from ADR 0003 (Windows 8.0, Darwin 6.5, Linux 15.0 MiB).",
   "gui_footprint_mb": {
     "Darwin": 240.0,
     "Linux": 240.0,
@@ -29,7 +29,10 @@
       "id": "info_1024_png",
       "label": "info on 1024x1024 PNG",
       "fixture": "1024.png",
-      "args": ["info", "{fixture}"],
+      "args": [
+        "info",
+        "{fixture}"
+      ],
       "peak_rss_mb": {
         "Darwin": 6.0,
         "Linux": 12.0,
@@ -40,7 +43,9 @@
       "id": "budget",
       "label": "budget",
       "fixture": null,
-      "args": ["budget"],
+      "args": [
+        "budget"
+      ],
       "peak_rss_mb": {
         "Darwin": 6.0,
         "Linux": 12.0,
