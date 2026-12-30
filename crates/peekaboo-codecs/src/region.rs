@@ -259,7 +259,13 @@ fn join_reader<R: Send + Default + 'static>(reader: Option<JoinHandle<R>>) -> R 
 /// Performs the FMT-02 capability handshake on `backend`. Older shims that only
 /// answer `ping` degrade to a handshake with region/scaled/tile streaming disabled.
 pub fn handshake(backend: &Backend) -> Result<Capabilities, CodecHostError> {
-    let reply = request_one_line(backend, &json!({"op": "capabilities"}), PROBE_TIMEOUT)
+    // A loaded CI runner can miss the first short-lived probe process even within
+    // PROBE_TIMEOUT; retry the capabilities request once before falling back to
+    // the legacy `ping` handshake so transient spawn/scheduling races do not
+    // surface as a codec error.
+    let caps = json!({"op": "capabilities"});
+    let reply = request_one_line(backend, &caps, PROBE_TIMEOUT)
+        .or_else(|_| request_one_line(backend, &caps, PROBE_TIMEOUT))
         .or_else(|_| request_one_line(backend, &json!({"op": "ping"}), PROBE_TIMEOUT))?;
     let formats = reply
         .get("formats")
