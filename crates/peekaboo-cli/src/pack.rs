@@ -242,6 +242,21 @@ pub fn run_pack(command: PackCommand, compact: bool) -> Result<(), Box<dyn Error
                     ));
                 }
             }
+            let packs: Vec<Value> = packs
+                .into_iter()
+                .map(|pack| {
+                    let mut value = serde_json::to_value(pack)?;
+                    if let Some(name) = value.get("name").and_then(|v| v.as_str()) {
+                        let formats = peekaboo_core::formats_for_pack(name);
+                        if !formats.is_empty()
+                            && let Some(obj) = value.as_object_mut()
+                        {
+                            obj.insert("formats".to_owned(), json!(formats));
+                        }
+                    }
+                    Ok(value)
+                })
+                .collect::<Result<Vec<_>, serde_json::Error>>()?;
             emit(
                 &json!({
                     "root": store.root().display().to_string(),

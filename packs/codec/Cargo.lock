@@ -321,6 +321,7 @@ dependencies = [
 name = "peekaboo-codec"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "heifer",
  "jxl-oxide",
  "png",

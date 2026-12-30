@@ -676,10 +676,25 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             emit(&info, pretty && !compact);
         }
         Command::Formats { pretty } => {
+            // Runtime capability report: reflect installed/available packs without invoking them.
+            let available_packs = peekaboo_packs::PackStore::default_root()
+                .ok()
+                .map(|root| {
+                    let manifest = peekaboo_packs::PackStore::default_manifest(&root);
+                    let store = peekaboo_packs::PackStore::new(root, manifest);
+                    store
+                        .list()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|pack| pack.available)
+                        .map(|pack| pack.name)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
             emit(
                 &json!({
                     "platform": std::env::consts::OS,
-                    "formats": peekaboo_core::format_capabilities(),
+                    "formats": peekaboo_core::format_capabilities_for_packs(&available_packs),
                 }),
                 pretty && !compact,
             );

@@ -72,7 +72,7 @@ Defined once in `peekaboo-core::info_schema` (`IMAGE_INFO_SCHEMA_NAME = "peekabo
 
 **Versioning rule:** adding fields bumps the minor version (`1.1`, `1.2`, …); removing or renaming fields bumps the major version (`2.0`) and is recorded in [CHANGELOG.md](../CHANGELOG.md). Field names are stable within a major version. The `color` block is part of v1; its ICC/HDR fields are populated from the bounded header buffer and remain `null` when the property is absent.
 
-Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Other formats fail with `decode_error`; files recognised as an optional format family fail with `unsupported_format` (see [`peekaboo formats`](#peekaboo-formats---pretty)).
+Supported formats today: **PNG and JPEG** (Cargo features `png` and `jpeg`; default features are off). Other formats fail with `decode_error`; files recognised as an optional format family (HEIC, AVIF, JPEG XL, PSD/PSB, RAW) fail with `unsupported_format` (see [`peekaboo formats`](#peekaboo-formats---pretty)).
 
 Optional codec host route (M3-05): before dispatching, the CLI checks whether an
 image argument is an optional format family supported by a locally installed codec
@@ -90,7 +90,7 @@ is downloaded. See [CODECS.md](CODECS.md).
 
 ### `peekaboo formats [--pretty]`
 
-Reports the built-in and optional image format families with their decoder route and availability. No pixel data is decoded and no OS codec or pack is invoked — `available` is a build-time fact.
+Reports the built-in and optional image format families with their decoder route and availability. No pixel data is decoded and no OS codec or pack is invoked; `available` reflects the local pack store as a runtime capability report (FMT-05): a family provided by an installed available pack reads `decoder: "pack"`, `available: true` with no hint, while without the pack it reads `decoder: "optional"`, `available: false` with an install hint.
 
 ```json
 {
@@ -107,10 +107,10 @@ Reports the built-in and optional image format families with their decoder route
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `platform` | string | `std::env::consts::OS` (`windows`, `macos`, `linux`) |
-| `formats[].format` | string | family name: `JPEG`, `PNG`, `HEIC`, `AVIF`, `JPEG XL`, `RAW` |
+| `formats[].format` | string | family name: `JPEG`, `PNG`, `HEIC`, `AVIF`, `JPEG XL`, `PSD/PSB`, `RAW` |
 | `formats[].extensions` | array | lowercase extensions without the dot |
-| `formats[].decoder` | string | `builtin` or `optional` (OS codec or sidecar pack) |
-| `formats[].available` | bool | whether this build can decode the format right now |
+| `formats[].decoder` | string | `builtin`, `optional` (OS codec or sidecar pack not installed), or `pack` (provided by an installed available pack) |
+| `formats[].available` | bool | whether this build can decode the format right now (including installed packs) |
 | `formats[].hint` | string | present only when unavailable: where a decoder can come from |
 
 Files in an optional family are detected by magic bytes and fail with:
@@ -538,7 +538,7 @@ entries gate the pack to `macos` / `windows` / `linux`.
 | Subcommand | Result | Opt-in / errors |
 | --- | --- | --- |
 | `pack list [--manifest PATH]` | `{"root":…,"manifest":…,"packs":[{"name","version","platform","installed","available","quarantined","reason"?,"path","sha256","idle_secs","timeout_secs","downloadable","description"}],"schema_version":1}` | Read-only and offline; never creates the store or downloads |
-| `pack status [NAME] [--manifest PATH]` | `{"root":…,"manifest":…,"platform":<host>,"packs":[<PackStatus>…],"schema_version":1}` | Read-only and offline; reports `available`, `version`, `platform`, `quarantined` and `reason`; `pack_not_found` when `NAME` is undeclared |
+| `pack status [NAME] [--manifest PATH]` | `{"root":…,"manifest":…,"platform":<host>,"packs":[<PackStatus>…],"schema_version":1}` | Read-only and offline; reports `available`, `version`, `platform`, `quarantined`, `reason` and (when the pack provides optional formats) `formats` such as `["HEIC","AVIF","JPEG XL","PSD/PSB"]` for `codec`; `pack_not_found` when `NAME` is undeclared |
 | `pack install <NAME> [--manifest PATH] --allow-writes [--from-local PATH]` | `{"name","version","path","sha256","downloaded","schema_version":1}` (`source` when `--from-local`) | `write_denied` without `--allow-writes`; `pack_not_found` if undeclared; `pack_download_error` on fetch failure; `invalid_argument` for a bad local binary or digest mismatch |
 | `pack run <NAME> --request <JSON> [--manifest PATH] [--allow-download]` | `{"pack","version","downloaded","response":<sidecar JSON>,"schema_version":1}` | `invalid_argument` if `--request` is not a JSON object; `pack_missing` if declared but absent; `pack_digest_mismatch` if installed bytes do not match the pinned SHA-256; `pack_unsupported` on an unsupported host platform; `pack_quarantined` while the crash-loop quarantine is active; `--allow-download` downloads on demand first; `pack_error` on sidecar/protocol failure |
 | `pack remove <NAME> [--manifest PATH] --allow-writes` | `{"name","removed":bool,"schema_version":1}` | `write_denied` without `--allow-writes`; `invalid_argument` for a bad name |
@@ -585,7 +585,7 @@ Inspect, preview and apply opt-in per-user file associations. Windows writes onl
   "launch_command_ok": true,
   "formats": [
     {"format": "JPEG", "extensions": [".jpg", ".jpeg"], "decoder": "builtin", "available": true, "associated": true},
-    {"format": "HEIC", "extensions": [".heic", ".heif"], "decoder": "optional", "available": false, "pack": "codec", "associated": false, "reason": "codec pack 'codec' is not installed (4.36 MiB); install it with `bash packs/codec/build.sh` (explicit, no download)"}
+    {"format": "HEIC", "extensions": [".heic", ".heif"], "decoder": "optional", "available": false, "pack": "codec", "associated": false, "reason": "codec pack 'codec' is not installed (4.42 MiB); install it with `bash packs/codec/build.sh` (explicit, no download)"}
   ],
   "associations": [{"extension": ".jpg", "registered": true}],
   "schema_version": 1

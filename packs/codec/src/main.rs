@@ -1,5 +1,5 @@
-//! Peekaboo codec pack: optional HEIC / AVIF (`heifer`) and JPEG XL (`jxl-oxide`) decoding as
-//! a standalone line-JSON sidecar.
+//! Peekaboo codec pack: optional HEIC / AVIF (`heifer`), JPEG XL (`jxl-oxide`) and
+//! PSD/PSB merged-composite preview decoding as a standalone line-JSON sidecar.
 //!
 //! One JSON object per stdin line, one JSON reply per stdout line (see `docs/PACKS.md`):
 //!
@@ -19,12 +19,16 @@
 //! or `peekaboo-mcp`; it is built and installed as an opt-in local pack by
 //! `packs/codec/build.sh`.
 
+mod psd;
+
 use std::fs;
 use std::io::{BufRead, BufWriter, Cursor, Write};
 use std::path::Path;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+use crate::psd::{decode_psd, parse_header};
 
 const SCHEMA_VERSION: u32 = 1;
 const PACK_NAME: &str = "codec";
@@ -55,6 +59,8 @@ enum Codec {
     Heic,
     Avif,
     Jxl,
+    Psd,
+    Psb,
 }
 
 impl Codec {
@@ -63,14 +69,24 @@ impl Codec {
             Codec::Heic => "HEIC",
             Codec::Avif => "AVIF",
             Codec::Jxl => "JPEG XL",
+            Codec::Psd => "PSD",
+            Codec::Psb => "PSB",
         }
     }
 }
 
-/// Detect the codec family from the first header bytes (ISO-BMFF `ftyp` brands or JPEG XL).
+/// Detect the codec family from the first header bytes (ISO-BMFF `ftyp` brands, JPEG XL
+/// or the `8BPS` Photoshop signature).
 fn detect(bytes: &[u8]) -> Option<Codec> {
     if bytes.starts_with(&JXL_CONTAINER_SIGNATURE) || bytes.starts_with(&[0xFF, 0x0A]) {
         return Some(Codec::Jxl);
+    }
+    if bytes.starts_with(b"8BPS") && bytes.len() >= 6 {
+        return match u16::from_be_bytes([bytes[4], bytes[5]]) {
+            1 => Some(Codec::Psd),
+            2 => Some(Codec::Psb),
+            _ => None,
+        };
     }
     if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
         return None;
@@ -107,6 +123,7 @@ fn detect(bytes: &[u8]) -> Option<Codec> {
 }
 
 /// Decoded pixels ready to be written as an 8-bit PNG.
+#[derive(Debug)]
 struct Decoded {
     width: u32,
     height: u32,
@@ -333,8 +350,8 @@ fn capabilities() -> Value {
         "pong": true,
         "pack": PACK_NAME,
         "version": PACK_VERSION,
-        "formats": ["HEIC", "AVIF", "JPEG XL"],
-        "decoders": ["HEIC", "AVIF", "JPEG XL"],
+        "formats": ["HEIC", "AVIF", "JPEG XL", "PSD", "PSB"],
+        "decoders": ["HEIC", "AVIF", "JPEG XL", "PSD", "PSB"],
         "region_decode": true,
         "scaled_decode": true,
         "tile_stream": true,
@@ -343,7 +360,7 @@ fn capabilities() -> Value {
         "max_output_bytes": DEFAULT_MAX_OUTPUT_BYTES,
         "max_tile_edge": HARD_TILE_EDGE,
         "licence": "Apache-2.0",
-        "patent_note": "HEIC/AVIF are patent-encumbered; heifer grants no patent rights. JPEG XL via jxl-oxide has no known patent pool. No codec code is linked into the viewer.",
+        "patent_note": "HEIC/AVIF are patent-encumbered; heifer grants no patent rights. JPEG XL via jxl-oxide has no known patent pool. PSD/PSB is a pure-Rust merged-composite preview (no layer, text or full PSD editing). No codec code is linked into the viewer.",
     })
 }
 
@@ -384,11 +401,12 @@ fn decode_region_lines(request: &Request) -> Result<Vec<String>, String> {
     }
     let bytes = read_input(Path::new(path))?;
     let codec = detect(&bytes).ok_or_else(|| {
-        "unsupported format: this pack decodes HEIC, AVIF and JPEG XL only".to_owned()
+        "unsupported format: this pack decodes HEIC, AVIF, JPEG XL, PSD and PSB only".to_owned()
     })?;
     let decoded = match codec {
         Codec::Heic | Codec::Avif => decode_heif(&bytes, max_pixels)?,
         Codec::Jxl => decode_jxl(&bytes, max_pixels)?,
+        Codec::Psd | Codec::Psb => decode_psd(&bytes, max_pixels, max_alloc_bytes)?,
     };
     let full_rgba = to_rgba8(&decoded)?;
     if full_rgba.len() as u64 > max_alloc_bytes {
@@ -539,7 +557,7 @@ fn handle(request: &Request) -> Result<Value, String> {
                 .ok_or_else(|| "missing field `path`".to_owned())?;
             let bytes = read_input(Path::new(path))?;
             let codec = detect(&bytes).ok_or_else(|| {
-                "unsupported format: this pack decodes HEIC, AVIF and JPEG XL only".to_owned()
+                "unsupported format: this pack decodes HEIC, AVIF, JPEG XL, PSD and PSB only".to_owned()
             })?;
             let (width, height) = match codec {
                 Codec::Heic | Codec::Avif => {
@@ -552,6 +570,10 @@ fn handle(request: &Request) -> Result<Value, String> {
                         .read(Cursor::new(&bytes))
                         .map_err(|err| format!("jxl-oxide parse failed: {err}"))?;
                     (image.width(), image.height())
+                }
+                Codec::Psd | Codec::Psb => {
+                    let header = parse_header(&bytes)?;
+                    (header.width, header.height)
                 }
             };
             Ok(json!({
@@ -584,11 +606,14 @@ fn handle(request: &Request) -> Result<Value, String> {
             }
             let bytes = read_input(Path::new(path))?;
             let codec = detect(&bytes).ok_or_else(|| {
-                "unsupported format: this pack decodes HEIC, AVIF and JPEG XL only".to_owned()
+                "unsupported format: this pack decodes HEIC, AVIF, JPEG XL, PSD and PSB only".to_owned()
             })?;
             let decoded = match codec {
                 Codec::Heic | Codec::Avif => decode_heif(&bytes, max_pixels)?,
                 Codec::Jxl => decode_jxl(&bytes, max_pixels)?,
+                Codec::Psd | Codec::Psb => {
+                    decode_psd(&bytes, max_pixels, DEFAULT_MAX_ALLOC_BYTES)?
+                }
             };
             let png_bytes = write_png(Path::new(out), &decoded)?;
             Ok(json!({
@@ -691,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_heic_avif_and_jxl_headers() {
+    fn detect_heic_avif_jxl_psd_and_psb_headers() {
         assert_eq!(
             detect(&ftyp(b"heic", &[b"mif1", b"heic"])),
             Some(Codec::Heic)
@@ -705,6 +730,9 @@ mod tests {
         assert_eq!(detect(&container), Some(Codec::Jxl));
         assert_eq!(detect(&[0xFF, 0x0A, 0x00]), Some(Codec::Jxl));
         assert_eq!(detect(&[0xFF, 0xD8, 0xFF, 0xE0]), None);
+        assert_eq!(detect(include_bytes!("../testdata/tiny.psd")), Some(Codec::Psd));
+        assert_eq!(detect(include_bytes!("../testdata/tiny.psb")), Some(Codec::Psb));
+        assert_eq!(detect(b"8BPS\x00\x03"), None);
         assert_eq!(detect(b"not an image at all"), None);
         assert_eq!(detect(&[]), None);
     }
@@ -715,7 +743,7 @@ mod tests {
         assert_eq!(reply["schema_version"], 1);
         assert_eq!(reply["pong"], true);
         assert_eq!(reply["pack"], "codec");
-        assert_eq!(reply["decoders"].as_array().unwrap().len(), 3);
+        assert_eq!(reply["decoders"].as_array().unwrap().len(), 5);
     }
 
     #[test]
@@ -724,7 +752,10 @@ mod tests {
         assert_eq!(reply["schema_version"], 1);
         assert_eq!(reply["pack"], "codec");
         assert_eq!(reply["version"], PACK_VERSION);
-        assert_eq!(reply["formats"], json!(["HEIC", "AVIF", "JPEG XL"]));
+        assert_eq!(
+            reply["formats"],
+            json!(["HEIC", "AVIF", "JPEG XL", "PSD", "PSB"])
+        );
         assert_eq!(reply["region_decode"], true);
         assert_eq!(reply["scaled_decode"], true);
         assert_eq!(reply["tile_stream"], true);
@@ -1001,6 +1032,150 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("must differ"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn assert_rgb_composite(decoded: &Decoded) {
+        assert_eq!(decoded.width, 4);
+        assert_eq!(decoded.height, 3);
+        assert_eq!(decoded.color, png::ColorType::Rgb);
+        assert_eq!(decoded.samples.len(), 4 * 3 * 3);
+        for y in 0..3usize {
+            for x in 0..4usize {
+                let i = (y * 4 + x) * 3;
+                assert_eq!(decoded.samples[i], 20 + x as u8 * 40, "R at {x},{y}");
+                assert_eq!(decoded.samples[i + 1], 30 + y as u8 * 60, "G at {x},{y}");
+                assert_eq!(decoded.samples[i + 2], 200 - x as u8 * 10, "B at {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn psd_fixtures_decode_rgb_raw_rle_zip_and_prediction() {
+        for fixture in [
+            include_bytes!("../testdata/tiny.psd").as_slice(),
+            include_bytes!("../testdata/tiny-zip.psd").as_slice(),
+            include_bytes!("../testdata/tiny-pred.psd").as_slice(),
+        ] {
+            let decoded = decode_psd(fixture, DEFAULT_MAX_PIXELS, DEFAULT_MAX_ALLOC_BYTES).unwrap();
+            assert_rgb_composite(&decoded);
+        }
+    }
+
+    #[test]
+    fn psb_fixtures_decode_16bit_grayscale_and_8bit_rgba_rle() {
+        let gray = decode_psd(
+            include_bytes!("../testdata/tiny.psb"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap();
+        assert_eq!(gray.width, 4);
+        assert_eq!(gray.height, 3);
+        assert_eq!(gray.color, png::ColorType::Grayscale);
+        assert_eq!(gray.samples.len(), 12);
+        for y in 0..3usize {
+            for x in 0..4usize {
+                let expected = ((0x1000 + y * 0x2000 + x * 0x0300) & 0xFFFF) >> 8;
+                assert_eq!(gray.samples[y * 4 + x], expected as u8, "gray at {x},{y}");
+            }
+        }
+
+        let rgba = decode_psd(
+            include_bytes!("../testdata/tiny-rgba.psb"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap();
+        assert_eq!(rgba.color, png::ColorType::Rgba);
+        assert_eq!(rgba.samples.len(), 4 * 3 * 4);
+        for y in 0..3usize {
+            for x in 0..4usize {
+                let i = (y * 4 + x) * 4;
+                assert_eq!(rgba.samples[i], 20 + x as u8 * 40);
+                assert_eq!(rgba.samples[i + 1], 30 + y as u8 * 60);
+                assert_eq!(rgba.samples[i + 2], 200 - x as u8 * 10);
+                assert_eq!(rgba.samples[i + 3], [255, 128, 64, 32][x]);
+            }
+        }
+    }
+
+    #[test]
+    fn psd_unsupported_modes_and_oversized_dimensions_return_structured_errors() {
+        let mode = decode_psd(
+            include_bytes!("../testdata/unsupported-mode.psd"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap_err();
+        assert!(mode.contains("unsupported PSD/PSB colour mode"), "{mode}");
+
+        let limit = decode_psd(
+            include_bytes!("../testdata/oversized.psd"),
+            DEFAULT_MAX_PIXELS,
+            DEFAULT_MAX_ALLOC_BYTES,
+        )
+        .unwrap_err();
+        assert!(limit.contains("above the max_pixels limit"), "{limit}");
+
+        let alloc = decode_psd(
+            include_bytes!("../testdata/tiny.psd"),
+            1000,
+            16,
+        )
+        .unwrap_err();
+        assert!(alloc.contains("max_alloc_bytes"), "{alloc}");
+
+        let truncated = decode_psd(b"8BPS\x00\x01", DEFAULT_MAX_PIXELS, DEFAULT_MAX_ALLOC_BYTES)
+            .unwrap_err();
+        assert!(truncated.contains("truncated"), "{truncated}");
+    }
+
+    #[test]
+    fn psd_protocol_info_decode_and_region_stream_work_end_to_end() {
+        let dir = temp_dir("psd");
+        let src = dir.join("tiny.psd");
+        fs::write(&src, include_bytes!("../testdata/tiny.psd")).unwrap();
+        let path = src.to_string_lossy();
+
+        let info = respond(&json!({"op": "info", "path": path}).to_string());
+        assert_eq!(info["error"], Value::Null);
+        assert_eq!(info["format"], "PSD");
+        assert_eq!(info["width"], 4);
+        assert_eq!(info["height"], 3);
+
+        let out = dir.join("tiny.png");
+        let decoded = respond(
+            &json!({
+                "op": "decode",
+                "path": path,
+                "out": out.to_string_lossy(),
+            })
+            .to_string(),
+        );
+        assert_eq!(decoded["error"], Value::Null, "{decoded}");
+        assert_eq!(decoded["format"], "PSD");
+        assert_eq!(decoded["color_type"], "rgb");
+        let png = fs::read(&out).unwrap();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
+
+        let line = json!({
+            "op": "decode_region",
+            "path": path,
+            "region": {"x": 1, "y": 0, "w": 2, "h": 2},
+            "tile_size": 4,
+        })
+        .to_string();
+        let lines = respond_lines(&line);
+        let done: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+        assert_eq!(done["event"], "done", "{done}");
+        assert_eq!(done["width"], 2);
+        assert_eq!(done["height"], 2);
+        let first: Value = serde_json::from_str(&lines[0]).unwrap();
+        let pixels = base64_decode(first["data"].as_str().unwrap());
+        assert_eq!(pixels.len(), 2 * 2 * 4);
+        assert_eq!(&pixels[..4], &[60, 30, 190, 255]);
+        assert_eq!(&pixels[4..8], &[100, 30, 180, 255]);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

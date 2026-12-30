@@ -95,7 +95,7 @@ cargo build --release
 }
 ```
 
-内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL 和常见相机 RAW 特征，并报告各格式的支持能力状态；HEIC/AVIF/JXL 的像素解码由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07，解码输出为 PNG）。EXIF 方向（1–8）已归一化（M1-20）；内嵌 ICC 配置从文件头解析用于 `color` 元数据、矩阵 + TRC 配置的 `--color-space srgb` 归一化（M3-04），以及按显示器代次标记的生成式显示色彩变换：每块图块只转换一次并写入派生缓存，原始图块与磁盘缓存保持色彩中性（M3-09）；并支持可选的 PQ/HLG → SDR 色调映射（默认关闭，M3-10）；渲染意图仍待完成。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
+内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL、PSD/PSB 和常见相机 RAW 特征，并报告各格式的支持能力状态（含已安装扩展包）；HEIC/AVIF/JXL 像素解码与 PSD/PSB 合成图预览（8/16 位 RGB 与灰度，不含图层编辑）由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07 / FMT-05，解码输出为 PNG）。EXIF 方向（1–8）已归一化（M1-20）；内嵌 ICC 配置从文件头解析用于 `color` 元数据、矩阵 + TRC 配置的 `--color-space srgb` 归一化（M3-04），以及按显示器代次标记的生成式显示色彩变换：每块图块只转换一次并写入派生缓存，原始图块与磁盘缓存保持色彩中性（M3-09）；并支持可选的 PQ/HLG → SDR 色调映射（默认关闭，M3-10）；渲染意图仍待完成。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
 
 macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占用均可按可复现命令测量；数值表、门槛、冲刺目标与优化日志见 [BENCHMARKS.md](docs/BENCHMARKS.md)，v0.1.0 与 v0.2.0 冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json) 与 [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)。
 
@@ -120,7 +120,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 
 ## 已知限制
 
-- **GUI 原图导入状态：** 任意 JPEG/PNG 文件已通过有界导入管线直接打开（M1-18），包含 EXIF 方向归一化与先预览后瓦片；HEIC/HEIF、AVIF、JPEG XL 与 RAW 仍需显式安装本地 `codec` 扩展包或暂不支持，`--cache-dir` 预切瓦片目录仍然可用。详见 [docs/CLI.md](docs/CLI.md)、[docs/CODECS.md](docs/CODECS.md) 与 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ingest-pipeline)。
+- **GUI 原图导入状态：** 任意 JPEG/PNG 文件已通过有界导入管线直接打开（M1-18），包含 EXIF 方向归一化与先预览后瓦片；HEIC/HEIF、AVIF、JPEG XL、PSD/PSB 合成图与 RAW 仍需显式安装本地 `codec` 扩展包或暂不支持，`--cache-dir` 预切瓦片目录仍然可用。详见 [docs/CLI.md](docs/CLI.md)、[docs/CODECS.md](docs/CODECS.md) 与 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#ingest-pipeline)。
 - **平台覆盖：** macOS、Windows 与 Linux（X11/Wayland）的 GPUI 外壳均已可用（M1-16、M1-17），但各平台内存与启动未达标项均如实列于 [BENCHMARKS.md](docs/BENCHMARKS.md)。Windows 精确式触控板捏合走 Ctrl+滚轮子类路径，尚未在实体硬件上确认；Linux 无原生捏合事件，缩放使用 Ctrl+滚轮。
 - **色彩管理：** 已实现仅读文件头的 ICC 元数据解析、矩阵 + TRC 配置（sRGB、Display P3、Adobe RGB）的 sRGB 归一化与显示色彩变换（M3-04、M3-09）；变换按显示器代次写入派生缓存，原始图块与磁盘缓存保持色彩中性。不支持的配置返回 `color_unmanaged: true` 并跳过变换；可选的 PQ/HLG → SDR 色调映射（默认关闭、写入派生缓存）可压缩 HDR 高光，不支持的 HDR 传递函数保持原样，渲染意图仍未完成。
 - **浏览与编辑：** GUI 定位为查看器，编辑为非破坏性并导出副本。缩略图墙、放大镜/小地图、通道视图、A/B 对比与虚拟集合已落地（BRW-01、VIEW-02、VIEW-03、IDX-04）；仍待完成的是幻灯片模式、Windows/Linux 打印、多图打印排版与 ICC 渲染意图处理，已记录在 [ROADMAP.md](ROADMAP.md)。

@@ -1,5 +1,5 @@
 //! Magic-number sniffing and a capability report for formats Peekaboo does not decode
-//! in-process (HEIC, AVIF, JPEG XL and camera RAW).
+//! in-process (HEIC, AVIF, JPEG XL, PSD/PSB and camera RAW).
 //!
 //! `peekaboo-core` decodes JPEG and PNG with its built-in decoders. Files from the optional
 //! format families are recognised here from their header bytes so that every decode entry
@@ -32,17 +32,17 @@ macro_rules! codec_pack_install {
     };
 }
 
-/// Optional pack that supplies HEIC, AVIF and JPEG XL (FMT-01).
+/// Optional pack that supplies HEIC, AVIF, JPEG XL and PSD/PSB (FMT-01 / FMT-05).
 pub const CODEC_PACK: &str = "codec";
 /// Measured size of the complete `codec` pack (release sidecar, macOS arm64, FMT-01).
-pub const CODEC_PACK_SIZE: &str = "4.36 MiB";
+pub const CODEC_PACK_SIZE: &str = "4.42 MiB";
 /// The single local install command for the `codec` pack on this host.
 pub const CODEC_PACK_INSTALL: &str = codec_pack_install!();
 
 /// Optional pack that provides a format family named in [`format_capabilities`].
 pub fn pack_for_format(format: &str) -> Option<&'static str> {
     match format {
-        "HEIC" | "AVIF" | "JPEG XL" => Some(CODEC_PACK),
+        "HEIC" | "AVIF" | "JPEG XL" | "PSD/PSB" => Some(CODEC_PACK),
         "RAW" => Some("raw"),
         _ => None,
     }
@@ -72,6 +72,8 @@ pub enum OptionalFormat {
     Avif,
     /// JPEG XL (container or naked codestream).
     JpegXl,
+    /// Adobe Photoshop PSD / PSB merged composite preview (FMT-05).
+    Psd,
     /// Camera RAW containers (CR2/CR3, NEF, ARW, DNG, RAF, RW2, ORF, ...).
     Raw,
 }
@@ -83,6 +85,7 @@ impl OptionalFormat {
             OptionalFormat::Heic => "HEIC",
             OptionalFormat::Avif => "AVIF",
             OptionalFormat::JpegXl => "JPEG XL",
+            OptionalFormat::Psd => "PSD/PSB",
             OptionalFormat::Raw => "RAW",
         }
     }
@@ -92,19 +95,24 @@ impl OptionalFormat {
     pub fn hint(self) -> &'static str {
         match self {
             OptionalFormat::Heic => concat!(
-                "HEIC/HEIF is not decoded by this build; install the optional 'codec' pack (4.36 MiB) with `",
+                "HEIC/HEIF is not decoded by this build; install the optional 'codec' pack (4.42 MiB) with `",
                 codec_pack_install!(),
                 "`, or use an OS codec (macOS ImageIO; Windows HEIF Image Extension + HEVC Video Extensions)"
             ),
             OptionalFormat::Avif => concat!(
-                "AVIF is not decoded by this build; install the optional 'codec' pack (4.36 MiB) with `",
+                "AVIF is not decoded by this build; install the optional 'codec' pack (4.42 MiB) with `",
                 codec_pack_install!(),
                 "`, or use an OS codec (macOS 13+ ImageIO; Windows HEIF Image Extension + AV1 Video Extension)"
             ),
             OptionalFormat::JpegXl => concat!(
-                "JPEG XL is not decoded by this build; install the optional 'codec' pack (4.36 MiB) with `",
+                "JPEG XL is not decoded by this build; install the optional 'codec' pack (4.42 MiB) with `",
                 codec_pack_install!(),
                 "`, or use an OS codec (Windows JPEG XL Image Extension)"
+            ),
+            OptionalFormat::Psd => concat!(
+                "PSD/PSB merged composite preview is not decoded by this build; install the optional 'codec' pack (4.42 MiB) with `",
+                codec_pack_install!(),
+                "` (composite only, 8/16-bit RGB and grayscale; no layer, text or full PSD editing)"
             ),
             OptionalFormat::Raw => {
                 "camera RAW is not decoded by this build; the planned 'raw' pack has no published build yet; use an OS codec (macOS ImageIO; Windows Raw Image Extension) or an external sidecar: LGPL RAW decoders never link into this binary"
@@ -198,6 +206,9 @@ fn is_raw(bytes: &[u8], extension: Option<&str>) -> bool {
 /// Sniff header bytes (and an optional lowercase extension without the dot) for an optional
 /// format family. Returns `None` for formats outside this list (including JPEG and PNG).
 pub fn sniff_format(bytes: &[u8], extension: Option<&str>) -> Option<OptionalFormat> {
+    if bytes.starts_with(b"8BPS") {
+        return Some(OptionalFormat::Psd);
+    }
     if is_jxl(bytes) {
         return Some(OptionalFormat::JpegXl);
     }
@@ -264,25 +275,62 @@ fn optional(format: OptionalFormat, extensions: &'static [&'static str]) -> Form
     }
 }
 
+fn optional_with_packs(
+    format: OptionalFormat,
+    extensions: &'static [&'static str],
+    available_packs: &[String],
+) -> FormatCapability {
+    if pack_for_format(format.name()).is_some_and(|pack| available_packs.iter().any(|p| p == pack))
+    {
+        FormatCapability {
+            format: format.name(),
+            extensions,
+            decoder: "pack",
+            available: true,
+            hint: "",
+        }
+    } else {
+        optional(format, extensions)
+    }
+}
+
 /// Built-in and optional format families with their decoder route and availability.
 ///
-/// `available` is a build-time fact, not a runtime probe: no OS codec or sidecar pack is
-/// invoked here (see `docs/CODECS.md` for the planned platform probe).
+/// With no installed packs, `available` is a build-time fact. Callers that know which packs
+/// are currently available (for example `peekaboo formats` reading the local pack store)
+/// can pass those names to [`format_capabilities_for_packs`] for a runtime capability report.
 pub fn format_capabilities() -> Vec<FormatCapability> {
+    format_capabilities_for_packs(&[])
+}
+
+/// Capability report reflecting a set of currently available runtime packs (FMT-05).
+/// Never invokes a pack or the network: `available_packs` comes from the local pack status.
+pub fn format_capabilities_for_packs(available_packs: &[String]) -> Vec<FormatCapability> {
     vec![
         builtin("JPEG", &["jpg", "jpeg"]),
         builtin("PNG", &["png"]),
-        optional(OptionalFormat::Heic, &["heic", "heif"]),
-        optional(OptionalFormat::Avif, &["avif"]),
-        optional(OptionalFormat::JpegXl, &["jxl"]),
-        optional(
+        optional_with_packs(OptionalFormat::Heic, &["heic", "heif"], available_packs),
+        optional_with_packs(OptionalFormat::Avif, &["avif"], available_packs),
+        optional_with_packs(OptionalFormat::JpegXl, &["jxl"], available_packs),
+        optional_with_packs(OptionalFormat::Psd, &["psd", "psb"], available_packs),
+        optional_with_packs(
             OptionalFormat::Raw,
             &[
                 "3fr", "ari", "arw", "cr2", "cr3", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos",
                 "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
             ],
+            available_packs,
         ),
     ]
+}
+
+/// Format families provided by an available runtime pack, for `peekaboo pack status`.
+pub fn formats_for_pack(pack: &str) -> Vec<&'static str> {
+    format_capabilities_for_packs(&[pack.to_owned()])
+        .into_iter()
+        .filter(|cap| cap.decoder == "pack")
+        .map(|cap| cap.format)
+        .collect()
 }
 
 #[cfg(test)]
@@ -384,19 +432,62 @@ mod tests {
     }
 
     #[test]
+    fn sniff_psd_and_psb_from_the_8bps_signature() {
+        assert_eq!(
+            sniff_format(b"8BPS\x00\x01", Some("psd")),
+            Some(OptionalFormat::Psd)
+        );
+        assert_eq!(
+            sniff_format(b"8BPS\x00\x02", Some("psb")),
+            Some(OptionalFormat::Psd)
+        );
+        assert_eq!(sniff_format(b"8BPS", None), Some(OptionalFormat::Psd));
+        assert_eq!(
+            sniff_format(b"8BPS", Some("png")),
+            Some(OptionalFormat::Psd)
+        );
+    }
+
+    #[test]
     fn capability_report_lists_builtin_and_optional_formats() {
         let caps = format_capabilities();
         let jpeg = caps.iter().find(|c| c.format == "JPEG").unwrap();
         assert!(jpeg.available && jpeg.decoder == "builtin" && jpeg.hint.is_empty());
         let png = caps.iter().find(|c| c.format == "PNG").unwrap();
         assert!(png.available && png.decoder == "builtin");
-        for name in ["HEIC", "AVIF", "JPEG XL", "RAW"] {
+        for name in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "RAW"] {
             let row = caps.iter().find(|c| c.format == name).unwrap();
             assert_eq!(row.decoder, "optional");
             assert!(!row.available);
             assert!(!row.hint.is_empty(), "{name} needs a decoder hint");
             assert!(!row.extensions.is_empty());
         }
+        assert_eq!(
+            caps.iter()
+                .find(|c| c.format == "PSD/PSB")
+                .unwrap()
+                .extensions,
+            &["psd", "psb"]
+        );
+    }
+
+    #[test]
+    fn formats_report_reflects_installed_codec_pack() {
+        let with_pack = format_capabilities_for_packs(&[CODEC_PACK.to_owned()]);
+        for name in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB"] {
+            let row = with_pack.iter().find(|c| c.format == name).unwrap();
+            assert_eq!(row.decoder, "pack", "{name}");
+            assert!(row.available, "{name}");
+            assert!(row.hint.is_empty(), "{name}");
+        }
+        let raw = with_pack.iter().find(|c| c.format == "RAW").unwrap();
+        assert!(!raw.available && raw.decoder == "optional");
+        assert_eq!(
+            formats_for_pack(CODEC_PACK),
+            vec!["HEIC", "AVIF", "JPEG XL", "PSD/PSB"]
+        );
+        assert_eq!(formats_for_pack("raw"), vec!["RAW"]);
+        assert!(formats_for_pack("nonexistent").is_empty());
     }
 
     #[test]
@@ -408,7 +499,7 @@ mod tests {
         ] {
             let hint = format.hint();
             assert!(hint.contains("'codec' pack"), "{hint}");
-            assert!(hint.contains("4.36 MiB"), "{hint}");
+            assert!(hint.contains("4.42 MiB"), "{hint}");
             assert!(hint.contains(codec_pack_install!()), "{hint}");
             assert_eq!(
                 hint.matches(codec_pack_install!()).count(),
@@ -416,6 +507,15 @@ mod tests {
                 "hint must carry exactly one install command: {hint}"
             );
         }
+        let psd = OptionalFormat::Psd.hint();
+        assert!(psd.contains("'codec' pack"), "{psd}");
+        assert!(psd.contains("composite only"), "{psd}");
+        assert!(psd.contains("no layer, text or full PSD editing"), "{psd}");
+        assert_eq!(
+            psd.matches(codec_pack_install!()).count(),
+            1,
+            "hint must carry exactly one install command: {psd}"
+        );
         let raw = OptionalFormat::Raw.hint();
         assert!(raw.contains("'raw' pack"), "{raw}");
         assert!(
@@ -426,7 +526,7 @@ mod tests {
 
     #[test]
     fn pack_reasons_name_pack_size_and_one_command() {
-        for format in ["HEIC", "AVIF", "JPEG XL"] {
+        for format in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB"] {
             let reason = pack_unavailable_reason(format);
             assert!(
                 reason.contains("codec pack 'codec' is not installed"),
@@ -449,5 +549,6 @@ mod tests {
         );
         assert_eq!(pack_for_format("PNG"), None);
         assert_eq!(pack_for_format("HEIC"), Some(CODEC_PACK));
+        assert_eq!(pack_for_format("PSD/PSB"), Some(CODEC_PACK));
     }
 }

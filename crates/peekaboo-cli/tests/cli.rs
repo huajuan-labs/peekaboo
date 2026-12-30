@@ -1398,7 +1398,7 @@ fn formats_report_and_unsupported_format_error() {
         "available formats carry no hint"
     );
     assert_eq!(row("PNG")["available"], true);
-    for name in ["HEIC", "AVIF", "JPEG XL", "RAW"] {
+    for name in ["HEIC", "AVIF", "JPEG XL", "PSD/PSB", "RAW"] {
         let r = row(name);
         assert_eq!(r["decoder"], "optional", "{name}");
         assert_eq!(r["available"], false, "{name}");
@@ -1410,6 +1410,7 @@ fn formats_report_and_unsupported_format_error() {
             "{name} hint must explain the missing decoder"
         );
     }
+    assert_eq!(row("PSD/PSB")["extensions"], json!(["psd", "psb"]));
 
     // A HEIC header must fail with a named structured error, not a generic decode error.
     let mut heic = Vec::new();
@@ -3497,6 +3498,76 @@ fn cli_measure_ruler_palette_stats_and_diff_export() {
         "--force",
     ]);
     assert!(forced.status.success(), "{:?}", forced.stderr);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn formats_and_pack_status_report_psd_psb_capability_with_codec_pack() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-psd-caps-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let packs_dir = dir.join("packs");
+    let manifest = dir.join("packs.json");
+    let binary = b"#!/bin/sh\necho '{}'\n";
+    let installed = packs_dir
+        .join("codec")
+        .join("0.2.0")
+        .join(pack_binary_name("peekaboo-codec"));
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    std::fs::write(&installed, binary).unwrap();
+    let sha = peekaboo_packs::sha256_file(&installed).unwrap();
+    std::fs::write(
+        &manifest,
+        json!({
+            "schema_version": 1,
+            "packs": [{
+                "name": "codec",
+                "version": "0.2.0",
+                "sha256": sha,
+                "binary": pack_binary_name("peekaboo-codec"),
+                "description": "test codec pack"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+    let run = |args: &[&str]| {
+        Command::new(bin)
+            .args(args)
+            .env("PEEKABOO_PACKS_DIR", &packs_dir)
+            .env("PEEKABOO_PACKS_MANIFEST", &manifest)
+            .output()
+            .unwrap()
+    };
+
+    let formats = run(&["formats"]);
+    assert!(formats.status.success(), "stderr: {:?}", formats.stderr);
+    let report: Value = serde_json::from_slice(&formats.stdout).unwrap();
+    let psd = report["formats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["format"] == "PSD/PSB")
+        .unwrap();
+    assert_eq!(psd["decoder"], "pack");
+    assert_eq!(psd["available"], true);
+    assert!(psd.get("hint").is_none(), "{psd}");
+
+    let status = run(&["pack", "status", "--json"]);
+    assert!(status.status.success(), "stderr: {:?}", status.stderr);
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["packs"][0]["available"], true);
+    assert_eq!(
+        status["packs"][0]["formats"],
+        json!(["HEIC", "AVIF", "JPEG XL", "PSD/PSB"])
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

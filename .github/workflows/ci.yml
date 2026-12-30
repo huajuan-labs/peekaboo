@@ -44,6 +44,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      - name: Test optional codec pack (PSD/PSB composite fixtures, FMT-05)
+        run: cargo test --manifest-path packs/codec/Cargo.toml
       - name: Build release
         run: cargo build --release
       - name: Assert release binary size ceilings (M1-33)

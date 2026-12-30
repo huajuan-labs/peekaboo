@@ -718,7 +718,7 @@ mod tests {
         let installed = vec!["codec".to_string()];
         let (available, skipped) = select_formats(&installed);
         let names: Vec<&str> = available.iter().map(|f| f.format).collect();
-        assert_eq!(names, ["JPEG", "PNG", "HEIC", "AVIF", "JPEG XL"]);
+        assert_eq!(names, ["JPEG", "PNG", "HEIC", "AVIF", "JPEG XL", "PSD/PSB"]);
         assert!(skipped.iter().any(|f| f.format == "RAW"));
     }
 
@@ -776,7 +776,7 @@ HKEY_CURRENT_USER\\Software\\Scratch\\.png\\OpenWithProgids
         assert!(available.iter().all(|f| f.available));
         let heic = skipped.iter().find(|f| f.format == "HEIC").unwrap();
         assert_eq!(heic.pack, Some("codec"));
-        assert!(heic.reason.contains("4.36 MiB"), "{}", heic.reason);
+        assert!(heic.reason.contains("4.42 MiB"), "{}", heic.reason);
         assert_eq!(
             heic.reason
                 .matches(peekaboo_core::formats::CODEC_PACK_INSTALL)
