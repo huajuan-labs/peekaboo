@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "mode": "headless-core-zoom-anchored",
+  "path": "headless-core-render",
+  "coalescing": "not-applicable",
+  "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+  "binary": "/Users/wu/my_code/Peekaboo/target/release/examples/bench_headless_frame",
+  "fixture": "/Users/wu/my_code/Peekaboo/.worktrees/bench-07/target/fixtures/prepared50mp",
+  "runs": 3,
+  "secs": 3,
+  "window_bounds": null,
+  "framebuffer": [
+    2880,
+    1712
+  ],
+  "zoom_percent": null,
+  "median_frame_p95_ms": 16.986,
+  "median_frame_p99_ms": 21.38,
+  "hitch_count": 1,
+  "hitch_threshold_ms": 33.0,
+  "total_frames": 917,
+  "total_deferred_frames": 0,
+  "coalesced_fraction": 0.0,
+  "gate_max_frame_p95_ms": 16.0,
+  "gate_pass": false,
+  "runs_detail": [
+    {
+      "frame_max_ms": 79.423,
+      "frame_p50_ms": 11.189,
+      "frame_p95_ms": 16.815,
+      "frame_p99_ms": 20.681,
+      "hitch_count": 1,
+      "max_resident_tiles": 24,
+      "overview_steps": 130,
+      "steps": 305
+    },
+    {
+      "frame_max_ms": 23.453,
+      "frame_p50_ms": 11.19,
+      "frame_p95_ms": 17.189,
+      "frame_p99_ms": 22.372,
+      "hitch_count": 0,
+      "max_resident_tiles": 24,
+      "overview_steps": 129,
+      "steps": 304
+    },
+    {
+      "frame_max_ms": 22.998,
+      "frame_p50_ms": 11.19,
+      "frame_p95_ms": 16.986,
+      "frame_p99_ms": 21.38,
+      "hitch_count": 0,
+      "max_resident_tiles": 24,
+      "overview_steps": 133,
+      "steps": 308
+    }
+  ]
+}

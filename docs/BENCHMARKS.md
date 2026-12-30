@@ -623,6 +623,55 @@ zoom frame p95 miss (20.17 ms, render p95 15.22 ms) are recorded as ADR 0001 / I
 review signals with the per-profile budget above; no compute-shader path is added and ADR
 0002's decision is unchanged.
 
+### BENCH-07 headless pan/zoom coverage and Windows zoom tail budget (2026-12-31)
+
+Linux Xvfb has no display-link / vsync ticks or window-manager visibility events, so
+`benches/frame.py --binary ...` under Xvfb reported `frames: 0` / `uploads: 0`
+(INF-08) rather than a real pan tail. `BENCH-07` adds an **equivalent headless core
+path**: `crates/peekaboo-core/examples/bench_headless_frame.rs` drives the same
+synthetic 300 % pan and anchored zoom sweeps as the GUI `--bench-pan` / `--bench-zoom`
+drivers directly through `PreparedImage::render_dirty`, and `benches/frame.py
+--headless-core` emits the same `frame.py` JSON schema with
+`"path": "headless-core-render"` and `"coalescing": "not-applicable"`. It is a core
+render measurement, **not** a GPUI window measurement; every step repaints the full
+framebuffer with no coalescing, and `hitch_count` counts render steps whose
+step-to-step interval exceeds 33 ms (not display-link intervals). The Linux CI job
+builds the example and runs pan (`--gate`) and zoom (reported) on the deterministic
+50 MP prepared fixture (`8688×5792`); pan p95 is gated at the unchanged ≤ 16 ms.
+
+```bash
+cargo build --release -p peekaboo-core --example bench_headless_frame
+python3 benches/gen_prepared.py --width 8688 --height 5792 --out target/fixtures/prepared50mp
+python3 benches/frame.py --headless-core --mode pan --cache-dir target/fixtures/prepared50mp --runs 3 --secs 3 --gate --out docs/benchmarks/bench-07-headless-pan.json
+python3 benches/frame.py --headless-core --mode zoom --cache-dir target/fixtures/prepared50mp --runs 3 --secs 3 --out docs/benchmarks/bench-07-headless-zoom.json
+```
+
+| Platform / path | Command and fixture | Pan frame p95 / p99, hitches | Zoom frame p95 / p99, hitches | Gate |
+| --- | --- | --- | --- | --- |
+| macOS 27.0.1 M4, headless core (2880×1712, 50 MP) | `python3 benches/frame.py --headless-core --core-example target/release/examples/bench_headless_frame --mode {pan,zoom} --cache-dir target/fixtures/prepared50mp --runs 3 --secs 3 --gate`, host load 1m 4.70, raw [bench-07-headless-pan.json](benchmarks/bench-07-headless-pan.json) / [bench-07-headless-zoom.json](benchmarks/bench-07-headless-zoom.json) | **1.846 / 2.602 ms**, 0 hitches / 6977 steps | **16.986 / 21.380 ms**, 1 hitch / 917 steps (p50 11.190 ms, no coalescing) | Pan `gate_pass: true`; zoom `gate_pass: false` (recorded, not gated on this path) |
+| Windows (`windows-latest`, 108 MP prepared GUI) | `4646d6f`, `python3 benches/large_image.py --gui-binary target\release\peekaboo-gui.exe --runs 3 --secs 3` (CI run `52790791791`, `check (windows-latest)` step `Measure Windows >100 MP first frame, footprint, pan and zoom (BENCH-05)`) | **16.90 / 23.68 ms**, 64 hitches / 267 frames (render p95 9.20 ms, upload p95 7.18 ms, interval p95 42.82 ms) | **20.91 / 27.50 ms**, 65 hitches / 250 frames (render p95 17.79 ms, upload p95 8.52 ms, interval p95 48.25 ms; core zoom render p95 21.131 ms) | Pan `gate_pass: false`; zoom `gate_pass: false` (both recorded, within the ≤ 30 ms CI-runner zoom budget) |
+| Windows (`windows-latest`, 108 MP prepared GUI, historical) | `c8883c9`, `python3 benches/large_image.py --gui-binary target\release\peekaboo-gui.exe --runs 3 --secs 3`, raw [bench-05-windows.json](benchmarks/bench-05-windows.json) | **3.50 / 4.01 ms**, 28 hitches / 329 frames | **25.0 / 25.0 ms**, 9 hitches / 267 frames (render p95 23.01 ms, upload p95 14.98 ms, interval p95 40.65 ms) | Pan `gate_pass: true`; zoom `gate_pass: false` (recorded, within the ≤ 30 ms CI-runner zoom budget) |
+| macOS 27.0.1 M4, 108 MP prepared GUI (reference) | `14e1973`, `benches/large_image.py`, raw [bench-05-large.json](benchmarks/bench-05-large.json) | **5.33 / 6.06 ms**, 0 hitches / 981 frames | **11.94 / 12.69 ms**, 0 hitches / 842 frames | PASS (`gate_pass: true`) |
+
+**Windows zoom tail treatment (explicit ADR amendment, gates unchanged).** The
+`windows-latest` anchored zoom miss (`25.0 ms p95/p99` at `c8883c9`, `20.91 / 27.50 ms`
+at `4646d6f`, both `gate_pass: false`) is caused by shared-runner CPU pacing rather
+than an app regression: the same runner's pan interval p95 is 47.49 ms (`c8883c9`) /
+42.82 ms (`4646d6f`), core zoom render p95 is 16.57 / 21.131 ms, and both pan and
+zoom exceed 16 ms on the heavily loaded `4646d6f` runner while the macOS reference
+run on the same fixture and driver measures 11.94 ms p95 / 12.69 ms p99 zoom with
+0 hitches; a heavily loaded macOS host (load average 56.21, BENCH-06) likewise
+measured 20.17 ms p95 GUI zoom with render p95 15.22 ms. Both Windows CI zoom
+measurements are below the ≤ 30 ms CI-runner regression budget. [ADR 0001 Amendment
+2026-12-31](adr/0001-ui-stack-and-architecture.md#amendment-2026-12-31--shared-runner-zoom-tail-budget-and-headless-coverage-bench-07)
+keeps the ≤ 16 ms product gate on physical reference machines and on 300 % pan,
+defines a ≤ 30 ms p95 **CI-runner regression budget** for `windows-latest` anchored
+zoom alerting, and requires `gate_pass: false` to stay visible in published reports.
+The headless-core zoom miss on macOS (16.986 ms p95 at a full 2880×1712 repaint per
+step with no coalescing) is likewise recorded as a strict-path signal, not hidden;
+the coalesced GUI path on the same host passes at 11.94 ms p95. No gate number was
+silently changed.
+
 ### CI enforcement
 
 The `memory-ceiling` job in `.github/workflows/ci.yml` builds the release CLI and runs `python3 benches/check_ceilings.py --binary target/release/peekaboo[.exe] --runs 5` on Ubuntu, macOS and Windows (INF-08). It asserts the **median** peak RSS reported by `benches/mem.sh` (macOS/Linux) or peak working set reported by `benches/mem.ps1` (Windows) against the per-command ceilings in `benches/ceilings.json`; any breach fails CI. The CI ceilings allow for runner/allocator variance above the reference-machine gates above — they are not new product targets, and they still catch large RSS regressions:

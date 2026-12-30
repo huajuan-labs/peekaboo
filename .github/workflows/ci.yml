@@ -72,6 +72,17 @@ jobs:
       - name: Build headless >100 MP benchmark (BENCH-05)
         if: runner.os == 'Windows'
         run: cargo build --release -p peekaboo-core --example bench_large
+      - name: Build headless core pan/zoom benchmark (BENCH-07)
+        if: runner.os == 'Linux'
+        run: cargo build --release -p peekaboo-core --example bench_headless_frame
+      - name: Measure Linux headless core pan/zoom p95/p99 and hitches on 50 MP (BENCH-07)
+        if: runner.os == 'Linux'
+        run: |
+          python3 benches/gen_prepared.py --width 8688 --height 5792 --out target/fixtures/prepared50mp
+          python3 benches/frame.py --headless-core --mode pan --cache-dir target/fixtures/prepared50mp --runs 3 --secs 3 --gate --out target/fixtures/frame-pan-linux.json
+          python3 benches/frame.py --headless-core --mode zoom --cache-dir target/fixtures/prepared50mp --runs 3 --secs 3 --out target/fixtures/frame-zoom-linux.json
+          cat target/fixtures/frame-pan-linux.json
+          cat target/fixtures/frame-zoom-linux.json
       - name: Measure Windows >100 MP first frame, footprint, pan and zoom (BENCH-05)
         if: runner.os == 'Windows'
         shell: pwsh

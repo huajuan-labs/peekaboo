@@ -307,7 +307,7 @@ def main() -> int:
             for k, v in scenarios.items()
         },
         "baseline_relative_gates": checks,
-        "load_average_1m": os.getloadavg()[0],
+        "load_average_1m": round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else None,
         "external_window_visible_deltas_ms": {
             "idle_over_bare_paired_median": median_diff(scenarios["idle"]["visible_ms_runs"], scenarios["bare_window"]["visible_ms_runs"]),
             "mp50_over_idle_paired_median": median_diff(scenarios["mp50"]["visible_ms_runs"], scenarios["idle"]["visible_ms_runs"]),

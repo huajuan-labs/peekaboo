@@ -12,6 +12,9 @@ Usage:
     python3 benches/frame.py --binary target/release/peekaboo-gui --mode zoom --gate
     python3 benches/frame.py --binary target/release/peekaboo-gui \
         --cache-dir target/fixtures/prepared50mp --secs 3 --runs 5 --gate
+    # Equivalent headless core path for Linux hosts without a display-link/WM:
+    python3 benches/frame.py --headless-core --mode pan \
+        --cache-dir target/fixtures/prepared50mp --secs 3 --runs 3 --gate
 """
 
 import argparse
@@ -51,7 +54,7 @@ def median(values):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, help="path to peekaboo-gui")
+    parser.add_argument("--binary", help="path to peekaboo-gui (optional with --headless-core)")
     parser.add_argument(
         "--mode", choices=["pan", "zoom"], default="pan", help="synthetic interaction (default pan)"
     )
@@ -74,15 +77,26 @@ def main() -> int:
         action="store_true",
         help="A/B baseline: disable frame coalescing via PEEKABOO_NO_FRAME_COALESCE",
     )
+    parser.add_argument(
+        "--headless-core",
+        action="store_true",
+        help="equivalent headless path (BENCH-07): measure core render_dirty without GPUI",
+    )
+    parser.add_argument(
+        "--core-example",
+        help="path to bench_headless_frame (default: target/release/examples/bench_headless_frame)",
+    )
     args = parser.parse_args()
+    if not args.headless_core and not args.binary:
+        parser.error("--binary is required unless --headless-core is set")
     bench_flag = "--bench-pan" if args.mode == "pan" else "--bench-zoom"
     bench_prefix = f"peekaboo-bench-{args.mode} "
     bench_mode = (
         "synthetic-pan-300pct" if args.mode == "pan" else "synthetic-zoom-anchored"
     )
 
-    binary = Path(args.binary).resolve()
-    if not binary.is_file():
+    binary = Path(args.binary).resolve() if args.binary else None
+    if binary is not None and not binary.is_file():
         parser.error(f"binary not found: {binary}")
     if args.runs < 1 or args.secs < 1:
         parser.error("--runs and --secs must be positive")
@@ -101,6 +115,70 @@ def main() -> int:
         cache_dir = Path(args.cache_dir).resolve() if args.cache_dir else tmp_path / "prepared"
         if not args.cache_dir:
             generate_fixture(cache_dir, args.width, args.height)
+
+        if args.headless_core:
+            core = Path(args.core_example).resolve() if args.core_example else (
+                ROOT / "target" / "release" / "examples" / "bench_headless_frame"
+            )
+            if not core.is_file():
+                parser.error(f"headless core example not found: {core}")
+            out_path = tmp_path / "headless-core.json"
+            proc = subprocess.run(
+                [
+                    str(core),
+                    "--cache-dir",
+                    str(cache_dir),
+                    "--mode",
+                    args.mode,
+                    "--secs",
+                    str(args.secs),
+                    "--runs",
+                    str(args.runs),
+                    "--out",
+                    str(out_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=max(60, args.secs * args.runs * 4 + 60),
+            )
+            if proc.returncode != 0:
+                print(
+                    f"bench_headless_frame exited {proc.returncode}: {proc.stderr.strip()}",
+                    file=sys.stderr,
+                )
+                return 1
+            core_report = json.loads(out_path.read_text(encoding="utf-8"))
+            report = {
+                "schema_version": 1,
+                "mode": core_report["mode"],
+                "path": "headless-core-render",
+                "coalescing": "not-applicable",
+                "platform": platform.platform(),
+                "binary": str(core),
+                "fixture": str(cache_dir),
+                "runs": args.runs,
+                "secs": args.secs,
+                "window_bounds": None,
+                "framebuffer": core_report["framebuffer"],
+                "zoom_percent": None,
+                "median_frame_p95_ms": core_report["median_frame_p95_ms"],
+                "median_frame_p99_ms": core_report["median_frame_p99_ms"],
+                "hitch_count": core_report["hitch_count"],
+                "hitch_threshold_ms": core_report["hitch_threshold_ms"],
+                "total_frames": core_report["total_steps"],
+                "total_deferred_frames": 0,
+                "coalesced_fraction": 0.0,
+                "gate_max_frame_p95_ms": args.max_frame_p95_ms,
+                "gate_pass": core_report["median_frame_p95_ms"] <= args.max_frame_p95_ms,
+                "runs_detail": core_report["runs_detail"],
+            }
+            text = json.dumps(report, indent=2, ensure_ascii=False)
+            print(text)
+            if args.out:
+                out = Path(args.out)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_text(text + "\n", encoding="utf-8")
+            return 1 if args.gate and not report["gate_pass"] else 0
 
         samples = []
         for run in range(args.runs):

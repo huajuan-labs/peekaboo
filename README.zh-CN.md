@@ -26,6 +26,8 @@
 > **M1-23 先建窗口再异步加载：** 预制瓦片、文件头信息与 EXIF 现在都在窗口创建之后由后台执行器加载；直方图保持按需懒算。Windows release 版 `peekaboo-gui` 使用 GUI 子系统（不再弹黑色控制台窗口），`peekaboo view` 仍将 stderr 诊断转换为结构化错误 JSON。空闲与 50 MP 目标按平台记为「绝对上限 + 框架基线差值」（`benches/startup.py`）。
 >
 > **BENCH-06 >100 MP 分档预算与启动重基线**（`279aaba`）：在高负载 M4 主机（负载 56.2）上，108 MP 预制图 GUI 峰值 `phys_footprint` 为 226.0 MB，而 50 MP 预制图为 222.0 MB、无头核心峰值 RSS 为 59.78 MB，说明内存由画布缓冲而非源图像素规模主导；在保持默认档 ≤ 140 / ≤ 160 MB 门槛不变的同时，新增 >100 MP 分档预算（稳态 ≤ 240 MB、峰值 ≤ 260 MB）。外部窗口可见时间中位数（空闲 331.1 ms、50 MP 298.4 ms）高于绝对上限，原因是同机裸 GPUI 窗口地板本身为 343.8 ms；配对差值为 −12.6 / −26.1 ms，`benches/startup.py --gate` 的 8 项相对基线检查全部通过。Windows 启动指标现由 CI 在当前提交上实测。
+>
+> **BENCH-07 无头平移/缩放覆盖与 Windows 缩放尾延迟预算：** `benches/frame.py --headless-core` 在 Xvfb 无显示同步 tick 的 Linux 主机上，通过 `PreparedImage::render_dirty` 驱动同样的合成平移/缩放流程，报告 `path: "headless-core-render"` 与 `coalescing: "not-applicable"`（平移门槛仍为 ≤ 16 ms p95，缩放仅记录）。50 MP macOS 无头核心路径平移 p95/p99 为 1.846 / 2.602 ms、0 次卡顿，缩放为 16.986 / 21.380 ms、1 次卡顿（每步全幅 2880×1712 重绘、无帧合并）；共享 `windows-latest` runner 上 108 MP 锚定缩放未达标（`c8883c9` 为 25.0 / 25.0 ms、`4646d6f` 为 20.91 / 27.50 ms p95/p99，`gate_pass: false`）已通过 ADR 0001 明确修订记录，新增 ≤ 30 ms 的 CI runner 回归预算，产品 ≤ 16 ms 门槛不变。
 
 全部数值、基线地板与未达标项见 [docs/BENCHMARKS.md](docs/BENCHMARKS.md)；修订规则见 [ADR 0001](docs/adr/0001-ui-stack-and-architecture.md)。
 
