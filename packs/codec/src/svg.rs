@@ -99,13 +99,19 @@ fn parse_tree(xml: &[u8], load_fonts: bool) -> Result<usvg::Tree, String> {
         .map_err(|err| format!("SVG parse failed: {err}"))
 }
 
-/// Whether the local system font database has any usable font faces.
+/// Whether the local system font database can resolve a generic SVG family
+/// (`sans-serif` / `serif`), matching `usvg`'s default font selector.
 /// Fontless hosts omit glyphs rather than downloading or embedding a font.
 pub fn has_system_fonts() -> bool {
     let mut opt = usvg::Options::default();
     opt.fontdb_mut().load_system_fonts();
-    let has_faces = opt.fontdb.faces().next().is_some();
-    has_faces
+    let families = [usvg::fontdb::Family::SansSerif, usvg::fontdb::Family::Serif];
+    opt.fontdb
+        .query(&usvg::fontdb::Query {
+            families: &families,
+            ..Default::default()
+        })
+        .is_some()
 }
 
 /// Read the declared raster dimensions without rendering (for `info`).
