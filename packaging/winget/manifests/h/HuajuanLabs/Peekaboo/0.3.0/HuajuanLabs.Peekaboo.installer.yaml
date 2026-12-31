@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: HuajuanLabs.Peekaboo
-PackageVersion: 0.2.0
+PackageVersion: 0.3.0
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -12,7 +12,7 @@ NestedInstallerFiles:
     PortableCommandAlias: peekaboo-gui
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-windows-x86_64.zip
-    InstallerSha256: 71e99d9a0ee9500655be81d2b46803862da6484dc1c481ce62730dc049eb3ccf
+    InstallerUrl: https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-windows-x86_64.zip
+    InstallerSha256: 839b02fdb0825cbd6baeb1be773fc44139d3beb428391f800a42c858d20f9027
 ManifestType: installer
 ManifestVersion: 1.6.0

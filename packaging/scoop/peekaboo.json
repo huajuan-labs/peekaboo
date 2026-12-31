@@ -1,12 +1,12 @@
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Streaming large-image viewer (秒看)",
   "homepage": "https://github.com/huajuan-labs/peekaboo",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-windows-x86_64.zip",
-      "hash": "71e99d9a0ee9500655be81d2b46803862da6484dc1c481ce62730dc049eb3ccf"
+      "url": "https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-windows-x86_64.zip",
+      "hash": "839b02fdb0825cbd6baeb1be773fc44139d3beb428391f800a42c858d20f9027"
     }
   },
   "extract_dir": "Peekaboo",

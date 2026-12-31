@@ -1,6 +1,6 @@
 # Distribution
 
-Status: the latest public Apache-2.0 release [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) was published on 2026-12-30 (tag commit `0952da8`), after the `v0.2.0-rc.1` prerelease validated the real downloadable assets; the first public release [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) was published on 2026-12-25. The early MIT-era `v0.1.0` tag and GitHub Release (2026-12-23) were retired on 2026-12-24 before making the repository public; the public `v0.1.0` was rebuilt from scratch by `release.yml` (tag commit `5c0d0f3`). Nothing is packaged by hand: builds are split into three automatic layers (see [CI packaging](#ci-packaging)) — validation on every PR, 7-day snapshot artifacts from a nightly/on-demand build, and a public GitHub Release on `v*` tags.
+Status: the latest public Apache-2.0 release [`v0.3.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.3.0) was published on 2026-12-31 (tag commit `6755970`), after the `v0.3.0-rc.1` prerelease validated the real downloadable assets; the earlier [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) release was published on 2026-12-30 (tag commit `0952da8`, validated by `v0.2.0-rc.1`), and the first public release [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) on 2026-12-25. The early MIT-era `v0.1.0` tag and GitHub Release (2026-12-23) were retired on 2026-12-24 before making the repository public; the public `v0.1.0` was rebuilt from scratch by `release.yml` (tag commit `5c0d0f3`). Nothing is packaged by hand: builds are split into three automatic layers (see [CI packaging](#ci-packaging)) — validation on every PR, 7-day snapshot artifacts from a nightly/on-demand build, and a public GitHub Release on `v*` tags.
 
 ## Artifacts
 
@@ -28,10 +28,10 @@ The automation layers are:
 | --- | --- | --- |
 | PR / `main` push | `ci.yml`, `dev-loop.yml` | Format, audit, clippy, tests, release build and CLI RSS ceilings; no uploaded packages; superseded runs on the same ref are cancelled |
 | nightly `schedule` (03:00 UTC) / `workflow_dispatch` | `snapshot.yml` → `release.yml` (`publish: false`) | Three-platform snapshot packages as workflow artifacts (7-day retention); **no** GitHub Release |
-| `v*` tag push | `release.yml` | Verifies the tag's base version matches `Cargo.toml`, builds all packages, then `publish` creates the GitHub Release with the archives and `SHA256SUMS-*.txt` files. Tags containing `-` (e.g. `v0.2.0-rc.1`) are marked `--prerelease` |
+| `v*` tag push | `release.yml` | Verifies the tag's base version matches `Cargo.toml`, builds all packages, then `publish` creates the GitHub Release with the archives and `SHA256SUMS-*.txt` files. Tags containing `-` (e.g. `v0.3.0-rc.1`) are marked `--prerelease` |
 | `workflow_dispatch` | `ci.yml` or `snapshot.yml` / `release.yml` | Manual validation or 7-day artifacts only; never creates a Release |
 
-`main` is the single integration branch; no long-lived `release` branch is needed. Cut a release candidate tag (such as `v0.2.0-rc.1`) to validate real downloadable assets before the final `v0.2.0` tag.
+`main` is the single integration branch; no long-lived `release` branch is needed. Cut a release candidate tag (such as `v0.3.0-rc.1`) to validate real downloadable assets before the final `v0.3.0` tag.
 
 ## Signing and notarization (optional, later)
 
@@ -123,18 +123,18 @@ Windows associations are inspectable and reversible: `peekaboo assoc status` emi
 
 ## Package managers
 
-Manifests in `packaging/` now point at the published public `v0.2.0` release and carry its real SHA-256 checksums (mirrored in `packaging/releases.json` and verified offline by `packaging/validate.py`). Upstream channel submission still requires refreshing them whenever a new version is cut:
+Manifests in `packaging/` now point at the published public `v0.3.0` release and carry its real SHA-256 checksums (mirrored in `packaging/releases.json` and verified offline by `packaging/validate.py`). Upstream channel submission still requires refreshing them whenever a new version is cut:
 
 | Manager | Manifest | Installs | Checksum enforcement |
 | --- | --- | --- | --- |
 | Homebrew cask | `packaging/homebrew/Casks/peekaboo.rb` | `Peekaboo-macos-universal.zip` (`Peekaboo.app` + `peekaboo` / `peekaboo-mcp` binaries) | cask `sha256` |
 | Scoop | `packaging/scoop/peekaboo.json` | `Peekaboo-windows-x86_64.zip` (64-bit, shims all three exes) | manifest `hash` |
-| winget | `packaging/winget/manifests/h/HuajuanLabs/Peekaboo/0.2.0/*.yaml` | `Peekaboo-windows-x86_64.zip` as portable nested installers | `InstallerSha256` |
+| winget | `packaging/winget/manifests/h/HuajuanLabs/Peekaboo/0.3.0/*.yaml` | `Peekaboo-windows-x86_64.zip` as portable nested installers | `InstallerSha256` |
 | AUR | `packaging/aur/PKGBUILD` (`peekaboo-bin`) | `Peekaboo-linux-x86_64.tar.gz` | `sha256sums` |
 
 `python3 packaging/validate.py` (run in CI) checks every manifest's version, artifact name, URL and SHA-256 against `packaging/releases.json`, which mirrors the published `SHA256SUMS-*.txt` files. Updating a release means updating `releases.json` and the four manifests together.
 
-Submission status: manifests are maintained in-repo and validated in CI; upstream channel submission (winget-pkgs, Scoop bucket, homebrew-cask, AUR) is deferred until after 1.0. The MIT-era `v0.1.0` tag and Release were deleted on 2026-12-24; the public Apache-2.0 `v0.1.0` tag and Release were rebuilt on 2026-12-25 (tag commit `5c0d0f3`), and `v0.2.0` was published on 2026-12-30 (tag commit `0952da8`), so the download URLs are live now. The manifests declare the project's `Apache-2.0` licence and pass offline consistency checks against `packaging/releases.json` with real published SHA-256 values. When submitting later, note that the tokens `peekaboo` (cask) and `peekaboo-bin` (AUR) may need renaming if already taken upstream.
+Submission status: manifests are maintained in-repo and validated in CI; upstream channel submission (winget-pkgs, Scoop bucket, homebrew-cask, AUR) is deferred until after 1.0. The MIT-era `v0.1.0` tag and Release were deleted on 2026-12-24; the public Apache-2.0 `v0.1.0` tag and Release were rebuilt on 2026-12-25 (tag commit `5c0d0f3`), `v0.2.0` was published on 2026-12-30 (tag commit `0952da8`), and `v0.3.0` was published on 2026-12-31 (tag commit `6755970`), so the download URLs are live now. The manifests declare the project's `Apache-2.0` licence and pass offline consistency checks against `packaging/releases.json` with real published SHA-256 values. When submitting later, note that the tokens `peekaboo` (cask) and `peekaboo-bin` (AUR) may need renaming if already taken upstream.
 
 ## Release checklist
 
