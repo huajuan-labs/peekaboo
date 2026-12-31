@@ -146,6 +146,48 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [x] Close >100 MP footprint and window-visible gate misses (BENCH-06, P1)
 - [x] Tail latency and headless pan coverage: Windows zoom p99, Linux Xvfb pan (BENCH-07, P1)
 
+## Agent capability gaps (2027-01-01)
+
+Multimodal agent perception / grounding / editing / verification gaps, with acceptance criteria and verification commands in `dev-loop/backlog.toml` and the four-stage comparison in [docs/AGENT-CAPABILITY-CHECKLIST.md](docs/AGENT-CAPABILITY-CHECKLIST.md):
+
+- [ ] P0: `AGENT-01` MCP image content return, `AGENT-02` opt-in URL input, `AGENT-03` scoped write permissions
+- [ ] P1: `AGENT-04` crop/rotate/flip, `AGENT-05` annotation, `AGENT-06` perceptual hash dedup, `AGENT-07` strip_metadata, `AGENT-08` typed watch events
+- [ ] P2: `AGENT-09` WebP/AVIF output + animated frames, `AGENT-10` MCP progress/resources, `AGENT-11` Linux OCR bridge
+
+## Agent editing architecture (2027-01-01)
+
+Deterministic-core + open-source-sidecar direction recorded in [ADR 0004](docs/adr/0004-agent-image-editing-sidecars.md) and tracked in `dev-loop/backlog.toml`:
+
+- [ ] P1: `AGENT-12` sidecar contract and pack governance, `AGENT-14` IOPaint erase/inpaint/outpaint pack, `AGENT-15` rembg CPU cutout pack
+- [ ] P2: `AGENT-13` deterministic L2 colour grading/filters, `AGENT-16` optional GPU super-resolution and instruction-edit packs
+
+## GUI parity and MCP surface completeness (2027-01-01)
+
+- [ ] P0: `AGENT-17` expose existing GUI local AI edit protocols (`retouch` / `agent plan` / `upscale` / `bgremove`) to CLI and MCP
+- [ ] P1: `AGENT-18` MCP pack lifecycle tools, `AGENT-19` streaming watch over MCP
+- [ ] P2: `AGENT-20` MCP index/cache/measure-diff export parity, `AGENT-21` MCP protocol currency and integration tests
+
+## Generative engine optimization (2027-01-01)
+
+- [ ] P1: `GEO-01` `llms.txt` + `llms-full.txt` machine entry, `GEO-03` README fact card and EN/ZH naming consistency
+- [ ] P2: `GEO-02` citable FAQ/comparison pages from measured numbers, `GEO-04` agent-skill marketplace packaging, `GEO-05` AI visibility baseline and hit tracking
+
+(Note: Google Search does not read `llms.txt` per its 2026-12 Search Central guidance; the GEO work is fact consistency and citable data, not keyword tricks.)
+
+## Human-use polish (2027-01-01)
+
+The viewing surface is already product-grade (UX/BRW/VIEW/PRINT green); the gaps are first-run friction, interaction inertia, language, and a real editing workbench.
+
+- [ ] P0: `UXH-01` signed + notarized release (builds on done `DIST-03` tooling), `UXH-02` Homebrew/winget/scoop distribution
+- [ ] P1: `UXH-03` opt-in check-for-updates (no background network), `UXH-04` GUI i18n layer (EN/ZH), `UXH-05` interactive non-destructive editing workbench (rotate/flip in export stack; crop/mosaic/redact/export already exist), `UXH-08` context menus, `UXH-09` clipboard, `UXH-10` searchable shortcut sheet / command palette, `UXH-11` usability walkthrough and visual polish review
+- [ ] P2: `UXH-06` deferred human-browsing features (similarity/duplicates, EXIF timeline & location, OCR text layer), `UXH-07` in-app feedback entry without telemetry
+
+## Product positioning (2027-01-01, ADR 0005)
+
+One main line, two modes: an exceptionally good viewer by default, a capable photo editor on demand, sharing one non-destructive `EditOp` stack with agents. Hard contracts (no telemetry/daemon/auto-network, no silent overwrite, footprint ceilings) are preserved; consumer-grade features are an explicit candidate pool rather than exclusions.
+
+- [ ] P2 (candidate pool, needs product prioritisation): `POOL-01` templates / one-tap beauty / filter recipes, `POOL-02` stickers / assets / collages, `POOL-03` portrait retouch, `POOL-04` favourites / ratings / file organisation, `POOL-05` video and frame export, `POOL-06` GUI colour management, `POOL-07` terminal viewing and OCR text layer
+
 ## Working the roadmap
 
 Every item above (plus the hard rules, distribution plan and spike follow-ups) is tracked with IDs, acceptance criteria and verification commands in [`dev-loop/backlog.toml`](dev-loop/backlog.toml). Read [`dev-loop/README.md`](dev-loop/README.md) for the iteration protocol and run `python3 dev-loop/dev_loop.py next` to pick the next requirement.
