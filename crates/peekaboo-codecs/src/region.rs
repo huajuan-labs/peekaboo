@@ -211,6 +211,19 @@ fn request_one_line(
             break;
         }
         if let Ok(Some(_)) = child.try_wait() {
+            // A fast one-line codec can exit before the reader thread's channel
+            // send wins the 10 ms poll race; drain the queued reply once so a
+            // loaded CI host never discards a valid capability handshake.
+            if let Ok((result, line)) = rx.recv_timeout(Duration::from_millis(50)) {
+                match result {
+                    Ok(0) => {}
+                    Ok(_) => reply = Some(line),
+                    Err(e) => {
+                        stop_child(&mut child, reader, stderr_reader);
+                        return Err(err(format!("handshake stdout read failed: {e}")));
+                    }
+                }
+            }
             break;
         }
     }
@@ -264,9 +277,26 @@ pub fn handshake(backend: &Backend) -> Result<Capabilities, CodecHostError> {
     // the legacy `ping` handshake so transient spawn/scheduling races do not
     // surface as a codec error.
     let caps = json!({"op": "capabilities"});
-    let reply = request_one_line(backend, &caps, PROBE_TIMEOUT)
-        .or_else(|_| request_one_line(backend, &caps, PROBE_TIMEOUT))
-        .or_else(|_| request_one_line(backend, &json!({"op": "ping"}), PROBE_TIMEOUT))?;
+    let mut caps_error = None;
+    let mut reply = None;
+    for _ in 0..2 {
+        match request_one_line(backend, &caps, PROBE_TIMEOUT) {
+            Ok(value) => {
+                reply = Some(value);
+                break;
+            }
+            Err(error) => caps_error = Some(error),
+        }
+    }
+    let reply = match reply {
+        Some(value) => value,
+        None => {
+            // Legacy backends only answer `ping`; do not let their "unknown op"
+            // error mask the real capabilities failure when ping also fails.
+            let ping = request_one_line(backend, &json!({"op": "ping"}), PROBE_TIMEOUT);
+            ping.map_err(|_| caps_error.unwrap())?
+        }
+    };
     let formats = reply
         .get("formats")
         .or_else(|| reply.get("decoders"))
