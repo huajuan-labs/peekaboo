@@ -61,37 +61,84 @@ impl Response {
     }
 }
 
-/// MCP `tools/call` result: one text content item carrying JSON, with `isError` for tool failures.
+/// MCP `tools/call` result: text content items carrying JSON plus optional image content blocks,
+/// with `isError` for tool failures.
 #[derive(Debug, Serialize)]
 pub struct ToolResult {
     pub content: Vec<Content>,
     pub is_error: bool,
 }
 
-#[derive(Debug, Serialize)]
+/// MCP content block: either JSON text or a base64-encoded PNG image (`mimeType: "image/png"`).
+#[derive(Debug)]
 pub struct Content {
-    #[serde(rename = "type")]
     pub kind: &'static str,
     pub text: String,
+    pub data: Option<String>,
+    pub mime_type: Option<&'static str>,
+}
+
+impl Serialize for Content {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("type", self.kind)?;
+        if self.kind == "text" {
+            map.serialize_entry("text", &self.text)?;
+        }
+        if let Some(data) = &self.data {
+            map.serialize_entry("data", data)?;
+        }
+        if let Some(mime_type) = self.mime_type {
+            map.serialize_entry("mimeType", mime_type)?;
+        }
+        map.end()
+    }
+}
+
+impl Content {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            kind: "text",
+            text: text.into(),
+            data: None,
+            mime_type: None,
+        }
+    }
+
+    pub fn image_png(png_bytes: &[u8]) -> Self {
+        use base64::Engine;
+        Self {
+            kind: "image",
+            text: String::new(),
+            data: Some(base64::engine::general_purpose::STANDARD.encode(png_bytes)),
+            mime_type: Some("image/png"),
+        }
+    }
 }
 
 impl ToolResult {
     pub fn json(value: Value) -> Self {
         Self {
-            content: vec![Content {
-                kind: "text",
-                text: value.to_string(),
-            }],
+            content: vec![Content::text(value.to_string())],
+            is_error: false,
+        }
+    }
+
+    /// JSON text block plus a base64 PNG image block for visual perception / edit verification.
+    pub fn json_with_image(value: Value, png_bytes: &[u8]) -> Self {
+        Self {
+            content: vec![
+                Content::text(value.to_string()),
+                Content::image_png(png_bytes),
+            ],
             is_error: false,
         }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
         Self {
-            content: vec![Content {
-                kind: "text",
-                text: message.into(),
-            }],
+            content: vec![Content::text(message.into())],
             is_error: true,
         }
     }
@@ -103,10 +150,7 @@ impl ToolResult {
             "schema_version": 1,
         });
         Self {
-            content: vec![Content {
-                kind: "text",
-                text: payload.to_string(),
-            }],
+            content: vec![Content::text(payload.to_string())],
             is_error: true,
         }
     }
@@ -144,5 +188,17 @@ mod tests {
         let err = ToolResult::error("nope");
         assert!(err.is_error);
         assert_eq!(err.content[0].text, "nope");
+    }
+
+    #[test]
+    fn image_content_block_serialises_as_base64_png_without_text() {
+        let result =
+            ToolResult::json_with_image(serde_json::json!({"width": 1}), b"\x89PNG\r\n\x1a\n");
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["content"][0]["type"], "text");
+        assert_eq!(value["content"][1]["type"], "image");
+        assert_eq!(value["content"][1]["mimeType"], "image/png");
+        assert_eq!(value["content"][1]["data"], "iVBORw0KGgo=");
+        assert!(value["content"][1].get("text").is_none());
     }
 }

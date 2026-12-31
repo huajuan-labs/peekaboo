@@ -24,6 +24,12 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
   new file (header-only, foreground, no daemon); use `--max-events` / `--timeout` to bound it.
 - **Batch edits** — `peekaboo batch <PLAN.json>` runs `convert` / `rename` / `resize`; dry-run by
   default (reports `planned`), executes only with `--allow-writes`.
+- **See an image (MCP)** — MCP `view_image` returns a bounded base64 PNG image block (`content[1]`,
+  `mimeType: "image/png"`) plus metadata JSON without writing to disk; `size` (default 512) is
+  clamped to `--image-max-edge` and PNG bytes are capped by `--image-max-bytes` (structured
+  `image_too_large` otherwise). Optional `region` scopes the ROI. Write tools (`thumbnail`,
+  `convert`, `batch`) can append the same image block with `image_content: true` /
+  `return_image: true` when `--allow-writes` is granted.
 - **Thumbnail** — downscaled PNG; JPEG uses reduced-IDCT decoding: `peekaboo thumb --allow-writes`
   / MCP `thumbnail` with `--allow-writes`.
 - **Budget** — enforced memory caps: `peekaboo budget [--profile lean|default|roomy]` / MCP `budget`.

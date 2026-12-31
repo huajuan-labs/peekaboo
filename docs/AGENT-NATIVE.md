@@ -23,10 +23,14 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 
 `peekaboo-mcp` speaks newline-delimited JSON-RPC 2.0 over stdio (`initialize` → `tools/list` →
 `tools/call`, protocol version `2024-11-05`), no threads, no network, no background processes.
-Every tool result is JSON text in `content[0].text` with `is_error` for failures. Implemented:
+Every tool result carries JSON text in `content[0].text` with `is_error` for failures; tools that
+return visual image content append an MCP `image` block (`type: "image"`, `mimeType: "image/png"`,
+base64 `data`) in `content[1]`, bounded by `--image-max-edge` (default 512 px) and
+`--image-max-bytes` (default 1 MiB) on the server command line. Implemented:
 
 | Tool | Read-only | Notes |
 | --- | --- | --- |
+| `view_image` | yes | AGENT-01: read-only visual perception via the bounded thumbnail pipeline (`core::thumbnail_rgba_region`); `path`, `size` (default 512, clamped to `--image-max-edge`), optional `region` and `profile`; returns metadata JSON plus a base64 PNG image block without writing to disk; exceeding `--image-max-bytes` returns structured `image_too_large` |
 | `image_info` | yes | header only, [Image Info Schema v1](#image-info-schema-v1) (`core::image_info_v1`) |
 | `list_images` | yes | directory enumeration with header metadata, unreadable entries skipped |
 | `formats` | yes | built-in and optional format capability report for the host platform (`core::format_capabilities`) |
@@ -37,10 +41,10 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `exif` | yes | EXIF entries from JPEG APP1 header without pixel decode; empty `entries` when absent/non-JPEG (`core::read_exif`) |
 | `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile`/`color_space`/`rendering_intent` (`core::histogram_file_region_with_color_space_and_intent`) |
 | `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed, and is omitted from `tools/list` and refused with `pack_quarantined` while crash-loop quarantine is active |
-| `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
-| `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
+| `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; `image_content: true` appends a bounded base64 PNG block of the written thumbnail for visual verification; disabled unless the host passes `--allow-writes` |
+| `convert` | **no** | convert to png/jpeg; `return_image: true` appends a bounded base64 PNG block of the result for visual verification; disabled unless the host passes `--allow-writes` |
 | `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
-| `batch` | **no** | runs a `convert`/`rename`/`resize`/`copy`/`watermark` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
+| `batch` | **no** | runs a `convert`/`rename`/`resize`/`copy`/`watermark` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); `return_image: true` appends a bounded base64 PNG block of the first successful output; shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
 | `browse_groups` | yes | group live index records (IDX-04) by `directory` (default) or `capture-date` / `format` / `resolution` / `camera` / `tags`, with per-group counts, bytes and overlay facets; `index` optional |
 | `collections` | yes | list virtual collections stored in the index, or show one collection's member paths (`name` optional); collections reference indexed paths only and never copy, move or rename files |
 | `collection_edit` | **no** | `action` = `create` / `add` / `remove` / `delete` on a virtual collection in the index (`name`, `paths` for create/add/remove, `index` optional); edits only the rebuildable index file, never user images; disabled unless `--allow-writes` |

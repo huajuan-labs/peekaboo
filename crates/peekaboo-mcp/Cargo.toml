@@ -11,10 +11,9 @@ name = "peekaboo-mcp"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
+image.workspace = true
 peekaboo-core.workspace = true
 peekaboo-codecs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-image.workspace = true

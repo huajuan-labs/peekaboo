@@ -12,20 +12,47 @@ use serde_json::{Value, json};
 use crate::ocr::{Sidecars, run_ocr};
 use crate::protocol::ToolResult;
 
-/// Host-granted write permission. Disabled by default; no hidden background activity.
+/// Bounds for MCP image content blocks (max edge in pixels, max PNG bytes before base64).
+#[derive(Debug, Clone, Copy)]
+pub struct ImageContentLimits {
+    pub max_edge: u32,
+    pub max_bytes: u64,
+}
+
+impl Default for ImageContentLimits {
+    fn default() -> Self {
+        Self {
+            max_edge: 512,
+            max_bytes: 1024 * 1024,
+        }
+    }
+}
+
+/// Host-granted write permission and image-content bounds. Disabled by default; no hidden
+/// background activity.
 pub struct Permissions {
     allow_writes: AtomicBool,
+    image_limits: ImageContentLimits,
 }
 
 impl Permissions {
     pub fn new(allow_writes: bool) -> Self {
+        Self::with_limits(allow_writes, ImageContentLimits::default())
+    }
+
+    pub fn with_limits(allow_writes: bool, image_limits: ImageContentLimits) -> Self {
         Self {
             allow_writes: AtomicBool::new(allow_writes),
+            image_limits,
         }
     }
 
     pub fn allow_writes(&self) -> bool {
         self.allow_writes.load(Ordering::Relaxed)
+    }
+
+    pub fn image_limits(&self) -> ImageContentLimits {
+        self.image_limits
     }
 }
 
@@ -57,6 +84,23 @@ fn region_schema() -> Value {
 
 pub fn catalogue() -> Vec<ToolSpec> {
     vec![
+        ToolSpec {
+            name: "view_image",
+            description: "Read-only visual perception: return a bounded base64 PNG image block (plus metadata JSON) from the existing thumbnail pipeline, with optional region crop. Never writes to disk.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Image file path" },
+                    "size": { "type": "integer", "minimum": 1, "description": "Longest edge in pixels (default 512, clamped to the server --image-max-edge limit)" },
+                    "region": region_schema(),
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
         ToolSpec {
             name: "image_info",
             description: "Read only the image header as Image Info Schema v1 (dimensions, orientation, color, EXIF subset, fingerprint) without decoding pixels.",
@@ -213,7 +257,7 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "thumbnail",
-            description: "Write a downscaled PNG thumbnail (JPEG uses reduced IDCT scale); optional region crops the source ROI first. Requires --allow-writes.",
+            description: "Write a downscaled PNG thumbnail (JPEG uses reduced IDCT scale); optional region crops the source ROI first. With image_content=true also returns a base64 PNG block for visual verification. Requires --allow-writes.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -221,7 +265,8 @@ pub fn catalogue() -> Vec<ToolSpec> {
                     "size": { "type": "integer", "minimum": 1, "description": "Longest edge in pixels (default 128)" },
                     "out": { "type": "string", "description": "Output path (default <stem>_thumb.png)" },
                     "region": region_schema(),
-                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] },
+                    "image_content": { "type": "boolean", "description": "Also return a base64 PNG image content block (bounded by --image-max-edge/--image-max-bytes)" }
                 },
                 "required": ["path"],
                 "additionalProperties": false
@@ -231,12 +276,13 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "convert",
-            description: "Convert an image to png or jpeg (format inferred from out's extension). Requires --allow-writes.",
+            description: "Convert an image to png or jpeg (format inferred from out's extension). With return_image=true also returns a base64 PNG block of the result for visual verification. Requires --allow-writes.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Source image path" },
-                    "out": { "type": "string", "description": "Output path ending in .png or .jpg" }
+                    "out": { "type": "string", "description": "Output path ending in .png or .jpg" },
+                    "return_image": { "type": "boolean", "description": "Also return a bounded base64 PNG image block of the converted result" }
                 },
                 "required": ["path", "out"],
                 "additionalProperties": false
@@ -268,7 +314,8 @@ pub fn catalogue() -> Vec<ToolSpec> {
                     "plan": {
                         "description": "Either a path string to a JSON batch plan file, or an inline object {\"operations\": [...]} with op in convert/rename/resize/copy/watermark"
                     },
-                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] },
+                    "return_image": { "type": "boolean", "description": "Also return a bounded base64 PNG image block of the first successful output for visual verification" }
                 },
                 "required": ["plan"],
                 "additionalProperties": false
@@ -568,6 +615,54 @@ fn with_schema_version(mut value: Value) -> Value {
     value
 }
 
+fn arg_bool(args: &Value, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("'{key}' must be a boolean")),
+    }
+}
+
+/// Encodes a bounded base64-ready PNG through the existing thumbnail pipeline without
+/// touching the filesystem. Returns a structured `image_too_large` error when the PNG exceeds
+/// the host-configured byte limit.
+fn encode_image_content(
+    path: &Path,
+    size: u32,
+    region: Option<peekaboo_core::Region>,
+    profile: peekaboo_core::Profile,
+    limits: ImageContentLimits,
+) -> Result<Vec<u8>, ToolResult> {
+    let edge = size.min(limits.max_edge).max(1);
+    let thumb = peekaboo_core::thumbnail_rgba_region(
+        path,
+        edge,
+        peekaboo_core::DecodeLimits::for_profile(profile),
+        region,
+    )
+    .map_err(|e| core_error(e.as_ref()))?;
+    let image = image::DynamicImage::ImageRgba8(
+        image::RgbaImage::from_raw(thumb.width, thumb.height, thumb.rgba)
+            .ok_or_else(|| ToolResult::error("thumbnail pixel buffer has unexpected size"))?,
+    );
+    let mut png = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|e| ToolResult::error(e.to_string()))?;
+    let bytes = png.into_inner();
+    if bytes.len() as u64 > limits.max_bytes {
+        return Err(ToolResult::structured_error(
+            "image_too_large",
+            format!(
+                "encoded PNG ({} bytes) exceeds --image-max-bytes ({}); lower 'size' or raise the limit",
+                bytes.len(),
+                limits.max_bytes
+            ),
+        ));
+    }
+    Ok(bytes)
+}
+
 fn index_path_arg(args: &Value) -> Result<PathBuf, String> {
     match args.get("index") {
         None | Some(Value::Null) => peekaboo_core::default_cache_root()
@@ -692,6 +787,47 @@ fn call_inner(
         );
     }
     match name {
+        "view_image" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let size = match args.get("size") {
+                None | Some(Value::Null) => 512,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 && n <= u64::from(u32::MAX) => n as u32,
+                    _ => {
+                        return ToolResult::error(
+                            "invalid integer argument 'size' (1..=4294967295)",
+                        );
+                    }
+                },
+            };
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let limits = permissions.image_limits();
+            let png = match encode_image_content(Path::new(path), size, region, profile, limits) {
+                Ok(bytes) => bytes,
+                Err(result) => return result,
+            };
+            let edge = size.min(limits.max_edge).max(1);
+            // Return the effective dimensions without re-parsing the PNG.
+            let payload = json!({
+                "path": path,
+                "size": edge,
+                "region": region.map(|r| json!({"x": r.x, "y": r.y, "w": r.w, "h": r.h})),
+                "profile": profile.name(),
+                "mimeType": "image/png",
+                "schema_version": 1,
+            });
+            ToolResult::json_with_image(payload, &png)
+        }
         "image_info" => {
             let path = match arg_str(&args, "path") {
                 Ok(p) => p,
@@ -1057,6 +1193,10 @@ fn call_inner(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
+            let image_content = match arg_bool(&args, "image_content") {
+                Ok(b) => b,
+                Err(e) => return ToolResult::error(e),
+            };
             match peekaboo_core::write_thumbnail_region_with_profile(
                 Path::new(path),
                 size,
@@ -1064,11 +1204,27 @@ fn call_inner(
                 region,
                 profile,
             ) {
-                Ok(outcome) => ToolResult::json(json!({
-                    "path": outcome.path.display().to_string(),
-                    "region": outcome.region,
-                    "schema_version": 1,
-                })),
+                Ok(outcome) => {
+                    let payload = json!({
+                        "path": outcome.path.display().to_string(),
+                        "region": outcome.region,
+                        "schema_version": 1,
+                    });
+                    if image_content {
+                        match encode_image_content(
+                            &outcome.path,
+                            size,
+                            None,
+                            profile,
+                            permissions.image_limits(),
+                        ) {
+                            Ok(png) => ToolResult::json_with_image(payload, &png),
+                            Err(result) => result,
+                        }
+                    } else {
+                        ToolResult::json(payload)
+                    }
+                }
                 Err(e) => core_error(e.as_ref()),
             }
         }
@@ -1081,13 +1237,31 @@ fn call_inner(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
+            let return_image = match arg_bool(&args, "return_image") {
+                Ok(b) => b,
+                Err(e) => return ToolResult::error(e),
+            };
             match peekaboo_core::convert_image(
                 Path::new(input),
                 Path::new(out),
                 peekaboo_core::DecodeLimits::default(),
             ) {
                 Ok(format) => {
-                    ToolResult::json(json!({ "path": out, "format": format!("{format:?}") }))
+                    let payload = json!({ "path": out, "format": format!("{format:?}") });
+                    if return_image {
+                        match encode_image_content(
+                            Path::new(out),
+                            512,
+                            None,
+                            peekaboo_core::Profile::default(),
+                            permissions.image_limits(),
+                        ) {
+                            Ok(png) => ToolResult::json_with_image(payload, &png),
+                            Err(result) => result,
+                        }
+                    } else {
+                        ToolResult::json(payload)
+                    }
                 }
                 Err(e) => ToolResult::error(e.to_string()),
             }
@@ -1142,6 +1316,10 @@ fn call_inner(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
+            let return_image = match arg_bool(&args, "return_image") {
+                Ok(b) => b,
+                Err(e) => return ToolResult::error(e),
+            };
             let report = peekaboo_core::batch::run_batch_plan(&plan, true, profile);
             let had_errors = report.had_errors();
             let mut value = serde_json::to_value(report).unwrap();
@@ -1154,11 +1332,35 @@ fn call_inner(
                     "schema_version": 1,
                 });
                 ToolResult {
-                    content: vec![crate::protocol::Content {
-                        kind: "text",
-                        text: payload.to_string(),
-                    }],
+                    content: vec![crate::protocol::Content::text(payload.to_string())],
                     is_error: true,
+                }
+            } else if return_image {
+                let first_output = value["results"]
+                    .as_array()
+                    .and_then(|results| {
+                        results.iter().find_map(|result| {
+                            result["detail"]
+                                .as_str()
+                                .map(Path::new)
+                                .filter(|path| path.is_file())
+                        })
+                    })
+                    .map(|p| p.to_path_buf());
+                match first_output {
+                    Some(path) => {
+                        match encode_image_content(
+                            &path,
+                            512,
+                            None,
+                            peekaboo_core::Profile::default(),
+                            permissions.image_limits(),
+                        ) {
+                            Ok(png) => ToolResult::json_with_image(value, &png),
+                            Err(result) => result,
+                        }
+                    }
+                    None => ToolResult::json(value),
                 }
             } else {
                 ToolResult::json(value)
@@ -1351,10 +1553,7 @@ fn call_inner(
                     "schema_version": 1,
                 });
                 ToolResult {
-                    content: vec![crate::protocol::Content {
-                        kind: "text",
-                        text: payload.to_string(),
-                    }],
+                    content: vec![crate::protocol::Content::text(payload.to_string())],
                     is_error: true,
                 }
             } else {
@@ -1485,12 +1684,13 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 22);
+        assert_eq!(specs.len(), 23);
         assert_eq!(specs.iter().filter(|s| s.writes).count(), 6);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
             read_only,
             vec![
+                "view_image",
                 "image_info",
                 "list_images",
                 "formats",
@@ -1523,7 +1723,7 @@ mod tests {
         );
         let list = tools_list_with_quarantined_ocr(false);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -1553,13 +1753,13 @@ mod tests {
         // A quarantined sidecar pack (M4-06) is not advertised to agents.
         let list = tools_list_with_quarantined_ocr(true);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
         assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
 
         // Read-only tools still list ocr when no quarantine is active.
         let healthy = tools_list_with_quarantined_ocr(false);
         let tools = healthy["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
     }
 
@@ -2462,6 +2662,128 @@ mod tests {
         assert_eq!(std::fs::read(&b).unwrap(), original_b);
         assert_eq!(std::fs::read(&c).unwrap(), original_c);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn decode_image_block(result: &ToolResult) -> image::RgbaImage {
+        use base64::Engine;
+        assert_eq!(result.content.len(), 2);
+        assert_eq!(result.content[0].kind, "text");
+        assert_eq!(result.content[1].kind, "image");
+        assert_eq!(result.content[1].mime_type, Some("image/png"));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(result.content[1].data.as_deref().unwrap())
+            .unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+            .unwrap()
+            .to_rgba8()
+    }
+
+    #[test]
+    fn view_image_returns_bounded_png_without_writing_to_disk() {
+        let dir = temp_dir("view-image");
+        let src = dir.join("sample.png");
+        image::RgbaImage::from_pixel(40, 20, image::Rgba([12, 34, 56, 255]))
+            .save(&src)
+            .unwrap();
+        let result = read_only_call("view_image", Some(&json!({"path": src, "size": 16})));
+        assert!(!result.is_error, "{}", result.content[0].text);
+        let meta: Value = serde_json::from_str(&result.content[0].text).unwrap();
+        assert_eq!(meta["schema_version"], 1);
+        assert_eq!(meta["mimeType"], "image/png");
+        assert_eq!(meta["size"], 16);
+        let pixels = decode_image_block(&result);
+        assert_eq!(pixels.dimensions(), (16, 8));
+        assert_eq!(pixels.get_pixel(0, 0).0, [12, 34, 56, 255]);
+        // Read-only: no thumbnail or sidecar file created in the directory.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn view_image_respects_max_edge_and_max_bytes_and_region() {
+        let dir = temp_dir("view-limits");
+        let src = dir.join("sample.png");
+        image::RgbaImage::from_pixel(40, 40, image::Rgba([200, 10, 20, 255]))
+            .save(&src)
+            .unwrap();
+        let limits = ImageContentLimits {
+            max_edge: 8,
+            max_bytes: 1024 * 1024,
+        };
+        let perms = Permissions::with_limits(false, limits);
+        let result = call(
+            "view_image",
+            Some(&json!({"path": src, "size": 64, "region": {"x": 10, "y": 10, "w": 20, "h": 20}})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!result.is_error, "{}", result.content[0].text);
+        let meta: Value = serde_json::from_str(&result.content[0].text).unwrap();
+        assert_eq!(meta["size"], 8);
+        assert_eq!(decode_image_block(&result).dimensions(), (8, 8));
+
+        let tight = Permissions::with_limits(
+            false,
+            ImageContentLimits {
+                max_edge: 64,
+                max_bytes: 16,
+            },
+        );
+        let too_large = call(
+            "view_image",
+            Some(&json!({"path": src})),
+            &tight,
+            &Sidecars::default(),
+        );
+        assert!(too_large.is_error);
+        let payload: Value = serde_json::from_str(&too_large.content[0].text).unwrap();
+        assert_eq!(payload["error"]["code"], "image_too_large");
+
+        let bad_region = read_only_call(
+            "view_image",
+            Some(&json!({"path": src, "region": {"x": 0, "y": 0, "w": 999, "h": 1}})),
+        );
+        assert!(bad_region.is_error);
+        let payload: Value = serde_json::from_str(&bad_region.content[0].text).unwrap();
+        assert_eq!(payload["error"]["code"], "invalid_argument");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_tools_optionally_return_image_for_visual_verification() {
+        let dir = temp_dir("write-verify");
+        let src = dir.join("src.png");
+        image::RgbaImage::from_pixel(24, 16, image::Rgba([7, 8, 9, 255]))
+            .save(&src)
+            .unwrap();
+        let perms = Permissions::new(true);
+        let out = dir.join("out.jpg");
+        let converted = call(
+            "convert",
+            Some(&json!({"path": src, "out": out, "return_image": true})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!converted.is_error, "{}", converted.content[0].text);
+        assert_eq!(decode_image_block(&converted).dimensions(), (24, 16));
+
+        let thumb = call(
+            "thumbnail",
+            Some(&json!({"path": src, "size": 8, "image_content": true})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!thumb.is_error, "{}", thumb.content[0].text);
+        assert_eq!(decode_image_block(&thumb).dimensions(), (8, 5));
+
+        // Without --allow-writes, write tools stay denied even when return_image is requested.
+        let denied = read_only_call(
+            "convert",
+            Some(&json!({"path": src, "out": dir.join("denied.jpg"), "return_image": true})),
+        );
+        assert!(denied.is_error);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

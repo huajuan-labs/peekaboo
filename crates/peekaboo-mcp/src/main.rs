@@ -10,7 +10,7 @@ use peekaboo_mcp::protocol::{
     INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, MCP_PROTOCOL_VERSION, METHOD_NOT_FOUND,
     PARSE_ERROR, Request, Response, ToolResult,
 };
-use peekaboo_mcp::tools::{Permissions, call, tools_list};
+use peekaboo_mcp::tools::{ImageContentLimits, Permissions, call, tools_list};
 use serde_json::{Value, json};
 
 const SERVER_NAME: &str = "peekaboo-mcp";
@@ -108,20 +108,45 @@ fn serve(permissions: &Permissions, sidecars: &Sidecars) -> io::Result<()> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut allow_writes = false;
-    for arg in std::env::args().skip(1) {
+    let mut limits = ImageContentLimits::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--version" | "-V" => {
                 println!("{SERVER_NAME} {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             "--allow-writes" => allow_writes = true,
+            "--image-max-edge" => {
+                let value = args.next().ok_or("--image-max-edge requires a value")?;
+                limits.max_edge = value.parse::<u32>().map_err(|_| {
+                    format!("invalid --image-max-edge '{value}' (expected 1..=4294967295)")
+                })?;
+                if limits.max_edge == 0 {
+                    return Err("--image-max-edge must be >= 1".into());
+                }
+            }
+            "--image-max-bytes" => {
+                let value = args.next().ok_or("--image-max-bytes requires a value")?;
+                limits.max_bytes = value.parse::<u64>().map_err(|_| {
+                    format!("invalid --image-max-bytes '{value}' (expected a positive integer)")
+                })?;
+                if limits.max_bytes == 0 {
+                    return Err("--image-max-bytes must be >= 1".into());
+                }
+            }
             other => {
-                eprintln!("peekaboo-mcp: unknown argument '{other}' (expected --allow-writes)");
+                eprintln!(
+                    "peekaboo-mcp: unknown argument '{other}' (expected --allow-writes, --image-max-edge, --image-max-bytes)"
+                );
                 std::process::exit(2);
             }
         }
     }
-    serve(&Permissions::new(allow_writes), &Sidecars::from_env())?;
+    serve(
+        &Permissions::with_limits(allow_writes, limits),
+        &Sidecars::from_env(),
+    )?;
     Ok(())
 }
 
@@ -194,7 +219,7 @@ mod tests {
             )
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
-            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 22);
+            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 23);
 
             let call = handle_line(
                 r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget","arguments":{"profile":"roomy"}}}"#,
@@ -231,7 +256,7 @@ mod tests {
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
             let tools = v["result"]["tools"].as_array().unwrap();
-            assert_eq!(tools.len(), 21);
+            assert_eq!(tools.len(), 22);
             assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{v}");
 
             let call = handle_line(

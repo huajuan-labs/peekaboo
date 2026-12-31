@@ -162,12 +162,27 @@ pub fn thumbnail_rgba(
     size: u32,
     limits: DecodeLimits,
 ) -> Result<ThumbnailImage, Box<dyn Error>> {
+    thumbnail_rgba_region(input, size, limits, None)
+}
+
+/// Region-aware variant of [`thumbnail_rgba`] that decodes only the requested display-oriented
+/// ROI (streaming bands for PNG and baseline JPEG) and writes nothing to the filesystem.
+pub fn thumbnail_rgba_region(
+    input: &Path,
+    size: u32,
+    limits: DecodeLimits,
+    region: Option<Region>,
+) -> Result<ThumbnailImage, Box<dyn Error>> {
+    if let Some(region) = region {
+        let info = inspect_limited(input, limits)?;
+        region.validate(info.width, info.height)?;
+    }
     let image = scaled_thumbnail(
         input,
         size,
         limits,
         &QuotaManager::new(Profile::for_decode_limits(limits)),
-        None,
+        region,
     )?
     .to_rgba8();
     let (width, height) = image.dimensions();
