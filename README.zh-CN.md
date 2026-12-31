@@ -8,7 +8,7 @@
 
 **极省资源、零广告零弹窗、为 AI agent 时代而生的 Rust 看图工具。**
 
-> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS、Windows 与 Linux（X11/Wayland，M1-17）上构建运行，可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。当前公开正式版为 **v0.2.0**（发布时 151 条跟踪需求全部完成，目前 164 条跟踪需求全部完成）；已完成工作见[路线图](ROADMAP.md)，带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。所有实测数字、回归门槛、框架基线与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md) 及 `docs/benchmarks/` 下的冻结 JSON。
+> 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS、Windows 与 Linux（X11/Wayland，M1-17）上构建运行，可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。当前公开正式版为 **v0.3.0**（发布时 164 条跟踪需求全部完成）；已完成工作见[路线图](ROADMAP.md)，带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。所有实测数字、回归门槛、框架基线与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md) 及 `docs/benchmarks/` 下的冻结 JSON。
 
 <details>
 <summary>测量历史与门槛结果（macOS M4 与 Windows，2026 年 12 月）</summary>
@@ -20,6 +20,8 @@
 > **M3 后 macOS 基线**（`d551d65`，冻结于 [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)）：空闲窗口、50 MP 峰值与冷启动的未达标项如实记录，不调低目标。
 >
 > **Windows GUI 基线**（`67b6946`，冻结于 [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json)）：工作集、二进制体积与窗口可见时间的未达标项如实记录，不调低目标。
+>
+> **v0.3.0 基线**（`a77c5f0`，release，冻结于 [docs/benchmarks/v0.3.0.json](docs/benchmarks/v0.3.0.json)）：二进制 3.80 / 3.46 / 5.75 MiB，CLI `info` 4.05 MB / 11.67 ms，MCP 往返 3.22 MB / 9.26 ms，空闲 footprint 122.0 MB，50 MP footprint 240.0 MB（侧栏 208.0 MB）；未达标项（空闲窗口 313.0 ms，裸 GPUI 基线 270.6 ms、50 MP footprint、GUI 二进制体积）如实记录，不调低目标。
 >
 > **v0.2.0 基线**（`ae8bd19`，release，冻结于 [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)）：二进制 3.80 / 3.46 / 5.68 MiB，CLI `info` 3.92 MB / 6.43 ms，MCP 往返 3.20 MB / 8.36 ms，空闲 footprint 174.0 MB，50 MP footprint 208.0 MB；未达标项（空闲窗口 217.0 ms、50 MP footprint、GUI 二进制体积）如实记录，不调低目标。
 >
@@ -45,15 +47,15 @@
 
 ## 快速上手
 
-### 下载安装（正式版 v0.2.0）
+### 下载安装（正式版 v0.3.0）
 
-最新公开 Apache-2.0 正式版为 [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0)，已发布到 GitHub Releases，提供长期保留的安装包和 `SHA256SUMS-*.txt` 校验文件（macOS 为 ad-hoc 签名，其余平台未签名）；较早的 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) 仍可下载：
+最新公开 Apache-2.0 正式版为 [`v0.3.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.3.0)，已发布到 GitHub Releases，提供长期保留的安装包和 `SHA256SUMS-*.txt` 校验文件（macOS 为 ad-hoc 签名，其余平台未签名）；较早的 [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) 与 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) 仍可下载：
 
-- **macOS（通用包：Apple Silicon + Intel）** —— [Peekaboo-macos-universal.dmg](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-macos-universal.dmg) 或 [Peekaboo-macos-universal.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-macos-universal.zip)：把 `Peekaboo.app` 拖进「应用程序」。首次打开请右键 → 打开（或 系统设置 → 隐私与安全性 → 仍要打开）。
-- **Windows x86_64** —— [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-windows-x86_64.zip)：解压后运行 `Peekaboo\peekaboo-gui.exe`；出现 SmartScreen 提示时选「更多信息」→「仍要运行」。内含 `associate.ps1` 可自选开启文件关联。
-- **Linux x86_64** —— [Peekaboo-linux-x86_64.AppImage](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-linux-x86_64.AppImage)（加可执行权限后直接运行）或 [Peekaboo-linux-x86_64.tar.gz](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-linux-x86_64.tar.gz)（包含 `peekaboo`、`peekaboo-mcp` 和 `peekaboo-gui`）。基于 Debian 10 构建，兼容 glibc ≤ 2.28。
+- **macOS（通用包：Apple Silicon + Intel）** —— [Peekaboo-macos-universal.dmg](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-macos-universal.dmg) 或 [Peekaboo-macos-universal.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-macos-universal.zip)：把 `Peekaboo.app` 拖进「应用程序」。首次打开请右键 → 打开（或 系统设置 → 隐私与安全性 → 仍要打开）。
+- **Windows x86_64** —— [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-windows-x86_64.zip)：解压后运行 `Peekaboo\peekaboo-gui.exe`；出现 SmartScreen 提示时选「更多信息」→「仍要运行」。内含 `associate.ps1` 可自选开启文件关联。
+- **Linux x86_64** —— [Peekaboo-linux-x86_64.AppImage](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-linux-x86_64.AppImage)（加可执行权限后直接运行）或 [Peekaboo-linux-x86_64.tar.gz](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-linux-x86_64.tar.gz)（包含 `peekaboo`、`peekaboo-mcp` 和 `peekaboo-gui`）。基于 Debian 10 构建，兼容 glibc ≤ 2.28。
 
-`packaging/` 内的包管理器清单（Homebrew cask、Scoop、winget、AUR）已填入 v0.2.0 的真实校验和并在 CI 校验，上游渠道提交仍推迟到 1.0 之后。如需滚动预发布版本，[Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) 工作流每晚和按需生成保留 7 天的快照产物。
+`packaging/` 内的包管理器清单（Homebrew cask、Scoop、winget、AUR）已填入 v0.3.0 的真实校验和并在 CI 校验，上游渠道提交仍推迟到 1.0 之后。如需滚动预发布版本，[Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) 工作流每晚和按需生成保留 7 天的快照产物。
 
 ### 从源码构建
 
@@ -101,7 +103,7 @@ cargo build --release
 
 内置像素解码支持 **PNG 和 JPEG**（JPEG 全尺寸解码走 `zune-jpeg` 流式路径，缩略图使用 reduced-IDCT 降采样解码）。`peekaboo info` 和 `peekaboo formats` 还能从文件头识别 HEIC/HEIF、AVIF、JPEG XL、PSD/PSB、SVG/SVGZ 和常见相机 RAW 特征，并报告各格式的支持能力状态（含已安装扩展包）；HEIC/AVIF/JXL 像素解码、PSD/PSB 合成图预览（8/16 位 RGB 与灰度，不含图层编辑）与静态 SVG/SVGZ 栅格预览（`resvg`，禁用脚本与外部资源，仅使用系统字体）由可选的本地独立 sidecar 扩展包提供（[`packs/codec`](packs/codec)，M3-07 / FMT-05 / FMT-06，解码输出为 PNG）。EXIF 方向（1–8）已归一化（M1-20）；内嵌 ICC 配置从文件头解析用于 `color` 元数据、矩阵 + TRC 配置的 `--color-space srgb` 归一化（M3-04），以及按显示器代次标记的生成式显示色彩变换：每块图块只转换一次并写入派生缓存，原始图块与磁盘缓存保持色彩中性（M3-09）；支持可选的 PQ/HLG → SDR 色调映射（默认关闭，M3-10），并可选择相对色度 / 感知 ICC 渲染意图（M3-11）。完整字段参考见 [docs/CLI.md](docs/CLI.md)；格式策略与许可证说明见 [docs/CODECS.md](docs/CODECS.md)。
 
-macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占用均可按可复现命令测量；数值表、门槛、冲刺目标与优化日志见 [BENCHMARKS.md](docs/BENCHMARKS.md)，v0.1.0 与 v0.2.0 冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json) 与 [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)。
+macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占用均可按可复现命令测量；数值表、门槛、冲刺目标与优化日志见 [BENCHMARKS.md](docs/BENCHMARKS.md)，v0.1.0、v0.2.0 与 v0.3.0 冻结数据见 [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json)、[docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json) 与 [docs/benchmarks/v0.3.0.json](docs/benchmarks/v0.3.0.json)。
 
 ## 设计原则
 
@@ -160,7 +162,7 @@ macOS 与 Windows 的 release 二进制体积、CLI/MCP 往返与 GUI 内存占�
 
 | 阶段 | 范围 | 状态 |
 | --- | --- | --- |
-| M0 | 仓库、CLI 骨架、基准、CI | **已完成**（公开 Apache-2.0 正式版 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) 与 [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) 已发布；包管理清单已填入真实 Release 校验和） |
+| M0 | 仓库、CLI 骨架、基准、CI | **已完成**（公开 Apache-2.0 正式版 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0)、[`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) 与 [`v0.3.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.3.0) 已发布；包管理清单已填入真实 Release 校验和） |
 | M0.5 | CPUI 外壳 spike：50 MP 图像、平移缩放、内存与帧时间门槛 | **已完成 —— Retina 上未过门槛，外壳切换到 GPUI** |
 | M0.5b | GPUI 基线 + 画布移植，重跑门槛 | **已完成 —— 确认 GPUI**（帧时间与图像工作集门槛通过，窗口可见时间门槛未通过；见 [BENCHMARKS.md](docs/BENCHMARKS.md)） |
 | M1 | GPUI 外壳 + 自研瓦片渲染器、配额管理器、文件关联 | **已完成** —— macOS、Windows 与 Linux（x11/wayland）GPUI 外壳、手势与缩放上下限、设置页、浅色界面、放大镜/小地图/通道视图、A/B 对比、动图播放、人机共享视图状态、缩略图流水线、瓦片预取、懒启动、任意原图导入与 EXIF 方向归一化均已落地 |

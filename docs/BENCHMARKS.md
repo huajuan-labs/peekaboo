@@ -71,6 +71,27 @@ python3 benches/baseline.py --label v0.1.0 --runs 5   # writes docs/benchmarks/v
 
 ## Version baselines
 
+### v0.3.0 — third frozen baseline
+
+macOS 27.0.0 (Darwin, arm64), Apple M4, release build (workspace version `0.3.0`, measured on commit `a77c5f0`), 5 runs, 2026-12-31. Raw data: [docs/benchmarks/v0.3.0.json](benchmarks/v0.3.0.json).
+
+| Surface | Metric | Baseline |
+| --- | --- | --- |
+| Binaries | `peekaboo` / `peekaboo-mcp` / `peekaboo-gui` | 3.80 MiB / 3.46 MiB / 5.75 MiB |
+| CLI | `info` on 1024×1024 PNG, peak RSS / wall | **4.05 MB** / **11.67 ms** (first run 537.4 ms, cold FS) |
+| CLI | `budget`, peak RSS / wall | **3.62 MB** / **10.67 ms** |
+| CLI | `thumb --size 128` on 50 MP JPEG, peak RSS / wall | **21.27 MB** / **309.0 ms** |
+| MCP | `initialize` + `tools/list` stdio round-trip, peak RSS / wall | **3.22 MB** / **9.26 ms** (first run 326.4 ms, cold FS) |
+| GUI | bare window floor, process start → window visible | **270.6 ms** (min 254.1) |
+| GUI | bare window floor, `phys_footprint` steady / peak | **92.0 MB** / 142.0 MB |
+| GUI | process start → window visible, idle | **313.0 ms** (min 284.4; +42.4 ms over bare) |
+| GUI | idle `phys_footprint` | **122.0 MB** |
+| GUI | process start → window visible, 50 MP prepared tiles | **328.2 ms** (min 291.4) |
+| GUI | 50 MP `phys_footprint` steady / peak | **240.0 MB** (+118.0 MB over idle) / 292.0 MB |
+| GUI | 50 MP `phys_footprint`, sidebar open steady / peak | 208.0 MB / 260.0 MB |
+
+Recorded misses are not hidden: the idle window-visible median (313.0 ms) sits above the ≤ 150 ms gate (bare GPUI floor itself measured 270.6 ms here), the 50 MP steady footprint (240.0 MB) exceeds the ≤ 160 MB gate, and `peekaboo-gui` (5.75 MiB) exceeds the ≤ 4.0 MiB product target; the >100 MP profile stays within its separate ≤ 240 MB steady / ≤ 260 MB peak budget (BENCH-06), and gates are not lowered.
+
 ### v0.2.0 — second frozen baseline
 
 macOS 27.0.0 (Darwin, arm64), Apple M4, release build (workspace version `0.2.0`, measured on commit `ae8bd19`), 5 runs, 2026-12-30. Raw data: [docs/benchmarks/v0.2.0.json](benchmarks/v0.2.0.json).

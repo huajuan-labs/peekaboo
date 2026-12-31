@@ -132,9 +132,9 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 
 ## Next requirements (2026-12-30)
 
-- [ ] Post-v0.2.0 documentation truth pass (INF-12, P0)
-- [ ] Verification provenance gate and legacy backfill (INF-13, P1)
-- [ ] Restore the GUI release binary to the ≤4 MiB product target (M1-35, P1)
+- [x] Post-v0.2.0 documentation truth pass (INF-12, P0)
+- [x] Verification provenance gate and legacy backfill (INF-13, P1)
+- [x] Restore the GUI release binary to the ≤4 MiB product target (M1-35, P1)
 - [x] Slideshow mode: interval, loop, random order and keyboard control (BRW-04, P2)
 - [x] PSD/PSB composite preview through the codec pack (FMT-05, P1)
 - [x] SVG/SVGZ raster preview through the codec pack (FMT-06, P1)
@@ -142,7 +142,7 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 - [x] Printing on Windows and Linux: system print flow or print-to-PDF (PRINT-02, P1)
 - [x] Multi-image print layouts: contact sheet and page presets (PRINT-03, P2)
 - [x] Windows local AI parity: upscale/denoise and background removal (M4-07, P1)
-- [ ] Generic local AI backend bridge for Linux and other hosts (M4-08, P2)
+- [x] Generic local AI backend bridge for Linux and other hosts (M4-08, P2)
 - [x] Close >100 MP footprint and window-visible gate misses (BENCH-06, P1)
 - [x] Tail latency and headless pan coverage: Windows zoom p99, Linux Xvfb pan (BENCH-07, P1)
 

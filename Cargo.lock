@@ -3826,7 +3826,7 @@ dependencies = [
 
 [[package]]
 name = "peekaboo-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "gpui",
@@ -3841,7 +3841,7 @@ dependencies = [
 
 [[package]]
 name = "peekaboo-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "flate2",
@@ -3856,7 +3856,7 @@ dependencies = [
 
 [[package]]
 name = "peekaboo-codecs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "peekaboo-core",
  "serde_json",
@@ -3864,7 +3864,7 @@ dependencies = [
 
 [[package]]
 name = "peekaboo-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "image",
@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "peekaboo-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "peekaboo-codecs",
@@ -3888,7 +3888,7 @@ dependencies = [
 
 [[package]]
 name = "peekaboo-packs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",

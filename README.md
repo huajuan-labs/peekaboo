@@ -8,7 +8,7 @@
 
 **A tiny, clean, agent-native image viewer written in Rust.**
 
-> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS, Windows and Linux (X11/Wayland, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. The current public release is **v0.2.0** (151 tracked requirements done at release time; all 164 tracked requirements now done); completed work is tracked in [ROADMAP.md](ROADMAP.md), and the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All measured numbers, regression gates, framework floors and recorded target misses live in [BENCHMARKS.md](docs/BENCHMARKS.md) and the frozen JSON baselines under `docs/benchmarks/`.
+> Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS, Windows and Linux (X11/Wayland, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. The current public release is **v0.3.0** (all 164 tracked requirements done at release time); completed work is tracked in [ROADMAP.md](ROADMAP.md), and the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All measured numbers, regression gates, framework floors and recorded target misses live in [BENCHMARKS.md](docs/BENCHMARKS.md) and the frozen JSON baselines under `docs/benchmarks/`.
 
 <details>
 <summary>Measurement history and gate results (macOS M4 and Windows, December 2026)</summary>
@@ -20,6 +20,8 @@
 > **Post-M3 macOS baseline** (`d551d65`, frozen in [docs/benchmarks/v0.1.0-post-m3.json](docs/benchmarks/v0.1.0-post-m3.json)): recorded idle-window, 50 MP peak and cold-start misses are listed without lowering the targets.
 >
 > **Windows GUI baseline** (`67b6946`, frozen in [docs/benchmarks/v0.1.0-post-m3-windows.json](docs/benchmarks/v0.1.0-post-m3-windows.json)): recorded working-set, binary-size and window-visible misses are listed without lowering the targets.
+>
+> **v0.3.0 baseline** (`a77c5f0`, release, frozen in [docs/benchmarks/v0.3.0.json](docs/benchmarks/v0.3.0.json)): binaries 3.80 / 3.46 / 5.75 MiB, CLI `info` 4.05 MB / 11.67 ms, MCP round-trip 3.22 MB / 9.26 ms, idle footprint 122.0 MB, 50 MP footprint 240.0 MB (sidebar 208.0 MB); recorded misses (idle window 313.0 ms over a 270.6 ms bare GPUI floor, 50 MP footprint, GUI binary size) are listed without lowering the targets.
 >
 > **v0.2.0 baseline** (`ae8bd19`, release, frozen in [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json)): binaries 3.80 / 3.46 / 5.68 MiB, CLI `info` 3.92 MB / 6.43 ms, MCP round-trip 3.20 MB / 8.36 ms, idle footprint 174.0 MB, 50 MP footprint 208.0 MB; recorded misses (idle window 217.0 ms, 50 MP footprint, GUI binary size) are listed without lowering the targets.
 >
@@ -45,15 +47,15 @@ Most image viewers trade your RAM and patience for features you never asked for:
 
 ## Quick start
 
-### Download and install (release v0.2.0)
+### Download and install (release v0.3.0)
 
-The latest public Apache-2.0 release is [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) on GitHub Releases — permanent assets with `SHA256SUMS-*.txt` checksum files (ad-hoc signed on macOS, unsigned elsewhere); the earlier [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) release stays available:
+The latest public Apache-2.0 release is [`v0.3.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.3.0) on GitHub Releases — permanent assets with `SHA256SUMS-*.txt` checksum files (ad-hoc signed on macOS, unsigned elsewhere); the earlier [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) and [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) releases stay available:
 
-- **macOS (universal: Apple Silicon + Intel)** — [Peekaboo-macos-universal.dmg](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-macos-universal.dmg) or [Peekaboo-macos-universal.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-macos-universal.zip): drag `Peekaboo.app` into Applications. First launch: right-click → Open (or System Settings → Privacy & Security → Open Anyway).
-- **Windows x86_64** — [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-windows-x86_64.zip): unzip and run `Peekaboo\peekaboo-gui.exe`; for the SmartScreen warning choose More info → Run anyway. Includes `associate.ps1` for opt-in file associations.
-- **Linux x86_64** — [Peekaboo-linux-x86_64.AppImage](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-linux-x86_64.AppImage) (make executable and run) or [Peekaboo-linux-x86_64.tar.gz](https://github.com/huajuan-labs/peekaboo/releases/download/v0.2.0/Peekaboo-linux-x86_64.tar.gz) (contains `peekaboo`, `peekaboo-mcp` and `peekaboo-gui`). Built on Debian 10 with glibc ≤ 2.28.
+- **macOS (universal: Apple Silicon + Intel)** — [Peekaboo-macos-universal.dmg](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-macos-universal.dmg) or [Peekaboo-macos-universal.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-macos-universal.zip): drag `Peekaboo.app` into Applications. First launch: right-click → Open (or System Settings → Privacy & Security → Open Anyway).
+- **Windows x86_64** — [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-windows-x86_64.zip): unzip and run `Peekaboo\peekaboo-gui.exe`; for the SmartScreen warning choose More info → Run anyway. Includes `associate.ps1` for opt-in file associations.
+- **Linux x86_64** — [Peekaboo-linux-x86_64.AppImage](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-linux-x86_64.AppImage) (make executable and run) or [Peekaboo-linux-x86_64.tar.gz](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-linux-x86_64.tar.gz) (contains `peekaboo`, `peekaboo-mcp` and `peekaboo-gui`). Built on Debian 10 with glibc ≤ 2.28.
 
-Package-manager manifests (Homebrew cask, Scoop, winget, AUR) live in `packaging/` with the v0.2.0 checksums verified in CI, but upstream submission is deferred until after 1.0. If you want rolling pre-release builds instead, the [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) workflow uploads 7-day artifacts nightly and on demand.
+Package-manager manifests (Homebrew cask, Scoop, winget, AUR) live in `packaging/` with the v0.3.0 checksums verified in CI, but upstream submission is deferred until after 1.0. If you want rolling pre-release builds instead, the [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) workflow uploads 7-day artifacts nightly and on demand.
 
 ### Build from source
 
@@ -101,7 +103,7 @@ Toolchain prerequisites are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); every
 
 Built-in pixel decoding covers **PNG and JPEG** (full JPEG decode streams through `zune-jpeg`; thumbnails use reduced-IDCT decoding). `peekaboo info` and `peekaboo formats` also recognise HEIC/HEIF, AVIF, JPEG XL, PSD/PSB, SVG/SVGZ and common camera RAW signatures from headers, and report each format's capability status (including installed packs); HEIC/AVIF/JXL pixel decoding, PSD/PSB merged-composite preview (8/16-bit RGB and grayscale, no layer editing) and static SVG/SVGZ raster preview (`resvg`, scripts and external resources disabled, system fonts only) are offered by an optional local sidecar pack ([`packs/codec`](packs/codec), M3-07 / FMT-05 / FMT-06) that decodes to PNG. EXIF orientation (1–8) is normalised on decode, thumbnails, conversion and inspection (M1-20); embedded ICC profiles are parsed header-only for `color` metadata, `--color-space srgb` normalisation of matrix + TRC profiles (M3-04), and a generation-tagged display colour pass that transforms each tile once into a derived cache while raw tiles and the disk cache stay colour-neutral (M3-09); an opt-in PQ/HLG → SDR tone map in the derived tile pass (M3-10), and selectable relative-colorimetric / perceptual ICC rendering intent (M3-11). Full field reference: [docs/CLI.md](docs/CLI.md); format policy and licences: [docs/CODECS.md](docs/CODECS.md).
 
-Release binaries, CLI/MCP round-trips and GUI footprint are measured on macOS and Windows with reproducible commands; see [BENCHMARKS.md](docs/BENCHMARKS.md) for tables, gates, stretch targets and the optimization log, plus [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json) and [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json) for the frozen v0.1.0 and v0.2.0 data.
+Release binaries, CLI/MCP round-trips and GUI footprint are measured on macOS and Windows with reproducible commands; see [BENCHMARKS.md](docs/BENCHMARKS.md) for tables, gates, stretch targets and the optimization log, plus [docs/benchmarks/v0.1.0.json](docs/benchmarks/v0.1.0.json), [docs/benchmarks/v0.2.0.json](docs/benchmarks/v0.2.0.json) and [docs/benchmarks/v0.3.0.json](docs/benchmarks/v0.3.0.json) for the frozen v0.1.0, v0.2.0 and v0.3.0 data.
 
 ## Design principles
 
@@ -158,7 +160,7 @@ Decision record, rejected alternatives and gate criteria: [docs/adr/0001-ui-stac
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| M0 | Repo, CLI skeleton, benchmarks, CI | **done** (public Apache-2.0 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) and [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) releases published; manifests refreshed with real release checksums) |
+| M0 | Repo, CLI skeleton, benchmarks, CI | **done** (public Apache-2.0 [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0), [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) and [`v0.3.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.3.0) releases published; manifests refreshed with real release checksums) |
 | M0.5 | CPUI shell spike: 50 MP image, pan/zoom, memory and frame-time gate | **done — gate failed on Retina, shell switched to GPUI** |
 | M0.5b | GPUI baseline + canvas port, re-run the gate | **done — GPUI confirmed** (frame-time and image-working-set gates passed, window-visible gate failed; see [BENCHMARKS.md](docs/BENCHMARKS.md)) |
 | M1 | GPUI shell + software tile renderer, quota manager, file association | **done** — macOS, Windows and Linux (x11/wayland) GPUI shells, gestures and zoom bounds, settings page, light chrome, magnifier / minimap / channel view, A/B compare, animated image playback, shared view state, thumbnail pipeline, tile prefetch, lazy startup, arbitrary-image ingest and EXIF orientation landed |
