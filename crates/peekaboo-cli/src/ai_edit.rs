@@ -112,19 +112,22 @@ pub(crate) fn run_retouch(
         peekaboo_sidecar::packs_root().as_deref(),
     )
     .map_err(sidecar_err)?;
-    emit(
-        &with_optional(
-            json!({
-                "output": outcome.output.display().to_string(),
-                "mode": mode,
-                "rect": rect,
-                "schema_version": 1,
-            }),
-            "wall_ms",
-            outcome.wall_ms,
-        ),
-        !compact,
+    let mut payload = with_optional(
+        json!({
+            "output": outcome.output.display().to_string(),
+            "mode": mode,
+            "rect": rect,
+            "schema_version": 1,
+        }),
+        "wall_ms",
+        outcome.wall_ms,
     );
+    peekaboo_sidecar::attach_envelope(
+        &mut payload,
+        &outcome,
+        format!("retouch {mode} produced a new PNG; input untouched"),
+    );
+    emit(&payload, !compact);
     Ok(())
 }
 
@@ -225,6 +228,11 @@ pub(crate) fn run_upscale(
     if let Some(gpu) = outcome.gpu {
         payload["gpu"] = json!(gpu);
     }
+    peekaboo_sidecar::attach_envelope(
+        &mut payload,
+        &outcome,
+        format!("{mode} at scale {scale}x produced a new PNG; input untouched"),
+    );
     emit(&payload, !compact);
     Ok(())
 }
@@ -286,6 +294,11 @@ pub(crate) fn run_bgremove(
     if let Some(gpu) = outcome.gpu {
         payload["gpu"] = json!(gpu);
     }
+    peekaboo_sidecar::attach_envelope(
+        &mut payload,
+        &outcome,
+        format!("background {background} cutout produced a new PNG; input untouched"),
+    );
     emit(&payload, !compact);
     Ok(())
 }

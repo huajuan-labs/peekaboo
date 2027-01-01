@@ -3605,7 +3605,11 @@ title = "Open-source sidecar contract and pack governance for semantic image edi
 milestone = "M2"
 area = "docs"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "d109c45"
 source = "docs/adr/0004-agent-image-editing-sidecars.md; docs/AGENT-CAPABILITY-CHECKLIST.md §4"
 acceptance = [
   "ADR 0004 records the deterministic-core / open-source-sidecar boundary, the rejected cloud and GUI-fork alternatives, and the revisit triggers",

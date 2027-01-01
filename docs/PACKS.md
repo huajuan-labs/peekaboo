@@ -71,6 +71,25 @@ Validation rules enforced by `peekaboo_packs::PackManifest`:
   being launched (`pack_unsupported`).
 - `args`: at most 16 control-free strings.
 - `idle_secs`: `1..=3600` (default 30); `timeout_secs`: `1..=300` (default 30). No duplicate names.
+- **Model-weight governance (AGENT-12):** `semantic` (bool, default `false`) marks a semantic-AI pack. When `semantic: true`, all three fields `model_id` (upstream model/weight id, 1..=200 chars, control-free), `weight_license` (licence of the **weights**, which may differ from wrapper code) and `commercial_use` are **required** and enforced by `PackSpec::validate`. `commercial_use` must be one of `allowed`, `attribution-required`, `non-commercial-only`, `restricted` whenever present (on any pack). `pack list` and `pack status` include `model_id` / `weight_license` / `commercial_use` when declared.
+
+Example semantic pack entry (`semantic: true`):
+
+```json
+{
+  "name": "lama-erase",
+  "version": "0.1.0",
+  "sha256": "<64 lowercase hex characters>",
+  "binary": "lama-erase",
+  "semantic": true,
+  "model_id": "Sanster/LaMa",
+  "weight_license": "Apache-2.0",
+  "commercial_use": "allowed",
+  "description": "Local LaMa inpainting sidecar"
+}
+```
+
+Weights under non-commercial licences (for example CC-BY-NC) must set `weight_license` to that licence and `commercial_use` to `"non-commercial-only"`; hosts and operators can then filter them out rather than relying on the repository's code licence.
 
 Storage root: `PEEKABOO_PACKS_DIR`, otherwise macOS
 `~/Library/Application Support/Peekaboo/packs`, Windows `%LOCALAPPDATA%\Peekaboo\packs`,
@@ -126,6 +145,14 @@ Crash-loop quarantine:
   and never touches installed pack files or the manifest.
 - Quarantine failures use the structured CLI code `pack_quarantined`; a pinned digest mismatch
   uses `pack_digest_mismatch`; an unsupported platform uses `pack_unsupported`.
+- **All semantic packs follow this rule (AGENT-12).** It applies not only to `ocr` (M4-06) and
+  `PackStore::resolve`, but to every AI sidecar pack (`agent`, `retouch`, `upscale`, `bgremove`
+  and future `semantic: true` packs). Quarantined semantic packs are omitted from MCP
+  `tools/list` (`plan_edits` for `agent`, `retouch_image` for `retouch`, `upscale_image` for
+  `upscale`, `remove_background` for `bgremove`, `ocr` for `ocr`) and refuse `tools/call` with
+  `pack_quarantined`. Independent of quarantine, `tools/list` also omits write tools that the
+  host's `--allow-writes` / `--allow-tool` permissions do not enable, and disabled tools refuse
+  calls with `write_denied`.
 
 ## Sidecar protocol
 

@@ -17,6 +17,15 @@ pub const MAX_IDLE_SECS: u64 = 3600;
 pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 pub const MAX_TIMEOUT_SECS: u64 = 300;
 const MAX_URL_LEN: usize = 2048;
+const MAX_MODEL_FIELD_LEN: usize = 200;
+
+/// Permitted values for `PackSpec::commercial_use` (AGENT-12 weight governance).
+pub const COMMERCIAL_USE_SCOPES: [&str; 4] = [
+    "allowed",
+    "attribution-required",
+    "non-commercial-only",
+    "restricted",
+];
 
 /// Host platform tokens accepted in the manifest `platforms` list and reported by
 /// `PackStatus::platform` (matches `std::env::consts::OS`).
@@ -71,6 +80,21 @@ pub struct PackSpec {
     pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub description: Option<String>,
+    /// True for a semantic-AI model pack (AGENT-12). Semantic packs MUST declare
+    /// `model_id`, `weight_license` and `commercial_use` and are subject to
+    /// crash-loop quarantine and MCP `tools/list` omission.
+    #[serde(default)]
+    pub semantic: bool,
+    /// Upstream model/weight identifier, e.g. `lama` or `briaai/RMBG-1.4`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    /// Licence of the model weights (not just the wrapper code), e.g. `Apache-2.0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_license: Option<String>,
+    /// Commercial-use scope: one of `allowed`, `attribution-required`,
+    /// `non-commercial-only` or `restricted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commercial_use: Option<String>,
 }
 
 impl PackSpec {
@@ -147,6 +171,45 @@ impl PackSpec {
                 "pack '{}': timeout_secs must be between 1 and {MAX_TIMEOUT_SECS}",
                 self.name
             ));
+        }
+        for (label, value) in [
+            ("model_id", &self.model_id),
+            ("weight_license", &self.weight_license),
+            ("commercial_use", &self.commercial_use),
+        ] {
+            if let Some(text) = value
+                && (text.is_empty()
+                    || text.len() > MAX_MODEL_FIELD_LEN
+                    || text.chars().any(char::is_control))
+            {
+                return Err(format!(
+                    "pack '{}': {label} must be 1..={MAX_MODEL_FIELD_LEN} control-free characters",
+                    self.name
+                ));
+            }
+        }
+        if let Some(scope) = &self.commercial_use
+            && !COMMERCIAL_USE_SCOPES.contains(&scope.as_str())
+        {
+            return Err(format!(
+                "pack '{}': invalid commercial_use '{scope}' (expected one of {})",
+                self.name,
+                COMMERCIAL_USE_SCOPES.join(", ")
+            ));
+        }
+        if self.semantic {
+            for (label, value) in [
+                ("model_id", &self.model_id),
+                ("weight_license", &self.weight_license),
+                ("commercial_use", &self.commercial_use),
+            ] {
+                if value.as_deref().is_none_or(str::is_empty) {
+                    return Err(format!(
+                        "pack '{}': semantic pack requires {label}",
+                        self.name
+                    ));
+                }
+            }
         }
         if let Some(desc) = &self.description
             && desc.len() > 512
@@ -344,6 +407,10 @@ mod tests {
             idle_secs: None,
             timeout_secs: None,
             description: None,
+            semantic: false,
+            model_id: None,
+            weight_license: None,
+            commercial_use: None,
         }
     }
 
@@ -547,5 +614,83 @@ mod tests {
             spec.platforms = bad;
             assert!(spec.validate().is_err(), "platforms {:?}", spec.platforms);
         }
+    }
+}
+
+#[cfg(test)]
+mod semantic_governance_tests {
+    use super::*;
+
+    fn sha() -> String {
+        "a".repeat(64)
+    }
+
+    fn semantic_spec() -> PackSpec {
+        PackSpec {
+            name: "lama-erase".into(),
+            version: "0.1.0".into(),
+            url: None,
+            sha256: sha(),
+            binary: Some("lama-erase".into()),
+            platforms: vec![],
+            args: vec![],
+            idle_secs: None,
+            timeout_secs: None,
+            description: None,
+            semantic: true,
+            model_id: Some("Sanster/LaMa".into()),
+            weight_license: Some("Apache-2.0".into()),
+            commercial_use: Some("allowed".into()),
+        }
+    }
+
+    #[test]
+    fn semantic_packs_must_record_model_licence_and_commercial_scope() {
+        let spec = semantic_spec();
+        assert!(spec.validate().is_ok());
+
+        for field in 0..3 {
+            let mut broken = spec.clone();
+            match field {
+                0 => broken.model_id = None,
+                1 => broken.weight_license = None,
+                _ => broken.commercial_use = None,
+            }
+            let err = broken.validate().unwrap_err();
+            assert!(err.contains("semantic pack requires"), "{err}");
+        }
+
+        // Code licence and weight licence can differ: licence string is not assumed open.
+        let mut non_commercial = spec.clone();
+        non_commercial.weight_license = Some("CC-BY-NC-4.0".into());
+        non_commercial.commercial_use = Some("non-commercial-only".into());
+        assert!(non_commercial.validate().is_ok());
+
+        // Invalid commercial_use scope is rejected even on non-semantic packs.
+        let mut bad_scope = semantic_spec();
+        bad_scope.commercial_use = Some("probably-ok".into());
+        assert!(
+            bad_scope
+                .validate()
+                .unwrap_err()
+                .contains("invalid commercial_use")
+        );
+
+        let mut non_semantic_bad = spec.clone();
+        non_semantic_bad.semantic = false;
+        non_semantic_bad.commercial_use = Some("everything".into());
+        assert!(non_semantic_bad.validate().is_err());
+
+        // Round-trip through JSON keeps all governance fields.
+        let manifest = PackManifest {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            packs: vec![spec],
+        };
+        let parsed = PackManifest::from_json(&serde_json::to_string(&manifest).unwrap()).unwrap();
+        assert!(parsed.packs[0].semantic);
+        assert_eq!(
+            parsed.packs[0].weight_license.as_deref(),
+            Some("Apache-2.0")
+        );
     }
 }

@@ -1669,7 +1669,7 @@ fn call_inner(
                 Ok(outcome) => outcome,
                 Err(e) => return sidecar_error(e),
             };
-            let payload = with_optional(
+            let mut payload = with_optional(
                 json!({
                     "output": outcome.output.display().to_string(),
                     "mode": mode,
@@ -1680,6 +1680,11 @@ fn call_inner(
                 }),
                 "wall_ms",
                 outcome.wall_ms,
+            );
+            peekaboo_sidecar::attach_envelope(
+                &mut payload,
+                &outcome,
+                format!("retouch {mode} produced a new PNG; input untouched"),
             );
             match sidecar_return_image(&outcome.output, &args, permissions) {
                 Ok(Some(png)) => ToolResult::json_with_image(payload, &png),
@@ -1754,7 +1759,7 @@ fn call_inner(
                 "output_bytes",
                 outcome.output_bytes,
             );
-            let payload = match outcome.gpu {
+            let mut payload = match outcome.gpu {
                 Some(gpu) => {
                     let mut payload = payload;
                     payload["gpu"] = json!(gpu);
@@ -1762,6 +1767,11 @@ fn call_inner(
                 }
                 None => payload,
             };
+            peekaboo_sidecar::attach_envelope(
+                &mut payload,
+                &outcome,
+                format!("{mode} at scale {scale}x produced a new PNG; input untouched"),
+            );
             match sidecar_return_image(&outcome.output, &args, permissions) {
                 Ok(Some(png)) => ToolResult::json_with_image(payload, &png),
                 Ok(None) => ToolResult::json(payload),
@@ -1827,7 +1837,7 @@ fn call_inner(
                 "output_bytes",
                 outcome.output_bytes,
             );
-            let payload = match outcome.gpu {
+            let mut payload = match outcome.gpu {
                 Some(gpu) => {
                     let mut payload = payload;
                     payload["gpu"] = json!(gpu);
@@ -1835,6 +1845,11 @@ fn call_inner(
                 }
                 None => payload,
             };
+            peekaboo_sidecar::attach_envelope(
+                &mut payload,
+                &outcome,
+                format!("background {background} cutout produced a new PNG; input untouched"),
+            );
             match sidecar_return_image(&outcome.output, &args, permissions) {
                 Ok(Some(png)) => ToolResult::json_with_image(payload, &png),
                 Ok(None) => ToolResult::json(payload),
@@ -3116,6 +3131,12 @@ mod tests {
         let v: Value = serde_json::from_str(&result.content[0].text).unwrap();
         assert_eq!(v["schema_version"], 1);
         assert_eq!(v["output"], out.display().to_string());
+        // AGENT-12 canonical envelope fields are present alongside legacy keys.
+        assert_eq!(v["output_path"], out.display().to_string());
+        assert_eq!(v["schema_version"], 1);
+        assert!(v["diff_summary"].is_string());
+        assert!(v.get("confidence").is_some());
+        assert!(v.get("timing_ms").is_some());
         assert_eq!(v["wall_ms"], 7);
         assert!(result.content.iter().any(|c| c.kind == "image"));
         assert!(out.is_file());

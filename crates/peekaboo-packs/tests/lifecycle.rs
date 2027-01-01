@@ -77,6 +77,10 @@ fn test_download_on_demand_and_idle_shutdown() {
         idle_secs: Some(1),
         timeout_secs: Some(5),
         description: Some("fake sidecar".into()),
+        semantic: false,
+        model_id: None,
+        weight_license: None,
+        commercial_use: None,
     };
     let manifest = PackManifest {
         schema_version: 1,
@@ -164,6 +168,10 @@ fn test_crash_loop_quarantines_until_reset() {
         idle_secs: Some(1),
         timeout_secs: Some(5),
         description: Some("crashing sidecar".into()),
+        semantic: false,
+        model_id: None,
+        weight_license: None,
+        commercial_use: None,
     };
     let manifest = PackManifest {
         schema_version: 1,

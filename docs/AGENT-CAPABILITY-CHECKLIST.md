@@ -276,7 +276,7 @@ verify = ["cargo test -p peekaboo-packs", "cargo test -p peekaboo-mcp", "python3
 | L3 合成/排版 | 自研轻量 JSON op 渲染 + `cosmic-text` | MIT / Apache-2.0 | `AGENT-05` |
 | L4 语义 AI | IOPaint (Apache-2.0)、rembg (MIT)、Real-ESRGAN (BSD-3)、Step1X-Edit (Apache-2.0)、GFPGAN/CodeFormer、ComfyUI (GPL-3.0，可选外部引擎) | 多为宽松 | `AGENT-14`、`AGENT-15`、`AGENT-16` |
 
-**统一 sidecar 契约**：`{op, path, region|mask, params, profile}` → `{output_path, schema_version, diff_summary, confidence, timing_ms}`；不覆盖输入、走 `--allow-writes` 与 batch journal，复用 M4-04/M4-06 的显式安装、SHA-256 校验、空闲退出与崩溃隔离。**代码开源不等于模型权重可商用**，每个 pack manifest 必须记录模型标识、权重许可证与商用范围。
+**统一 sidecar 契约（AGENT-12 ✅ 已落地）**：`{op, path, region|mask, params, profile}` → `{output_path, schema_version, diff_summary, confidence, timing_ms}`（ADR 0004 已规范化定义，并在 CLI `retouch`/`upscale`/`bgremove` 与 MCP `retouch_image`/`upscale_image`/`remove_background` 实现，保留旧 `output`/`wall_ms` 字段兼容）；不覆盖输入、走 `--allow-writes` 与 `--scope` 校验，复用 M4-04/M4-06 显式安装、SHA-256 校验、空闲退出与崩溃隔离。**代码开源不等于模型权重可商用**：`PackSpec` 已新增 `semantic`/`model_id`/`weight_license`/`commercial_use` 并对 semantic pack 强制校验，`tools/list` 对所有语义包执行 quarantine 与写权限双重省略。
 
 **落地顺序**：L1/L2 确定性算子 → CPU 可跑的小权重 pack（IOPaint/LaMa ~200 MB、rembg/U2-Net ~176 MB）→ GPU pack（Real-ESRGAN、Step1X-Edit）。详见 [ADR 0004](adr/0004-agent-image-editing-sidecars.md)。
 

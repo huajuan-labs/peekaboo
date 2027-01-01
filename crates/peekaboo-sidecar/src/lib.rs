@@ -1258,6 +1258,30 @@ pub fn run_bgremove(
     )
 }
 
+/// Adds the canonical AGENT-12 host-facing envelope fields to a sidecar result
+/// payload: `output_path`, `schema_version`, `diff_summary`, `confidence` and
+/// `timing_ms`. Legacy keys (`output`, `wall_ms`, …) are left untouched so
+/// existing callers stay compatible. `confidence` is `null` unless a backend
+/// explicitly reports one — Peekaboo never fabricates a model confidence.
+pub fn attach_envelope(
+    payload: &mut serde_json::Value,
+    outcome: &OutputOutcome,
+    diff_summary: impl Into<String>,
+) {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.entry("output_path".to_string())
+            .or_insert_with(|| serde_json::json!(outcome.output.display().to_string()));
+        obj.insert("schema_version".to_string(), serde_json::json!(1));
+        obj.insert(
+            "diff_summary".to_string(),
+            serde_json::json!(diff_summary.into()),
+        );
+        obj.entry("confidence".to_string())
+            .or_insert(serde_json::Value::Null);
+        obj.insert("timing_ms".to_string(), serde_json::json!(outcome.wall_ms));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

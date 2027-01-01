@@ -162,7 +162,8 @@ Multimodal agent perception / grounding / editing / verification gaps, with acce
 
 Deterministic-core + open-source-sidecar direction recorded in [ADR 0004](docs/adr/0004-agent-image-editing-sidecars.md) and tracked in `dev-loop/backlog.toml`:
 
-- [ ] P1: `AGENT-12` sidecar contract and pack governance, `AGENT-14` IOPaint erase/inpaint/outpaint pack, `AGENT-15` rembg CPU cutout pack
+- [x] P1: `AGENT-12` sidecar contract and pack governance
+- [ ] P1: `AGENT-14` IOPaint erase/inpaint/outpaint pack, `AGENT-15` rembg CPU cutout pack
 - [ ] P2: `AGENT-13` deterministic L2 colour grading/filters, `AGENT-16` optional GPU super-resolution and instruction-edit packs
 
 ## GUI parity and MCP surface completeness (2027-01-01)

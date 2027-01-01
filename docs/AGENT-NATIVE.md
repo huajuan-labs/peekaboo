@@ -67,6 +67,10 @@ then the newest installed pack, then `PATH`; never a download), every request li
 `pack_quarantined`, `pack_error`, `timeout`, `invalid_plan` or `invalid_output` errors, and
 repeated crashes quarantine the pack exactly like OCR (`peekaboo pack reset <pack>`).
 The CLI exposes the same protocols as `peekaboo plan` / `retouch` / `upscale` / `bgremove`.
+Per [ADR 0004](adr/0004-agent-image-editing-sidecars.md)'s normative envelope (AGENT-12), the three image-producing tools (`retouch_image`,
+`upscale_image`, `remove_background` and their CLI equivalents) additionally return
+`output_path`, `schema_version`, `diff_summary`, `confidence` (`null` unless the backend reports
+one) and `timing_ms`, alongside the legacy `output` / `wall_ms` keys.
 
 All write tools are off by default; a denied write returns a structured `is_error: true` tool
 result with `write_denied`, never a silent no-op. Hosts can narrow write access further

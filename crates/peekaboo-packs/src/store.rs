@@ -36,6 +36,12 @@ pub struct PackStatus {
     pub downloadable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commercial_use: Option<String>,
 }
 
 /// Result of ensuring a pack is present locally.
@@ -218,6 +224,9 @@ impl PackStore {
                 timeout_secs: spec.timeout_secs(),
                 downloadable: spec.url.is_some(),
                 description: spec.description.clone(),
+                model_id: spec.model_id.clone(),
+                weight_license: spec.weight_license.clone(),
+                commercial_use: spec.commercial_use.clone(),
             });
         }
         Ok(statuses)
@@ -440,6 +449,10 @@ mod tests {
             idle_secs: Some(2),
             timeout_secs: None,
             description: Some("test pack".into()),
+            semantic: false,
+            model_id: None,
+            weight_license: None,
+            commercial_use: None,
         }
     }
 
