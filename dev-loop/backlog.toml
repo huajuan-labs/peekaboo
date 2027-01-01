@@ -3660,7 +3660,7 @@ title = "rembg-based open-source sidecar pack for CPU-viable background removal"
 milestone = "M2"
 area = "infra"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "user@cubebox-"
 claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
@@ -3672,6 +3672,7 @@ acceptance = [
   "Weight licence, install provenance and idle shutdown follow M4-04/M4-06; no automatic download",
 ]
 verify = ["cargo test -p peekaboo-packs", "cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+commit = "376a729"
 
 [[requirement]]
 id = "AGENT-16"
