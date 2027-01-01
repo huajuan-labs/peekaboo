@@ -3605,7 +3605,7 @@ title = "Open-source sidecar contract and pack governance for semantic image edi
 milestone = "M2"
 area = "docs"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "user@cubebox-"
 claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
@@ -3617,6 +3617,7 @@ acceptance = [
   "Pack manifests record model identifier, weight licence and commercial-use scope; crash quarantine and tools/list omission from M4-06 apply to all semantic packs",
 ]
 verify = ["python3 dev-loop/dev_loop.py lint", "python3 -c \"from pathlib import Path; assert Path('docs/adr/0004-agent-image-editing-sidecars.md').is_file()\""]
+commit = "ac7211a"
 
 [[requirement]]
 id = "AGENT-13"
