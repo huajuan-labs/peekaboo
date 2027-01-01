@@ -10,7 +10,7 @@ use peekaboo_mcp::protocol::{
     INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, MCP_PROTOCOL_VERSION, METHOD_NOT_FOUND,
     PARSE_ERROR, Request, Response, ToolResult,
 };
-use peekaboo_mcp::tools::{ImageContentLimits, Permissions, call, tools_list};
+use peekaboo_mcp::tools::{ImageContentLimits, Permissions, call, tools_list_for_permissions};
 use serde_json::{Value, json};
 
 const SERVER_NAME: &str = "peekaboo-mcp";
@@ -50,7 +50,7 @@ fn dispatch(request: Request, permissions: &Permissions, sidecars: &Sidecars) ->
         }
         "notifications/initialized" | "notifications/cancelled" => return None,
         "ping" => Response::ok(id.clone(), json!({})),
-        "tools/list" => Response::ok(id.clone(), tools_list()),
+        "tools/list" => Response::ok(id.clone(), tools_list_for_permissions(permissions)),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str);
             match name {
@@ -111,9 +111,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut allow_download = false;
     let mut max_download_bytes = peekaboo_url::DEFAULT_MAX_DOWNLOAD_BYTES;
     let mut limits = ImageContentLimits::default();
+    let mut allowed_tools: Vec<String> = Vec::new();
+    let mut scopes: Vec<std::path::PathBuf> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--allow-tool" => {
+                let value = args.next().ok_or("--allow-tool requires a tool name")?;
+                allowed_tools.push(value);
+            }
+            "--scope" => {
+                let value = args.next().ok_or("--scope requires a directory")?;
+                let path = std::path::PathBuf::from(&value);
+                if !path.is_dir() {
+                    return Err(format!("--scope '{value}' is not an existing directory").into());
+                }
+                scopes.push(path);
+            }
             "--version" | "-V" => {
                 println!("{SERVER_NAME} {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
@@ -149,13 +163,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             other => {
                 eprintln!(
-                    "peekaboo-mcp: unknown argument '{other}' (expected --allow-writes, --allow-download, --max-download-bytes, --image-max-edge, --image-max-bytes)"
+                    "peekaboo-mcp: unknown argument '{other}' (expected --allow-writes, --allow-tool, --scope, --allow-download, --max-download-bytes, --image-max-edge, --image-max-bytes)"
                 );
                 std::process::exit(2);
             }
         }
     }
     let mut permissions = Permissions::with_limits(allow_writes, limits);
+    if !allowed_tools.is_empty() {
+        permissions = permissions.with_write_tools(allowed_tools);
+    }
+    if !scopes.is_empty() {
+        permissions = permissions.with_scopes(scopes);
+    }
     if allow_download {
         permissions = permissions.with_download_policy(peekaboo_url::DownloadPolicy::opt_in(
             max_download_bytes,
@@ -235,7 +255,7 @@ mod tests {
             )
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
-            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 23);
+            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 17);
 
             let call = handle_line(
                 r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget","arguments":{"profile":"roomy"}}}"#,
@@ -272,7 +292,7 @@ mod tests {
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
             let tools = v["result"]["tools"].as_array().unwrap();
-            assert_eq!(tools.len(), 22);
+            assert_eq!(tools.len(), 16);
             assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{v}");
 
             let call = handle_line(

@@ -34,6 +34,8 @@ pub struct Permissions {
     allow_writes: AtomicBool,
     image_limits: ImageContentLimits,
     download_policy: peekaboo_url::DownloadPolicy,
+    allowed_write_tools: Option<Vec<String>>,
+    scopes: Vec<PathBuf>,
 }
 
 impl Permissions {
@@ -46,6 +48,8 @@ impl Permissions {
             allow_writes: AtomicBool::new(allow_writes),
             image_limits,
             download_policy: peekaboo_url::DownloadPolicy::default(),
+            allowed_write_tools: None,
+            scopes: Vec::new(),
         }
     }
 
@@ -54,8 +58,37 @@ impl Permissions {
         self
     }
 
+    /// Restricts enabled write tools to `names` (AGENT-03); read-only tools are unaffected.
+    pub fn with_write_tools(mut self, names: Vec<String>) -> Self {
+        self.allowed_write_tools = Some(names);
+        self
+    }
+
+    /// Restricts write targets to canonicalised directories; empty scopes means unrestricted.
+    pub fn with_scopes(mut self, scopes: Vec<PathBuf>) -> Self {
+        self.scopes = scopes
+            .into_iter()
+            .filter_map(|dir| std::fs::canonicalize(dir).ok())
+            .collect();
+        self
+    }
+
     pub fn allow_writes(&self) -> bool {
         self.allow_writes.load(Ordering::Relaxed)
+    }
+
+    pub fn can_write_tool(&self, name: &str) -> bool {
+        if !self.allow_writes() {
+            return false;
+        }
+        match &self.allowed_write_tools {
+            Some(allowed) => allowed.iter().any(|item| item == name),
+            None => true,
+        }
+    }
+
+    pub fn scopes(&self) -> &[PathBuf] {
+        &self.scopes
     }
 
     pub fn image_limits(&self) -> ImageContentLimits {
@@ -479,6 +512,112 @@ pub fn tools_list() -> Value {
     tools_list_with_quarantined_ocr(crate::ocr::ocr_quarantine_reason().is_some())
 }
 
+/// `tools/list` filtered by the host's effective permissions (AGENT-03): write tools that are
+/// not enabled by `--allow-writes` / `--allow-tool` are omitted so agents cannot see them.
+pub fn tools_list_for_permissions(permissions: &Permissions) -> Value {
+    let mut list = tools_list();
+    if let Some(tools) = list["tools"].as_array_mut() {
+        tools.retain(|tool| {
+            let name = tool["name"].as_str().unwrap_or_default();
+            !catalogue()
+                .iter()
+                .any(|spec| spec.name == name && spec.writes)
+                || permissions.can_write_tool(name)
+        });
+    }
+    list
+}
+
+/// Rejects path traversal and any write target outside the host's `--scope` directories.
+fn check_write_scope(permissions: &Permissions, args: &Value) -> Result<(), ToolResult> {
+    if permissions.scopes().is_empty() {
+        return Ok(());
+    }
+    let mut targets = Vec::new();
+    collect_write_targets(args, &mut targets);
+    for target in targets {
+        if Path::new(&target)
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(ToolResult::structured_error(
+                "write_denied",
+                format!("path traversal is not allowed in '{target}'"),
+            ));
+        }
+        let path = Path::new(&target);
+        let canonical = canonical_write_path(path);
+        if !permissions
+            .scopes()
+            .iter()
+            .any(|scope| canonical.starts_with(scope))
+        {
+            return Err(ToolResult::structured_error(
+                "write_denied",
+                format!(
+                    "path '{target}' is outside allowed write scopes ({})",
+                    permissions
+                        .scopes()
+                        .iter()
+                        .map(|s| s.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn canonical_write_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    let mut missing = Vec::new();
+    let mut ancestor = path;
+    while !ancestor.exists() {
+        if let Some(name) = ancestor.file_name() {
+            missing.push(name.to_os_string());
+        }
+        match ancestor.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => ancestor = parent,
+            _ => break,
+        }
+    }
+    let mut canonical = std::fs::canonicalize(ancestor).unwrap_or_else(|_| ancestor.to_path_buf());
+    for component in missing.into_iter().rev() {
+        canonical.push(component);
+    }
+    canonical
+}
+
+fn collect_write_targets(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                if matches!(
+                    key.as_str(),
+                    "path" | "out" | "to" | "from" | "dir" | "plan" | "target"
+                ) && let Some(text) = child.as_str()
+                    && !text.is_empty()
+                    && !text.starts_with("http://")
+                    && !text.starts_with("https://")
+                {
+                    out.push(text.to_string());
+                } else {
+                    collect_write_targets(child, out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_write_targets(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// `tools/list` with an explicit quarantine flag (M4-06): a quarantined sidecar pack
 /// is omitted from registration so agents do not call into a crash loop.
 fn tools_list_with_quarantined_ocr(ocr_quarantined: bool) -> Value {
@@ -778,6 +917,14 @@ pub fn call(
             }
         }
     }
+    if catalogue()
+        .iter()
+        .any(|spec| spec.name == name && spec.writes)
+        && let Err(result) =
+            check_write_scope(permissions, resolved_args.as_ref().unwrap_or(&Value::Null))
+    {
+        return result;
+    }
     let routed = match peekaboo_codecs::prepare_mcp_args(resolved_args.as_ref()) {
         Ok(routed) => routed,
         Err(err) => return ToolResult::error(err.to_string()),
@@ -810,10 +957,11 @@ fn call_inner(
     if catalogue()
         .iter()
         .any(|spec| spec.name == name && spec.writes)
-        && !permissions.allow_writes()
+        && !permissions.can_write_tool(name)
     {
-        return ToolResult::error(
-            "write tools are disabled; restart peekaboo-mcp with --allow-writes",
+        return ToolResult::structured_error(
+            "write_denied",
+            "write tools are disabled; restart peekaboo-mcp with --allow-writes (and --allow-tool for scoped tool access)",
         );
     }
     match name {
@@ -2832,5 +2980,80 @@ mod tests {
                 .unwrap()
                 .contains("--allow-download")
         );
+    }
+
+    #[test]
+    fn scoped_permissions_filter_tools_list_and_refuse_out_of_scope_writes() {
+        let dir = temp_dir("scoped");
+        let allowed = dir.join("allowed");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let src = allowed.join("src.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]))
+            .save(&src)
+            .unwrap();
+
+        // Read-only host: no write tools advertised.
+        let ro = tools_list_for_permissions(&Permissions::new(false));
+        let names: Vec<_> = ro["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"view_image"));
+        assert!(!names.contains(&"convert"));
+        assert!(!names.contains(&"batch"));
+
+        let perms = Permissions::new(true)
+            .with_write_tools(vec!["convert".into()])
+            .with_scopes(vec![allowed.clone()]);
+        let filtered = tools_list_for_permissions(&perms);
+        let names: Vec<_> = filtered["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"convert"));
+        assert!(!names.contains(&"batch"));
+        assert!(!names.contains(&"thumbnail"));
+
+        // Tool-level deny returns structured write_denied.
+        let denied_tool = call(
+            "thumbnail",
+            Some(&json!({"path": src})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(denied_tool.is_error);
+        let payload: Value = serde_json::from_str(&denied_tool.content[0].text).unwrap();
+        assert_eq!(payload["error"]["code"], "write_denied");
+
+        // Out-of-scope output and traversal are refused.
+        for target in [outside.join("out.png"), allowed.join("../outside/out.png")] {
+            let denied = call(
+                "convert",
+                Some(&json!({"path": src, "out": target})),
+                &perms,
+                &Sidecars::default(),
+            );
+            assert!(denied.is_error);
+            let payload: Value = serde_json::from_str(&denied.content[0].text).unwrap();
+            assert_eq!(payload["error"]["code"], "write_denied");
+        }
+        assert!(!outside.join("out.png").exists());
+
+        // In-scope output succeeds.
+        let ok = call(
+            "convert",
+            Some(&json!({"path": src, "out": allowed.join("ok.png")})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!ok.is_error, "{}", ok.content[0].text);
+        assert!(allowed.join("ok.png").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

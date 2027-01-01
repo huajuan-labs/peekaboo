@@ -55,7 +55,12 @@ base64 `data`) in `content[1]`, bounded by `--image-max-edge` (default 512 px) a
 | `collection_export` | **no** | copy every member of a collection into `to` through the batch write path (`copy` ops, byte-identical, colliding names suffixed `-2`, `-3`, destination folder created on write, existing files refused unless `force: true`); disabled unless `--allow-writes` |
 
 All write tools are off by default; a denied write returns a structured `is_error: true` tool
-result, never a silent no-op.
+result with `write_denied`, never a silent no-op. Hosts can narrow write access further
+(AGENT-03): `--allow-tool <NAME>` (repeatable) restricts which write tools are enabled, and
+`--scope <DIR>` (repeatable) restricts write target paths to canonicalised directories with
+`..` traversal refused. `tools/list` omits write tools that are not enabled by the effective
+permission set, so agents never see disabled write capabilities. The CLI accepts the same
+host-level `--scope <DIR>` for `--out` / `--to` targets.
 
 ### Image Info Schema v1
 

@@ -1258,6 +1258,10 @@ fn print_error(err: &(dyn Error + 'static)) {
 /// Downloaded temporary inputs stay alive for the lifetime of the CLI process.
 static DOWNLOADS: std::sync::Mutex<Vec<peekaboo_url::TempDownload>> =
     std::sync::Mutex::new(Vec::new());
+/// Host-configured `--scope` directories for write targets (AGENT-03).
+static WRITE_SCOPES: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Write-target paths observed in host arguments.
+static WRITE_TARGETS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// Consumes host-level `--allow-download` / `--max-download-bytes` and rewrites http(s) URL
 /// arguments into bounded temporary files before any tool operates on them (AGENT-02).
@@ -1280,6 +1284,34 @@ fn resolve_url_args(
     let mut iter = raw.iter();
     while let Some(arg) = iter.next() {
         let text = arg.to_string_lossy();
+        if text == "--scope" {
+            let value = iter.next().ok_or_else(|| {
+                peekaboo_url::UrlInputError::Invalid("--scope requires a directory".into())
+            })?;
+            let path = std::path::PathBuf::from(value);
+            if !path.is_dir() {
+                return Err(peekaboo_url::UrlInputError::Invalid(format!(
+                    "--scope '{}' is not an existing directory",
+                    path.display()
+                )));
+            }
+            WRITE_SCOPES
+                .lock()
+                .unwrap()
+                .push(std::fs::canonicalize(&path).unwrap_or(path));
+            continue;
+        }
+        if matches!(text.as_ref(), "--out" | "--to")
+            && let Some(value) = iter.next()
+        {
+            WRITE_TARGETS
+                .lock()
+                .unwrap()
+                .push(std::path::PathBuf::from(value));
+            out.push(arg.clone());
+            out.push(value.clone());
+            continue;
+        }
         if text == "--allow-download" && !is_pack_command {
             allow = true;
             continue;
@@ -1325,6 +1357,65 @@ fn resolve_url_args(
     Ok(out)
 }
 
+/// Validates observed write targets against host `--scope` directories (AGENT-03).
+fn check_cli_write_scope() -> Result<(), Box<dyn Error>> {
+    let scopes = WRITE_SCOPES.lock().unwrap();
+    if scopes.is_empty() {
+        return Ok(());
+    }
+    let targets = WRITE_TARGETS.lock().unwrap();
+    for target in targets.iter() {
+        let text = target.to_string_lossy();
+        if std::path::Path::new(text.as_ref())
+            .components()
+            .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(CliError::boxed(
+                "write_denied",
+                format!("path traversal is not allowed in '{text}'"),
+            ));
+        }
+        let canonical = canonical_cli_path(target);
+        if !scopes.iter().any(|scope| canonical.starts_with(scope)) {
+            return Err(CliError::boxed(
+                "write_denied",
+                format!(
+                    "path '{}' is outside allowed write scopes ({})",
+                    target.display(),
+                    scopes
+                        .iter()
+                        .map(|s| s.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn canonical_cli_path(path: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    let mut missing = Vec::new();
+    let mut ancestor = path;
+    while !ancestor.exists() {
+        if let Some(name) = ancestor.file_name() {
+            missing.push(name.to_os_string());
+        }
+        match ancestor.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => ancestor = parent,
+            _ => break,
+        }
+    }
+    let mut canonical = std::fs::canonicalize(ancestor).unwrap_or_else(|_| ancestor.to_path_buf());
+    for component in missing.into_iter().rev() {
+        canonical.push(component);
+    }
+    canonical
+}
+
 fn main() {
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let resolved = match resolve_url_args(&raw) {
@@ -1342,6 +1433,10 @@ fn main() {
         }
     };
     let cli = Cli::parse_from(args);
+    if let Err(err) = check_cli_write_scope() {
+        print_error(&*err);
+        std::process::exit(1);
+    }
     if let Err(err) = run(cli) {
         print_error(&*err);
         std::process::exit(1);

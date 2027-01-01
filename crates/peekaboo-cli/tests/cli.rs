@@ -3572,3 +3572,56 @@ fn formats_and_pack_status_report_codec_pack_capabilities() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn host_scope_flag_refuses_write_targets_outside_directory() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-scope-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let allowed = dir.join("allowed");
+    let outside = dir.join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let src = allowed.join("src.png");
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255]))
+        .save(&src)
+        .unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    let denied = Command::new(bin)
+        .args([
+            "--scope",
+            allowed.to_str().unwrap(),
+            "thumb",
+            "--allow-writes",
+            "--out",
+            outside.join("out.png").to_str().unwrap(),
+            src.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_error_json(&denied, "write_denied");
+    assert!(!outside.join("out.png").exists());
+
+    let ok = Command::new(bin)
+        .args([
+            "--scope",
+            allowed.to_str().unwrap(),
+            "thumb",
+            "--allow-writes",
+            "--out",
+            allowed.join("out.png").to_str().unwrap(),
+            src.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "stderr: {:?}", ok.stderr);
+    assert!(allowed.join("out.png").is_file());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
