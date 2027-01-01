@@ -3474,7 +3474,12 @@ title = "Annotation operation for screenshot explanation"
 milestone = "M2"
 area = "core"
 priority = "P1"
-status = "open"
+status = "done"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "441652f"
+done_at = "2027-01-01"
 source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (编辑)"
 acceptance = [
   "An annotate batch operation supports rectangle, arrow, text and blur/mosaic primitives in source-pixel coordinates",

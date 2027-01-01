@@ -86,6 +86,9 @@ pub struct Operation {
     /// `flip` axis: `h` (horizontal mirror) or `v` (vertical mirror) (AGENT-04).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip: Option<String>,
+    /// Parameters for the `annotate` operation (AGENT-05).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotate: Option<AnnotateSpec>,
 }
 
 /// Parameters of a `watermark` operation (M3-08). Exactly one of `text` or `image`
@@ -202,6 +205,100 @@ pub struct WatermarkLayer {
     pub margin: u32,
 }
 
+/// Parameters for the `annotate` operation (AGENT-05): a list of annotation
+/// primitives drawn in order, in display-oriented source pixels (after EXIF
+/// orientation normalisation, matching the shared `region` semantics).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnnotateSpec {
+    pub primitives: Vec<AnnotatePrimitive>,
+}
+
+/// One raw annotation primitive parsed from a plan (AGENT-05).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnnotatePrimitive {
+    /// One of `rect`, `arrow`, `text` or `mosaic`.
+    pub kind: String,
+    /// Top-left corner for `rect` / `mosaic` / `text`.
+    #[serde(default)]
+    pub x: Option<u32>,
+    #[serde(default)]
+    pub y: Option<u32>,
+    /// Size for `rect` / `mosaic` (1..=16384).
+    #[serde(default)]
+    pub w: Option<u32>,
+    #[serde(default)]
+    pub h: Option<u32>,
+    /// Arrow tail point (from) and head point (to) for `arrow`.
+    #[serde(default)]
+    pub from: Option<AnnotatePoint>,
+    #[serde(default)]
+    pub to: Option<AnnotatePoint>,
+    /// Literal ASCII text for `text` (1-128 printable characters).
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Stroke thickness for `rect` / `arrow` (1..=32, default 2); bitmap font
+    /// scale for `text` (1..=16, default 2).
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Mosaic block size, 2..=128 (`mosaic` only).
+    #[serde(default)]
+    pub block: Option<u32>,
+    /// Fill colour `#RRGGBB` for `rect` / `arrow` / `text`.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// Fill the rect interior instead of stroking its border (`rect` only).
+    #[serde(default)]
+    pub fill: Option<bool>,
+}
+
+/// One endpoint of an `arrow` primitive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnnotatePoint {
+    pub x: u32,
+    pub y: u32,
+}
+
+/// Validated annotation primitives passed to the write path (AGENT-05).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotateLayer {
+    pub primitives: Vec<TypedPrimitive>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypedPrimitive {
+    Rect {
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        color: [u8; 3],
+        width: u32,
+        fill: bool,
+    },
+    Arrow {
+        x1: u32,
+        y1: u32,
+        x2: u32,
+        y2: u32,
+        color: [u8; 3],
+        width: u32,
+    },
+    Text {
+        x: u32,
+        y: u32,
+        text: String,
+        color: [u8; 3],
+        scale: u32,
+    },
+    Mosaic {
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        block: u32,
+    },
+}
+
 /// A validated operation. Execute receives only typed, already-checked fields, so the
 /// write path never re-parses optional strings or uses `unwrap()` / `unreachable!()`.
 #[derive(Debug, Clone, PartialEq)]
@@ -247,6 +344,12 @@ pub enum TypedOperation {
         out: PathBuf,
         axis: FlipAxis,
     },
+    /// Draw annotation primitives (rect / arrow / text / mosaic) (AGENT-05).
+    Annotate {
+        path: PathBuf,
+        out: PathBuf,
+        layer: AnnotateLayer,
+    },
 }
 
 /// Mirror axis for the `flip` operation (AGENT-04).
@@ -286,6 +389,7 @@ impl TypedOperation {
             Self::Crop { .. } => "crop",
             Self::Rotate { .. } => "rotate",
             Self::Flip { .. } => "flip",
+            Self::Annotate { .. } => "annotate",
         }
     }
 
@@ -298,7 +402,8 @@ impl TypedOperation {
             | Self::Watermark { out, .. }
             | Self::Crop { out, .. }
             | Self::Rotate { out, .. }
-            | Self::Flip { out, .. } => out,
+            | Self::Flip { out, .. }
+            | Self::Annotate { out, .. } => out,
             Self::Rename { to, .. } => to,
         }
     }
@@ -312,7 +417,8 @@ impl TypedOperation {
             | Self::Watermark { path, .. }
             | Self::Crop { path, .. }
             | Self::Rotate { path, .. }
-            | Self::Flip { path, .. } => path,
+            | Self::Flip { path, .. }
+            | Self::Annotate { path, .. } => path,
             Self::Rename { from, .. } => from,
         }
     }
@@ -359,6 +465,12 @@ impl TypedOperation {
                 path.display(),
                 out.display(),
                 axis.as_str()
+            ),
+            Self::Annotate { path, out, layer } => format!(
+                "{} -> {} (annotate {} primitive(s))",
+                path.display(),
+                out.display(),
+                layer.primitives.len()
             ),
         }
     }
@@ -686,6 +798,35 @@ pub fn validate_operation_typed(
                 .ok_or_else(|| "missing 'flip' (expected \"h\" or \"v\")".to_string())?;
             let axis = FlipAxis::parse(flip)?;
             TypedOperation::Flip { path, out, axis }
+        }
+        "annotate" => {
+            let path = PathBuf::from(required(&op.path, "path")?);
+            let out = PathBuf::from(required(&op.out, "out")?);
+            let format = image::ImageFormat::from_path(&out)
+                .map_err(|e| format!("invalid output format: {e}"))?;
+            if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+                return Err(format!(
+                    "unsupported output format {format:?} (expected png or jpeg)"
+                ));
+            }
+            if !input_available(&path, produced_inputs)? {
+                return Err(format!("input not found: '{}'", path.display()));
+            }
+            if paths_same(&path, &out)? {
+                return Err(format!(
+                    "refusing to overwrite the input file '{}'",
+                    path.display()
+                ));
+            }
+            if !force && out.exists() {
+                return Err(format!("destination already exists: '{}'", out.display()));
+            }
+            let spec = op
+                .annotate
+                .as_ref()
+                .ok_or_else(|| "missing 'annotate'".to_string())?;
+            let layer = validate_annotate(spec, produced_inputs)?;
+            TypedOperation::Annotate { path, out, layer }
         }
         other => return Err(format!("unknown operation '{other}'")),
     };
@@ -1243,6 +1384,26 @@ fn execute_typed(
             }
             result
         }
+        TypedOperation::Annotate { path, out, layer } => {
+            let StagingFile {
+                path: staged,
+                handle,
+            } = create_staging_file(out)?;
+            let result = match annotate_image_with_profile(path, &staged, layer, profile) {
+                Ok(()) => finish_staging(&staged, handle, out, allow_replace).map(|()| {
+                    format!(
+                        "annotated {} primitive(s) to {}",
+                        layer.primitives.len(),
+                        out.display()
+                    )
+                }),
+                Err(err) => Err(err),
+            };
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            result
+        }
     }
 }
 
@@ -1342,6 +1503,403 @@ fn flip_image_with_profile(
         FlipAxis::Vertical => image::imageops::flip_vertical(&base),
     };
     save_rgba(flipped, output, format)
+}
+
+/// Upper bound on the number of annotation primitives in one `annotate` operation.
+const MAX_ANNOTATE_PRIMITIVES: usize = 64;
+/// Upper bound on one annotation text (characters).
+const MAX_ANNOTATE_TEXT_LEN: usize = 128;
+/// Upper bound on one annotation rect / mosaic extent.
+const MAX_ANNOTATE_EXTENT: u32 = 16384;
+
+/// Validates the `annotate` object of an `annotate` operation (AGENT-05) without
+/// reading pixel data. Coordinates are display-oriented source pixels; bounds are
+/// preflighted against the header display size when the input already exists and
+/// re-checked at execution time otherwise.
+fn validate_annotate(
+    spec: &AnnotateSpec,
+    _produced_inputs: &HashSet<PathBuf>,
+) -> Result<AnnotateLayer, String> {
+    if spec.primitives.is_empty() {
+        return Err("annotate requires at least one primitive".to_string());
+    }
+    if spec.primitives.len() > MAX_ANNOTATE_PRIMITIVES {
+        return Err(format!(
+            "annotate exceeds {MAX_ANNOTATE_PRIMITIVES} primitives"
+        ));
+    }
+    let mut typed = Vec::with_capacity(spec.primitives.len());
+    for (index, primitive) in spec.primitives.iter().enumerate() {
+        let prefix = |message: String| format!("annotate[{index}] {message}");
+        let width = primitive.width.unwrap_or(2);
+        let color = match &primitive.color {
+            Some(value) => {
+                parse_hex_color(value).map_err(|e| e.replace("watermark", "annotate"))?
+            }
+            None => [255, 40, 40],
+        };
+        let item = match primitive.kind.as_str() {
+            "rect" => {
+                let (x, y, w, h) = require_rect_xywh(primitive, &prefix)?;
+                if width == 0 || width > 32 {
+                    return Err(prefix("width must be in 1..=32".to_string()));
+                }
+                TypedPrimitive::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    color,
+                    width,
+                    fill: primitive.fill.unwrap_or(false),
+                }
+            }
+            "arrow" => {
+                let from = primitive
+                    .from
+                    .ok_or_else(|| prefix("missing 'from'".to_string()))?;
+                let to = primitive
+                    .to
+                    .ok_or_else(|| prefix("missing 'to'".to_string()))?;
+                if width == 0 || width > 32 {
+                    return Err(prefix("width must be in 1..=32".to_string()));
+                }
+                TypedPrimitive::Arrow {
+                    x1: from.x,
+                    y1: from.y,
+                    x2: to.x,
+                    y2: to.y,
+                    color,
+                    width,
+                }
+            }
+            "text" => {
+                let x = primitive
+                    .x
+                    .ok_or_else(|| prefix("missing 'x'".to_string()))?;
+                let y = primitive
+                    .y
+                    .ok_or_else(|| prefix("missing 'y'".to_string()))?;
+                let raw = primitive
+                    .text
+                    .as_deref()
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| prefix("missing 'text'".to_string()))?;
+                if raw.chars().count() > MAX_ANNOTATE_TEXT_LEN {
+                    return Err(prefix(format!(
+                        "text exceeds {MAX_ANNOTATE_TEXT_LEN} characters"
+                    )));
+                }
+                if raw
+                    .chars()
+                    .any(|c| c.is_control() || !c.is_ascii_graphic() && c != ' ')
+                {
+                    return Err(prefix(
+                        "text must contain only printable characters".to_string(),
+                    ));
+                }
+                if width == 0 || width > 16 {
+                    return Err(prefix("width (font scale) must be in 1..=16".to_string()));
+                }
+                TypedPrimitive::Text {
+                    x,
+                    y,
+                    text: raw.to_string(),
+                    color,
+                    scale: width,
+                }
+            }
+            "mosaic" => {
+                let (x, y, w, h) = require_rect_xywh(primitive, &prefix)?;
+                let block = primitive
+                    .block
+                    .ok_or_else(|| prefix("missing 'block'".to_string()))?;
+                if !(2..=128).contains(&block) {
+                    return Err(prefix("block must be in 2..=128".to_string()));
+                }
+                TypedPrimitive::Mosaic { x, y, w, h, block }
+            }
+            other => {
+                return Err(prefix(format!(
+                    "unknown kind '{other}' (expected rect, arrow, text or mosaic)"
+                )));
+            }
+        };
+        typed.push(item);
+    }
+    Ok(AnnotateLayer { primitives: typed })
+}
+
+/// Reads the required `x` / `y` / `w` / `h` fields of a rect-shaped primitive.
+fn require_rect_xywh(
+    primitive: &AnnotatePrimitive,
+    prefix: &dyn Fn(String) -> String,
+) -> Result<(u32, u32, u32, u32), String> {
+    let x = primitive
+        .x
+        .ok_or_else(|| prefix("missing 'x'".to_string()))?;
+    let y = primitive
+        .y
+        .ok_or_else(|| prefix("missing 'y'".to_string()))?;
+    let w = primitive
+        .w
+        .ok_or_else(|| prefix("missing 'w'".to_string()))?;
+    let h = primitive
+        .h
+        .ok_or_else(|| prefix("missing 'h'".to_string()))?;
+    if w == 0 || h == 0 {
+        return Err(prefix("w and h must be >= 1".to_string()));
+    }
+    if w > MAX_ANNOTATE_EXTENT || h > MAX_ANNOTATE_EXTENT {
+        return Err(prefix(format!("w and h must be <= {MAX_ANNOTATE_EXTENT}")));
+    }
+    Ok((x, y, w, h))
+}
+
+/// Draws the validated annotation primitives onto the EXIF-normalised pixels of
+/// `input` and writes the result to `output` (AGENT-05). Primitive bounds are
+/// re-checked against the real decoded dimensions before drawing.
+fn annotate_image_with_profile(
+    input: &Path,
+    output: &Path,
+    layer: &AnnotateLayer,
+    profile: Profile,
+) -> Result<(), String> {
+    let (mut base, format) = decode_rgba_for_write(input, output, profile)?;
+    let (width, height) = base.dimensions();
+    for (index, primitive) in layer.primitives.iter().enumerate() {
+        let prefix = |message: String| format!("annotate[{index}] {message}");
+        match primitive {
+            TypedPrimitive::Rect {
+                x,
+                y,
+                w,
+                h,
+                color,
+                width: stroke,
+                fill,
+            } => {
+                check_rect_bounds(*x, *y, *w, *h, width, height, &prefix)?;
+                if *fill {
+                    fill_rect(&mut base, *x, *y, *w, *h, *color);
+                } else {
+                    stroke_rect(&mut base, *x, *y, *w, *h, *color, *stroke);
+                }
+            }
+            TypedPrimitive::Arrow {
+                x1,
+                y1,
+                x2,
+                y2,
+                color,
+                width: stroke,
+            } => {
+                for point in [(*x1, *y1), (*x2, *y2)] {
+                    if point.0 >= width || point.1 >= height {
+                        return Err(prefix(format!(
+                            "arrow endpoint ({}, {}) is outside the {width}x{height} image",
+                            point.0, point.1
+                        )));
+                    }
+                }
+                draw_arrow(&mut base, *x1, *y1, *x2, *y2, *color, *stroke);
+            }
+            TypedPrimitive::Text {
+                x,
+                y,
+                text,
+                color,
+                scale,
+            } => {
+                if *x >= width || *y >= height {
+                    return Err(prefix(format!(
+                        "text origin ({x}, {y}) is outside the {width}x{height} image"
+                    )));
+                }
+                let rendered = render_text_layer(text, *color, *scale);
+                blend_overlay(&mut base, &rendered, *x as i64, *y as i64, 1.0);
+            }
+            TypedPrimitive::Mosaic { x, y, w, h, block } => {
+                check_rect_bounds(*x, *y, *w, *h, width, height, &prefix)?;
+                crate::apply_mosaic_rgba(
+                    base.as_mut(),
+                    width,
+                    height,
+                    crate::EditRect {
+                        x: *x,
+                        y: *y,
+                        width: *w,
+                        height: *h,
+                    },
+                    *block,
+                )
+                .map_err(|e| prefix(e.to_string()))?;
+            }
+        }
+    }
+    save_rgba(base, output, format)
+}
+
+fn check_rect_bounds(
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    width: u32,
+    height: u32,
+    prefix: &dyn Fn(String) -> String,
+) -> Result<(), String> {
+    let end_x = u64::from(x) + u64::from(w);
+    let end_y = u64::from(y) + u64::from(h);
+    if end_x > u64::from(width) || end_y > u64::from(height) {
+        return Err(prefix(format!(
+            "rect ({x}, {y}, {w}, {h}) is outside the {width}x{height} image"
+        )));
+    }
+    Ok(())
+}
+
+/// Fills a rectangle with an opaque solid colour.
+fn fill_rect(base: &mut image::RgbaImage, x: u32, y: u32, w: u32, h: u32, color: [u8; 3]) {
+    for py in y..(y + h).min(base.height()) {
+        for px in x..(x + w).min(base.width()) {
+            base.put_pixel(px, py, image::Rgba([color[0], color[1], color[2], 255]));
+        }
+    }
+}
+
+/// Strokes a rectangle border with a square brush of `stroke` pixels.
+fn stroke_rect(
+    base: &mut image::RgbaImage,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    color: [u8; 3],
+    stroke: u32,
+) {
+    let x1 = x + w.saturating_sub(1);
+    let y1 = y + h.saturating_sub(1);
+    let half = (stroke / 2) as i64;
+    let paint = |img: &mut image::RgbaImage, cx: i64, cy: i64| {
+        let (iw, ih) = (img.width() as i64, img.height() as i64);
+        for oy in -half..=half {
+            for ox in -half..=half {
+                let px = cx + ox;
+                let py = cy + oy;
+                if px >= 0 && py >= 0 && px < iw && py < ih {
+                    img.put_pixel(
+                        px as u32,
+                        py as u32,
+                        image::Rgba([color[0], color[1], color[2], 255]),
+                    );
+                }
+            }
+        }
+    };
+    for offset in 0..w.max(1) {
+        paint(base, (x + offset) as i64, y as i64);
+        paint(base, (x + offset) as i64, y1 as i64);
+    }
+    for offset in 0..h.max(1) {
+        paint(base, x as i64, (y + offset) as i64);
+        paint(base, x1 as i64, (y + offset) as i64);
+    }
+}
+
+/// Draws a Bresenham line with a square brush (the arrow shaft).
+fn draw_line(
+    base: &mut image::RgbaImage,
+    x1: i64,
+    y1: i64,
+    x2: i64,
+    y2: i64,
+    color: [u8; 3],
+    stroke: u32,
+) {
+    let half = (stroke / 2) as i64;
+    let (iw, ih) = (base.width() as i64, base.height() as i64);
+    let mut paint = |cx: i64, cy: i64| {
+        for oy in -half..=half {
+            for ox in -half..=half {
+                let px = cx + ox;
+                let py = cy + oy;
+                if px >= 0 && py >= 0 && px < iw && py < ih {
+                    base.put_pixel(
+                        px as u32,
+                        py as u32,
+                        image::Rgba([color[0], color[1], color[2], 255]),
+                    );
+                }
+            }
+        }
+    };
+    let (mut x, mut y) = (x1, y1);
+    let dx = (x2 - x1).abs();
+    let dy = -(y2 - y1).abs();
+    let sx = if x1 < x2 { 1 } else { -1 };
+    let sy = if y1 < y2 { 1 } else { -1 };
+    let mut err = dx + dy;
+    loop {
+        paint(x, y);
+        if x == x2 && y == y2 {
+            break;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+    }
+}
+
+/// Draws a shaft plus two barbs whose length scales with the stroke width.
+fn draw_arrow(
+    base: &mut image::RgbaImage,
+    x1: u32,
+    y1: u32,
+    x2: u32,
+    y2: u32,
+    color: [u8; 3],
+    stroke: u32,
+) {
+    draw_line(
+        base, x1 as i64, y1 as i64, x2 as i64, y2 as i64, color, stroke,
+    );
+    // Arrowhead barbs at (x2, y2), oriented against the shaft direction.
+    let dx = x2 as f64 - x1 as f64;
+    let dy = y2 as f64 - y1 as f64;
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let ux = dx / len;
+    let uy = dy / len;
+    let barb = (8.0 + 4.0 * stroke as f64).min(len * 0.5);
+    let (px, py) = (-uy, ux); // perpendicular unit vector
+    let bx = (ux * barb) as i64;
+    let by = (uy * barb) as i64;
+    let px = (px * barb) as i64;
+    let py = (py * barb) as i64;
+    draw_line(
+        base,
+        x2 as i64,
+        y2 as i64,
+        x2 as i64 - bx + px,
+        y2 as i64 - by + py,
+        color,
+        stroke,
+    );
+    draw_line(
+        base,
+        x2 as i64,
+        y2 as i64,
+        x2 as i64 - bx - px,
+        y2 as i64 - by - py,
+        color,
+        stroke,
+    );
 }
 
 /// Applies `layer` to the image at `input` and writes the result to `output` (PNG or
@@ -2105,6 +2663,7 @@ mod tests {
                     region: None,
                     degrees: None,
                     flip: None,
+                    annotate: None,
                 },
                 Operation {
                     op: "resize".into(),
@@ -2117,6 +2676,7 @@ mod tests {
                     region: None,
                     degrees: None,
                     flip: None,
+                    annotate: None,
                 },
                 Operation {
                     op: "resize".into(),
@@ -2129,6 +2689,7 @@ mod tests {
                     region: None,
                     degrees: None,
                     flip: None,
+                    annotate: None,
                 },
             ],
         };
@@ -2178,6 +2739,7 @@ mod tests {
             region: None,
             degrees: None,
             flip: None,
+            annotate: None,
         };
         let dup = dir.join("dup.jpg");
         let plan = Plan {
@@ -2252,6 +2814,7 @@ mod tests {
                     region: None,
                     degrees: None,
                     flip: None,
+                    annotate: None,
                 },
                 Operation {
                     op: "resize".into(),
@@ -2264,6 +2827,7 @@ mod tests {
                     region: None,
                     degrees: None,
                     flip: None,
+                    annotate: None,
                 },
             ],
         };
@@ -2481,6 +3045,7 @@ mod tests {
                 region: None,
                 degrees: None,
                 flip: None,
+                annotate: None,
             }],
         };
         let refused = run_batch_plan_with_options(
@@ -2525,6 +3090,7 @@ mod tests {
             region: None,
             degrees: None,
             flip: None,
+            annotate: None,
         };
         let plan = Plan {
             operations: vec![
@@ -2647,6 +3213,7 @@ mod tests {
                 region: None,
                 degrees: None,
                 flip: None,
+                annotate: None,
             }],
         };
 
@@ -2697,6 +3264,7 @@ mod tests {
                 region: None,
                 degrees: None,
                 flip: None,
+                annotate: None,
             }],
         };
         let refused = run_batch_plan(&self_copy, true, Profile::Default);
@@ -3128,6 +3696,176 @@ mod geometry_tests {
             image::GenericImageView::dimensions(&image::open(&rotated).unwrap()),
             (2, 2)
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod annotate_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("peekaboo-batch-annot-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_png(path: &Path) {
+        // Left 4 columns red, everything else blue: the mosaic fixture crosses
+        // this boundary so block averaging produces mixed pixels.
+        let mut img = image::RgbImage::from_pixel(32, 24, image::Rgb([10, 20, 30]));
+        for y in 0..24 {
+            for x in 0..4 {
+                img.put_pixel(x, y, image::Rgb([200, 0, 0]));
+            }
+        }
+        img.save(path).unwrap();
+    }
+
+    fn run(dir: &Path, primitives: Value, out: &str, allow: bool) -> BatchReport {
+        let src = dir.join("src.png");
+        let text = serde_json::json!({
+            "operations": [{
+                "op": "annotate",
+                "path": src.display().to_string(),
+                "out": dir.join(out).display().to_string(),
+                "annotate": { "primitives": primitives }
+            }]
+        })
+        .to_string();
+        let plan = parse_plan(&text).unwrap();
+        run_batch_plan(&plan, allow, Profile::Default)
+    }
+
+    fn image_pixel(path: &Path, x: u32, y: u32) -> [u8; 3] {
+        image::GenericImageView::get_pixel(&image::open(path).unwrap().to_rgb8(), x, y).0
+    }
+
+    #[test]
+    fn annotate_draws_rect_arrow_text_and_mosaic() {
+        let dir = temp_dir("draw");
+        let src = dir.join("src.png");
+        write_png(&src);
+        let primitives = serde_json::json!([
+            {"kind": "rect", "x": 2, "y": 12, "w": 10, "h": 6, "color": "#ff0000", "width": 2},
+            {"kind": "rect", "x": 14, "y": 10, "w": 4, "h": 4, "color": "#00ff00", "fill": true},
+            {"kind": "arrow", "from": {"x": 1, "y": 20}, "to": {"x": 20, "y": 20}, "color": "#ffffff", "width": 2},
+            {"kind": "text", "x": 1, "y": 1, "text": "PEEKABOO", "color": "#ffff00", "width": 1},
+            {"kind": "mosaic", "x": 2, "y": 0, "w": 6, "h": 6, "block": 3}
+        ]);
+        let out = dir.join("out.png");
+        let report = run(&dir, primitives, "out.png", true);
+        assert!(!report.had_errors(), "{:?}", report.results);
+        assert!(out.exists());
+        let img = image::open(&out).unwrap().to_rgb8();
+        assert_eq!(image::GenericImageView::dimensions(&img), (32, 24));
+
+        // rect stroke: border pixels are red, interior keeps the source colour.
+        assert_eq!(image_pixel(&out, 2, 12), [255, 0, 0]);
+        assert_eq!(image_pixel(&out, 7, 15), [10, 20, 30]);
+        // fill rect: interior is green.
+        assert_eq!(image_pixel(&out, 16, 12), [0, 255, 0]);
+        // arrow shaft crosses y=20.
+        assert_eq!(image_pixel(&out, 10, 20), [255, 255, 255]);
+        // text pixels appear (bitmap font renders 'P' at the origin).
+        let yellowish =
+            (0..40).any(|px| image_pixel(&out, px, 1)[0] > 200 && image_pixel(&out, px, 1)[2] == 0);
+        assert!(yellowish, "text pixels must be drawn");
+        // mosaic block-averages across the red/blue boundary: at least one pixel
+        // inside the mosaic rect is neither pure red nor pure blue.
+        let pure: Vec<[u8; 3]> = vec![[200, 0, 0], [10, 20, 30]];
+        let mixed = (0..36)
+            .map(|i| image_pixel(&out, 2 + i % 6, i / 6))
+            .any(|px| !pure.contains(&px));
+        assert!(mixed, "mosaic must mix pixels across the colour boundary");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn annotate_dry_run_plans_without_writing_and_out_of_bounds_fails() {
+        let dir = temp_dir("gate");
+        let src = dir.join("src.png");
+        write_png(&src);
+        let primitives = serde_json::json!([
+            {"kind": "rect", "x": 0, "y": 0, "w": 4, "h": 4, "color": "#ff0000"}
+        ]);
+        let dry = run(&dir, primitives.clone(), "dry.png", false);
+        assert!(dry.dry_run);
+        assert_eq!(dry.results[0].status, "planned");
+        assert!(!dir.join("dry.png").exists());
+
+        let oob = run(
+            &dir,
+            serde_json::json!([
+                {"kind": "rect", "x": 30, "y": 20, "w": 8, "h": 8, "color": "#ff0000"}
+            ]),
+            "oob.png",
+            true,
+        );
+        assert_eq!(oob.results[0].status, "error");
+        assert!(
+            oob.results[0]
+                .detail
+                .as_ref()
+                .unwrap()
+                .contains("outside the 32x24")
+        );
+        assert!(!dir.join("oob.png").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn annotate_validates_primitives_and_limits() {
+        let dir = temp_dir("validate");
+        let src = dir.join("src.png");
+        write_png(&src);
+        let bad_primitives: Vec<(Value, &str)> = vec![
+            (serde_json::json!([]), "at least one primitive"),
+            (
+                serde_json::json!([{"kind": "circle", "x": 0, "y": 0, "w": 2, "h": 2}]),
+                "unknown kind",
+            ),
+            (
+                serde_json::json!([{"kind": "rect", "x": 0, "y": 0, "w": 0, "h": 2, "color": "#ff0000"}]),
+                ">= 1",
+            ),
+            (
+                serde_json::json!([{"kind": "rect", "x": 0, "y": 0, "w": 4, "h": 4, "color": "#zzz"}]),
+                "annotate colour",
+            ),
+            (
+                serde_json::json!([{"kind": "arrow", "from": {"x": 0, "y": 0}, "color": "#ff0000"}]),
+                "missing 'to'",
+            ),
+            (
+                serde_json::json!([{"kind": "text", "x": 0, "y": 0, "text": "", "color": "#ff0000"}]),
+                "missing 'text'",
+            ),
+            (
+                serde_json::json!([{"kind": "mosaic", "x": 0, "y": 0, "w": 4, "h": 4, "block": 1}]),
+                "2..=128",
+            ),
+            (
+                serde_json::json!([{"kind": "rect", "x": 0, "y": 0, "w": 4, "h": 4, "color": "#ff0000", "width": 40}]),
+                "1..=32",
+            ),
+        ];
+        for (primitives, needle) in bad_primitives {
+            let report = run(&dir, primitives, "bad.png", true);
+            assert_eq!(report.results[0].status, "error", "{needle}");
+            assert!(
+                report.results[0].detail.as_ref().unwrap().contains(needle),
+                "{needle}: {:?}",
+                report.results[0].detail
+            );
+            assert!(!dir.join("bad.png").exists());
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

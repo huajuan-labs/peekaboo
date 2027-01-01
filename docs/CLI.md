@@ -431,6 +431,7 @@ Plan format — `{"operations": [...]}`, where each item is one of:
 | `crop` (AGENT-04) | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`), `region` `"X,Y,W,H"` in display-oriented source pixels | crops the EXIF-normalised pixels (orientation applied once) via `decode_limited`; bounds are preflighted against the header display size and re-checked at execution; staging + fsync + rename |
 | `rotate` (AGENT-04) | `path`, `out`, `degrees` (90, 180 or 270) | rotates the EXIF-normalised pixels (`imageops::rotate90/180/270`); staging + fsync + rename |
 | `flip` (AGENT-04) | `path`, `out`, `flip` (`h`/`horizontal` or `v`/`vertical`) | mirrors the EXIF-normalised pixels on the requested axis; staging + fsync + rename |
+| `annotate` (AGENT-05) | `path`, `out` (`.png` / `.jpg`), `annotate` object (`primitives`: 1-64 items) | draws `rect` (stroke or `fill`, `width` 1..=32, `color` `#RRGGBB`), `arrow` (shaft + barbs from `from` to `to`), `text` (ASCII 1-128 chars, bitmap font `width` scale 1..=16) and `mosaic` (`block` 2..=128) in display-oriented source pixels after EXIF orientation; every primitive's bounds are re-checked against the decoded dimensions; staging + fsync + rename |
 
 **Watermark schema (M3-08).** `watermark` requires exactly one of `text` (printable ASCII, 1–128
 characters, rendered with the built-in 5×7 bitmap font — lowercase is uppercased) or `image`
