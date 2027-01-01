@@ -15,6 +15,7 @@ use image::{ImageBuffer, ImageFormat};
 
 use crate::Profile;
 use crate::decode::{DecodeError, DecodeLimits, ProfileError, decode_limited};
+use crate::meta::{MetaPolicy, SegmentInserter, SourceMetadata};
 use crate::quota::{Category, QuotaManager};
 use crate::streaming::RowStream;
 use crate::thumb::same_file;
@@ -63,6 +64,23 @@ pub fn convert_image_with_quota(
     limits: DecodeLimits,
     quota: &QuotaManager,
 ) -> Result<ImageFormat, Box<dyn Error>> {
+    convert_image_with_policy(input, output, limits, quota, MetaPolicy::default())
+}
+
+/// [`convert_image_with_quota`] with an explicit [`MetaPolicy`] (AGENT-07).
+///
+/// The default policy strips everything (EXIF/GPS, XMP, IPTC, ICC). `keep_icc`
+/// re-embeds the source ICC profile (PNG iCCP / JPEG APP2) and `keep_exif`
+/// re-embeds the EXIF block (PNG eXIf / JPEG APP1); a policy that cannot be
+/// satisfied fails before any output exists instead of silently changing the
+/// result. Pixel dimensions and colour space are never changed by the policy.
+pub fn convert_image_with_policy(
+    input: &Path,
+    output: &Path,
+    limits: DecodeLimits,
+    quota: &QuotaManager,
+    policy: MetaPolicy,
+) -> Result<ImageFormat, Box<dyn Error>> {
     if same_file(input, output)? {
         return Err(format!("refusing to overwrite the input file '{}'", input.display()).into());
     }
@@ -71,11 +89,14 @@ pub fn convert_image_with_quota(
         return Err(format!("unsupported output format {format:?} (expected png or jpeg)").into());
     }
 
+    let source = read_source_for_policy(input, policy)?;
     let stream = RowStream::open(input, limits, quota)?;
     if let Some(mut stream) = stream {
         match format {
-            ImageFormat::Png => write_streaming_png(&mut stream, output, quota)?,
-            ImageFormat::Jpeg => write_streaming_jpeg(&mut stream, output, quota)?,
+            ImageFormat::Png => write_streaming_png(&mut stream, output, quota, &policy, &source)?,
+            ImageFormat::Jpeg => {
+                write_streaming_jpeg(&mut stream, output, quota, &policy, &source)?
+            }
             _ => unreachable!("checked above"),
         }
         return Ok(format);
@@ -83,14 +104,50 @@ pub fn convert_image_with_quota(
 
     // Interlaced PNG / progressive JPEG fallback: bounded by DecodeLimits.
     let image = decode_limited(input, limits)?;
-    image.save_with_format(output, format)?;
+    crate::meta::save_dynamic_with_meta(&image, output, format, &policy, &source)
+        .map_err(DecodeError::Stream)?;
     Ok(format)
+}
+
+/// Reads the source metadata a policy wants to keep, failing loudly when the
+/// policy asks for a segment the source does not carry.
+fn read_source_for_policy(
+    input: &Path,
+    policy: MetaPolicy,
+) -> Result<SourceMetadata, Box<dyn Error>> {
+    if !policy.needs_source() {
+        return Ok(SourceMetadata::default());
+    }
+    let source_format = ImageFormat::from_path(input).unwrap_or(ImageFormat::Png);
+    let source = SourceMetadata::read(input, source_format)
+        .map_err(|e| DecodeError::Stream(format!("metadata read failed: {e}")))?;
+    source.require(policy, input)?;
+    Ok(source)
+}
+
+/// [`convert_image_with_policy`] under an explicit memory profile (batch path).
+pub fn convert_image_with_policy_profile(
+    input: &Path,
+    output: &Path,
+    profile: Profile,
+    policy: MetaPolicy,
+) -> Result<ImageFormat, Box<dyn Error>> {
+    convert_image_with_policy(
+        input,
+        output,
+        DecodeLimits::for_profile(profile),
+        &QuotaManager::new(profile),
+        policy,
+    )
+    .map_err(|e| ProfileError::wrap(profile, e))
 }
 
 fn write_streaming_png(
     stream: &mut RowStream,
     output: &Path,
     quota: &QuotaManager,
+    policy: &MetaPolicy,
+    source: &SourceMetadata,
 ) -> Result<(), Box<dyn Error>> {
     let width = stream.width();
     let height = stream.height();
@@ -106,6 +163,7 @@ fn write_streaming_png(
     let mut writer = encoder
         .write_header()
         .map_err(|e| DecodeError::Stream(e.to_string()))?;
+    write_png_meta_chunks(&mut writer, policy, source)?;
 
     // Account StreamWriter's three row buffers and our RGB row scratch.
     let extra = width as usize * 4 * 4;
@@ -150,6 +208,8 @@ fn write_streaming_jpeg(
     stream: &mut RowStream,
     output: &Path,
     quota: &QuotaManager,
+    policy: &MetaPolicy,
+    source: &SourceMetadata,
 ) -> Result<(), Box<dyn Error>> {
     let width = stream.width();
     let height = stream.height();
@@ -211,11 +271,40 @@ fn write_streaming_jpeg(
         let img: ImageBuffer<image::Rgb<u8>, &[u8]> =
             ImageBuffer::from_raw(width, height, mmap.as_ref())
                 .ok_or_else(|| DecodeError::Stream("failed to wrap mapped RGB rows".into()))?;
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new(BufWriter::new(out_file));
+        let segments =
+            crate::meta::jpeg_segments_for(policy, source).map_err(DecodeError::Stream)?;
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(BufWriter::new(
+            SegmentInserter::new(out_file, segments),
+        ));
         // `encode_image` scans 8x8 blocks forward, inspecting each pixel exactly once.
         encoder.encode_image(&img)?;
     }
     drop(mmap);
+    Ok(())
+}
+
+/// Writes the policy-requested iCCP / eXIf chunks after the PNG header, before
+/// any IDAT, so the output keeps its colour profile when asked for.
+fn write_png_meta_chunks(
+    writer: &mut png::Writer<BufWriter<File>>,
+    policy: &MetaPolicy,
+    source: &SourceMetadata,
+) -> Result<(), Box<dyn Error>> {
+    if policy.keep_icc
+        && let Some(icc) = &source.icc
+    {
+        let payload = crate::meta::png_iccp_payload(icc).map_err(DecodeError::Stream)?;
+        writer
+            .write_chunk(png::chunk::iCCP, &payload)
+            .map_err(|e| DecodeError::Stream(e.to_string()))?;
+    }
+    if policy.keep_exif
+        && let Some(exif) = &source.exif
+    {
+        writer
+            .write_chunk(png::chunk::eXIf, exif)
+            .map_err(|e| DecodeError::Stream(e.to_string()))?;
+    }
     Ok(())
 }
 

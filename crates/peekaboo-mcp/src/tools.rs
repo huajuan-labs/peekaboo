@@ -301,13 +301,15 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "thumbnail",
-            description: "Write a downscaled PNG thumbnail (JPEG uses reduced IDCT scale); optional region crops the source ROI first. With image_content=true also returns a base64 PNG block for visual verification. Requires --allow-writes.",
+            description: "Write a downscaled PNG thumbnail (JPEG uses reduced IDCT scale); optional region crops the source ROI first. Strips EXIF/GPS metadata by default (strip_metadata=false keeps EXIF; keep_icc=true preserves the ICC profile). With image_content=true also returns a base64 PNG block for visual verification. Requires --allow-writes.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Image file path" },
                     "size": { "type": "integer", "minimum": 1, "description": "Longest edge in pixels (default 128)" },
                     "out": { "type": "string", "description": "Output path (default <stem>_thumb.png)" },
+                    "strip_metadata": { "type": "boolean", "description": "Drop EXIF/GPS metadata (default true; set false to keep EXIF)" },
+                    "keep_icc": { "type": "boolean", "description": "Preserve the source ICC colour profile (default false)" },
                     "region": region_schema(),
                     "profile": { "type": "string", "enum": ["lean", "default", "roomy"] },
                     "image_content": { "type": "boolean", "description": "Also return a base64 PNG image content block (bounded by --image-max-edge/--image-max-bytes)" }
@@ -320,12 +322,14 @@ pub fn catalogue() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "convert",
-            description: "Convert an image to png or jpeg (format inferred from out's extension). With return_image=true also returns a base64 PNG block of the result for visual verification. Requires --allow-writes.",
+            description: "Convert an image to png or jpeg (format inferred from out's extension). Strips EXIF/GPS/XMP/IPTC metadata by default (strip_metadata=false keeps EXIF; keep_icc=true preserves the ICC colour profile). With return_image=true also returns a base64 PNG block of the result for visual verification. Requires --allow-writes.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Source image path" },
                     "out": { "type": "string", "description": "Output path ending in .png or .jpg" },
+                    "strip_metadata": { "type": "boolean", "description": "Drop EXIF/GPS metadata (default true; set false to keep EXIF)" },
+                    "keep_icc": { "type": "boolean", "description": "Preserve the source ICC colour profile (default false; fails if source has no ICC profile)" },
                     "return_image": { "type": "boolean", "description": "Also return a bounded base64 PNG image block of the converted result" }
                 },
                 "required": ["path", "out"],
@@ -900,6 +904,19 @@ fn with_schema_version(mut value: Value) -> Value {
     value
 }
 
+fn parse_meta_policy_arg(args: &Value) -> Result<peekaboo_core::MetaPolicy, String> {
+    let strip = match args.get("strip_metadata") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("'strip_metadata' must be a boolean".into()),
+    };
+    let keep_icc = arg_bool(args, "keep_icc")?;
+    Ok(peekaboo_core::MetaPolicy::from_options(
+        Some(strip),
+        Some(keep_icc),
+    ))
+}
+
 fn arg_bool(args: &Value, key: &str) -> Result<bool, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(false),
@@ -954,10 +971,10 @@ fn within_scope(
     collection: Option<&str>,
     under: Option<&Path>,
 ) -> bool {
-    if let Some(under) = under {
-        if !path.starts_with(under) {
-            return false;
-        }
+    if let Some(under) = under
+        && !path.starts_with(under)
+    {
+        return false;
     }
     if let Some(collection) = collection {
         return index
@@ -1857,17 +1874,24 @@ fn call_inner(
                 Ok(b) => b,
                 Err(e) => return ToolResult::error(e),
             };
-            match peekaboo_core::write_thumbnail_region_with_profile(
+            let policy = match parse_meta_policy_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::write_thumbnail_region_with_policy(
                 Path::new(path),
                 size,
                 out,
                 region,
                 profile,
+                policy,
             ) {
                 Ok(outcome) => {
                     let payload = json!({
                         "path": outcome.path.display().to_string(),
                         "region": outcome.region,
+                        "metadata_stripped": !policy.keep_exif,
+                        "metadata": policy.label(),
                         "schema_version": 1,
                     });
                     if image_content {
@@ -1901,13 +1925,24 @@ fn call_inner(
                 Ok(b) => b,
                 Err(e) => return ToolResult::error(e),
             };
-            match peekaboo_core::convert_image(
+            let policy = match parse_meta_policy_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_core::convert_image_with_policy(
                 Path::new(input),
                 Path::new(out),
                 peekaboo_core::DecodeLimits::default(),
+                &peekaboo_core::QuotaManager::new(peekaboo_core::Profile::default()),
+                policy,
             ) {
                 Ok(format) => {
-                    let payload = json!({ "path": out, "format": format!("{format:?}") });
+                    let payload = json!({
+                        "path": out,
+                        "format": format!("{format:?}"),
+                        "metadata_stripped": !policy.keep_exif,
+                        "metadata": policy.label(),
+                    });
                     if return_image {
                         match encode_image_content(
                             Path::new(out),
@@ -2084,7 +2119,7 @@ fn call_inner(
                 Some(_) => ToolResult::error("invalid string argument 'name'"),
             }
         }
-"find_similar" => {
+        "find_similar" => {
             let reference = match arg_str(&args, "path") {
                 Ok(p) => PathBuf::from(p),
                 Err(e) => return ToolResult::error(e),
@@ -3996,6 +4031,72 @@ mod tests {
         let v: Value = serde_json::from_str(&blank.content[0].text).unwrap();
         assert!(v["results"].as_array().unwrap().is_empty());
         assert!(v["hint"].is_string());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn convert_and_thumbnail_expose_metadata_strip_and_icc_options() {
+        let dir = temp_dir("meta-mcp");
+        let src = dir.join("src.png");
+        image::RgbImage::from_fn(16, 16, |x, _| image::Rgb([x as u8, 40, 80]))
+            .save(&src)
+            .unwrap();
+
+        // Default convert strips metadata and reports it.
+        let out = dir.join("out.png");
+        let r = call(
+            "convert",
+            Some(&json!({"path": src, "out": out})),
+            &Permissions::new(true),
+            &Sidecars::default(),
+        );
+        assert!(!r.is_error, "{}", r.content[0].text);
+        let v: Value = serde_json::from_str(&r.content[0].text).unwrap();
+        assert_eq!(v["metadata_stripped"].as_bool(), Some(true));
+        assert_eq!(v["metadata"], "stripped");
+
+        // Default thumbnail also reports stripped metadata; strip_metadata=false
+        // on a source without EXIF fails loudly instead of silently ignoring it.
+        let thumb = dir.join("thumb.png");
+        let r = call(
+            "thumbnail",
+            Some(&json!({ "path": src, "out": thumb, "size": 8 })),
+            &Permissions::new(true),
+            &Sidecars::default(),
+        );
+        assert!(!r.is_error, "{}", r.content[0].text);
+        let v: Value = serde_json::from_str(&r.content[0].text).unwrap();
+        assert_eq!(v["metadata_stripped"].as_bool(), Some(true));
+        let r = call(
+            "thumbnail",
+            Some(&json!({
+                "path": src, "out": dir.join("thumb_keep.png"), "size": 8, "strip_metadata": false
+            })),
+            &Permissions::new(true),
+            &Sidecars::default(),
+        );
+        assert!(r.is_error);
+
+        // keep_icc on a profile-less source fails loudly without producing a file.
+        let icc_out = dir.join("icc.png");
+        let r = call(
+            "convert",
+            Some(&json!({"path": src, "out": icc_out, "keep_icc": true})),
+            &Permissions::new(true),
+            &Sidecars::default(),
+        );
+        assert!(r.is_error);
+        assert!(!icc_out.exists());
+
+        // Wrong JSON type for strip_metadata is rejected.
+        let r = call(
+            "convert",
+            Some(&json!({"path": src, "out": dir.join("bad.png"), "strip_metadata": "yes"})),
+            &Permissions::new(true),
+            &Sidecars::default(),
+        );
+        assert!(r.is_error);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

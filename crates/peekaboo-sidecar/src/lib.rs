@@ -424,12 +424,29 @@ struct ChildRun {
 }
 
 fn spawn_child(binary: &Path) -> Result<ChildRun, String> {
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| format!("failed to start sidecar '{}': {err}", binary.display()))?;
+        .stderr(Stdio::piped());
+    // ETXTBSY can occur transiently right after a script binary is replaced
+    // on disk (another process briefly holds a forked reference to the inode).
+    let mut attempts = 0_u8;
+    let mut child = loop {
+        match command.spawn() {
+            Ok(child) => break child,
+            Err(err) if err.raw_os_error() == Some(26) && attempts < 10 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "failed to start sidecar '{}': {err}",
+                    binary.display()
+                ));
+            }
+        }
+    };
     let stdout = child.stdout.take().map(spawn_reader);
     let stderr = child.stderr.take().map(spawn_reader);
     Ok(ChildRun {
@@ -496,14 +513,21 @@ pub fn run_line_json(
             return Err(SidecarError::new("pack_error", err));
         }
     };
-    if let Some(mut stdin) = run.child.stdin.take()
-        && let Err(err) = writeln!(stdin, "{request}")
-    {
-        stop_child(&mut run);
-        return Err(SidecarError::new(
-            "pack_error",
-            format!("failed to write sidecar request: {err}"),
-        ));
+    if let Some(mut stdin) = run.child.stdin.take() {
+        match writeln!(stdin, "{request}") {
+            Ok(()) => {}
+            // A fast-failing backend can emit its `error` event and exit before
+            // reading stdin; keep reading stdout so its real message wins
+            // instead of reporting a spurious Broken pipe failure.
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => drop(stdin),
+            Err(err) => {
+                stop_child(&mut run);
+                return Err(SidecarError::new(
+                    "pack_error",
+                    format!("failed to write sidecar request: {err}"),
+                ));
+            }
+        }
     }
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -1261,10 +1285,17 @@ mod tests {
     fn fake_sidecar(dir: &Path, spec: &SidecarSpec, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join(spec.binary_filename());
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let tmp = dir.join(format!(
+            ".fake-{}.tmp",
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&tmp, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(&tmp).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&path, perms).unwrap();
+        std::fs::set_permissions(&tmp, perms).unwrap();
+        // Atomic rename: never truncate a script an earlier child may still run.
+        std::fs::rename(&tmp, &path).unwrap();
         path
     }
 

@@ -217,13 +217,15 @@ Samples the source-pixel grid the GUI magnifier shows (`L`) around display-orien
 }
 ```
 
-### `peekaboo thumb <PATH> [--size N] [--out PATH] [--region X,Y,W,H] [--profile lean|default|roomy] --allow-writes`
+### `peekaboo thumb <PATH> [--size N] [--out PATH] [--region X,Y,W,H] [--profile lean|default|roomy] [--strip-metadata true|false] [--keep-icc] --allow-writes`
 
-Writes a downscaled PNG thumbnail and prints its path as JSON.
+Writes a downscaled thumbnail (PNG by default, or PNG/JPEG from `--out`'s extension) and prints its path as JSON.
 
 - `--size` — longest edge in pixels, default `128`
 - `--out` — output path, default `<input stem>_thumb.png` next to the input
 - `--region X,Y,W,H` — crop to this source-pixel rectangle (display-oriented, `w,h ≥ 1`) before scaling; target dimensions derive from the region. PNG and baseline JPEG stream bands and accumulate only covering rows/columns; other inputs crop after `decode_limited`. Non-positive or out-of-bounds regions return a structured `invalid_argument` error before anything is written.
+- `--strip-metadata` — default `true`: drops EXIF (including GPS), XMP, IPTC and ICC metadata on re-encode. Pass `--strip-metadata false` to keep the source EXIF block (PNG eXIf / JPEG APP1); fails with a runtime error if the source has no EXIF block. Pixel values and dimensions are never altered by metadata handling.
+- `--keep-icc` — explicitly preserves the source ICC colour profile (PNG iCCP / JPEG APP2); fails with a runtime error if the source has no ICC profile.
 - `--allow-writes` — explicit opt-in required; without it `thumb` exits 1 with a `write_denied` structured error on stderr and writes nothing. The input file is never overwritten (including via `--out` or a symlink).
 
 JPEG inputs are streamed through a 1 MiB window and decoded at a native reduced IDCT scale (1/2, 1/4 or 1/8) — the most reduced scale whose frame still covers `--size` — then downscaled, so a 50 MP JPEG is never decoded at full resolution and never loaded as one buffer (peak RSS 11.6 MB vs 168.5 MB for a full decode, see [BENCHMARKS.md](BENCHMARKS.md)). Non-interlaced PNG inputs stream through `RowStream` and downscale with a two-pass box filter whose f32 accumulators (`th*tw*4` sums plus one `tw*4` row) are reserved in `decode_buffers`, so 50 MP PNG thumbnails do not allocate a full RGBA frame either; Adam7 interlaced PNG falls back to `decode_limited`.
@@ -433,9 +435,9 @@ Plan format — `{"operations": [...]}`, where each item is one of:
 
 | `op` | Fields | Effect |
 | --- | --- | --- |
-| `convert` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`) | convert via `core::convert_image_with_profile` (streams non-interlaced PNG / baseline JPEG; PNG output is encoded with `png::Encoder::stream_writer`, JPEG output encodes forward from a read-only mmap of a temp RGB spool that is unlinked on drop); staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+| `convert` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`), `strip_metadata` (default `true`; `false` keeps EXIF), `keep_icc` (default `false`) | convert via `core::convert_image_with_policy` (streams non-interlaced PNG / baseline JPEG; PNG output is encoded with `png::Encoder::stream_writer`, JPEG output encodes forward from a read-only mmap of a temp RGB spool that is unlinked on drop); metadata policy (AGENT-07): by default EXIF (incl. GPS)/XMP/IPTC/ICC are dropped; `keep_icc: true` re-embeds the source ICC profile (PNG iCCP / JPEG APP2), `strip_metadata: false` re-embeds EXIF (PNG eXIf / JPEG APP1), and a policy the source cannot satisfy fails loudly with no output file; pixel values/dimensions are never colour-converted; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 | `rename` | `from`, `to` (must not exist unless `--force`) | rename with the same replace-with-retry policy |
-| `resize` | `path`, `out` (must not exist unless `--force`), `size` (longest edge) | downscale via `core::write_thumbnail_with_profile`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
+| `resize` | `path`, `out` (must not exist unless `--force`), `size` (longest edge), `strip_metadata` (default `true`), `keep_icc` (default `false`) | downscale via `core::write_thumbnail_with_meta` with the same metadata policy as `convert` (AGENT-07); staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 | `copy` | `path`, `out` (must not exist unless `--force`) | byte-identical file copy (no decode/re-encode), used by `index collections export`; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 | `watermark` | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`), `watermark` object (below) | composites text or an overlay image onto a decoded copy via `decode_limited` under the selected profile; staging `.peekaboo-tmp-<uuid>.<ext>` + fsync + rename |
 | `crop` (AGENT-04) | `path`, `out` (`.png` / `.jpg`; must not exist unless `--force`), `region` `"X,Y,W,H"` in display-oriented source pixels | crops the EXIF-normalised pixels (orientation applied once) via `decode_limited`; bounds are preflighted against the header display size and re-checked at execution; staging + fsync + rename |

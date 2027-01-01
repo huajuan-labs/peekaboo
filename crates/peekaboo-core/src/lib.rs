@@ -18,6 +18,7 @@ pub mod info_schema;
 pub mod ingest;
 pub mod inspect;
 pub mod measure;
+pub mod meta;
 pub mod ops;
 pub mod phash;
 pub mod prefetch;
@@ -123,7 +124,11 @@ pub use measure::{
     palette_region_with_profile, palette_tiles, region_stats, region_stats_tiles,
     region_stats_with_profile,
 };
-pub use ops::{convert_image, convert_image_with_profile, convert_image_with_quota, rename_image};
+pub use meta::{MetaPolicy, SourceMetadata};
+pub use ops::{
+    convert_image, convert_image_with_policy, convert_image_with_policy_profile,
+    convert_image_with_profile, convert_image_with_quota, rename_image,
+};
 pub use prefetch::{
     BucketInsert, L1_DWELL, L1_MAX_NEIGHBOURS, L2_DWELL, PREFETCH_PREVIEW_MAX_EDGE, PrefetchBucket,
     PrefetchPlan, PrefetchPolicy, PrefetchTier, TravelDirection, l0_metadata, plan_prefetch,
@@ -156,7 +161,8 @@ pub use strip::{
 };
 pub use thumb::{
     ThumbnailImage, ThumbnailOutcome, default_thumb_path, thumbnail_rgba, thumbnail_rgba_region,
-    write_thumbnail, write_thumbnail_region_with_profile, write_thumbnail_with_profile,
+    write_thumbnail, write_thumbnail_region_with_policy, write_thumbnail_region_with_profile,
+    write_thumbnail_with_meta, write_thumbnail_with_profile,
 };
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport, ZOOM_STEP};
 

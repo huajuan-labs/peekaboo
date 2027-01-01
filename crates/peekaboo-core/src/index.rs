@@ -701,6 +701,8 @@ impl Index {
                 degrees: None,
                 flip: None,
                 annotate: None,
+                strip_metadata: None,
+                keep_icc: None,
             });
         }
         Ok(Plan { operations })

@@ -37,7 +37,7 @@ Peekaboo 的现有设计几乎完整覆盖了「看图/定位」的程序化侧�
 |--------|-----------------|--------------|------|---------|
 | 坐标系一致性 | EXIF 旋转、缩放倍率、DPR、letterbox 导致 bbox 对不上源像素 | `region {x,y,w,h}` / 共览 `ViewState` 统一到 EXIF 归一化后的源像素；越界报 `invalid_argument` 不静默裁剪 | ✅ 已覆盖 | — |
 | 目录枚举与分组 | 海量文件枚举消耗上下文 | `list_images`、`browse_groups`（目录/日期/格式/分辨率/相机/标签）、`collections` | ✅ 已覆盖 | — |
-| 按内容定位 | "找到和这张相似的图""找出重复图" | `compare_images` 只做同尺寸像素 diff，无感知哈希 | ❌ 缺失 | **AGENT-06 (P1)** |
+| 按内容定位 | "找到和这张相似的图""找出重复图" | dHash 感知哈希写入索引（`peekaboo index hashes`），只读工具 `find_similar` / `find_duplicates` 返回距离并支持 `under`/`collection` 过滤 | ✅ 已覆盖 | ~~AGENT-06~~ |
 | 文字定位 | 从图片中找出某段文字所在区域 | `ocr` 由 sidecar 返回 JSON，但无 bbox 定位/内容搜索；Linux 无 OCR pack | ⚠️ 部分覆盖 | **AGENT-11 (P2)** |
 
 ### ③ 编辑（Editing）
@@ -45,13 +45,13 @@ Peekaboo 的现有设计几乎完整覆盖了「看图/定位」的程序化侧�
 | 能力项 | 多模态 agent 痛点 | Peekaboo 现状 | 判定 | 关联缺口 |
 |--------|-----------------|--------------|------|---------|
 | 安全默认 | 误覆盖原图、批量误操作不可逆 | 只读默认，写操作需 `--allow-writes`，拒绝返回结构化错误，绝不覆盖输入 | ✅ 已覆盖 | — |
-| 最小权限授权 | 宿主无法按工具/目录限制写范围 | `--allow-writes` 为服务级全局开关 | ❌ 需细化 | **AGENT-03 (P0)** |
+| 最小权限授权 | 宿主无法按工具/目录限制写范围 | 支持 `--allow-writes` 叠加 `--allow-tool` 与 `--scope` 目录白名单，越权返回结构化错误 | ✅ 已覆盖 | ~~AGENT-03~~ |
 | 批量计划与日志 | 多步编辑中途失败难恢复 | `batch` 类型化校验 + preflight + 原子写 + journal/resume/receipts | ✅ 已覆盖 | — |
-| 几何编辑 | "裁掉白边""旋转 90°" 最高频 | 仅有 resize / copy / rename / convert / watermark | ❌ 缺失 | **AGENT-04 (P1)** |
-| 标注重绘 | 解释截图需画框、箭头、文字、打码 | 仅 watermark 一个绘制能力 | ❌ 缺失 | **AGENT-05 (P1)** |
+| 几何编辑 | "裁掉白边""旋转 90°" 最高频 | batch 支持 `crop`（`region`）、`rotate`（`degrees` 90/180/270）、`flip`（`horizontal`/`vertical`），支持链式输入 | ✅ 已覆盖 | ~~AGENT-04~~ |
+| 标注重绘 | 解释截图需画框、箭头、文字、打码 | batch `annotate` 支持 rect / arrow / text / mosaic 图元（上限 64 个），统一 EXIF 归一化像素坐标 | ✅ 已覆盖 | ~~AGENT-05~~ |
 | 格式输出 | 交付常用 WebP/AVIF | convert/thumb 仅 PNG/JPEG | ⚠️ P2 | **AGENT-09 (P2)** |
 | 语义编辑 | 去背景、超分、降噪等语义操作 | 通过 `packs/` sidecar 提供（OCR / upscale / bgremove，带崩溃隔离） | ✅ 架构到位 | — |
-| 隐私处理 | 分享前去 GPS/EXIF | EXIF 只读，无剥离 | ❌ 缺失 | **AGENT-07 (P1)** |
+| 隐私处理 | 分享前去 GPS/EXIF | convert / resize / thumb / batch 默认剥离 EXIF（含 GPS）/XMP/IPTC，`keep_icc` 显式保留 ICC，`strip_metadata: false` 保留 EXIF；receipt 记录 `metadata_stripped` | ✅ 已覆盖 | ~~AGENT-07~~ |
 
 ### ④ 验证（Verification）
 

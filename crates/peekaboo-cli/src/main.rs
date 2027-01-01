@@ -344,6 +344,13 @@ enum Command {
         /// Memory profile: lean, default or roomy (overrides PEEKABOO_PROFILE)
         #[arg(long)]
         profile: Option<String>,
+        /// Strip EXIF (incl. GPS)/XMP/IPTC metadata from the output (default true;
+        /// pass --strip-metadata false to keep EXIF)
+        #[arg(long, default_value = "true", action = clap::ArgAction::Set)]
+        strip_metadata: bool,
+        /// Keep the source ICC colour profile in the output
+        #[arg(long)]
+        keep_icc: bool,
     },
     /// Read EXIF metadata from a JPEG header (no pixel decoding) as JSON.
     Exif { path: PathBuf },
@@ -945,6 +952,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             region,
             allow_writes,
             profile,
+            strip_metadata,
+            keep_icc,
         } => {
             if !allow_writes {
                 return Err(CliError::boxed(
@@ -954,12 +963,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
             }
             let region = parse_region_flag(region)?;
             let profile = resolve_profile(profile)?;
-            let outcome = peekaboo_core::write_thumbnail_region_with_profile(
+            let policy =
+                peekaboo_core::MetaPolicy::from_options(Some(strip_metadata), Some(keep_icc));
+            let outcome = peekaboo_core::write_thumbnail_region_with_policy(
                 &path,
                 size,
                 out.as_deref(),
                 region,
                 profile,
+                policy,
             )?;
             emit(
                 &ThumbOutput {

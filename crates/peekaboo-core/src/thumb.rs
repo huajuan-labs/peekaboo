@@ -114,6 +114,7 @@ pub fn write_thumbnail_region_with_profile(
         region,
         DecodeLimits::for_profile(profile),
         &QuotaManager::new(profile),
+        crate::meta::MetaPolicy::default(),
     )
     .map_err(|e| ProfileError::wrap(profile, e))
 }
@@ -125,7 +126,16 @@ fn write_thumbnail_with_quota(
     limits: DecodeLimits,
     quota: &QuotaManager,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    write_thumbnail_region_with_quota(input, size, out, None, limits, quota).map(|o| o.path)
+    write_thumbnail_region_with_quota(
+        input,
+        size,
+        out,
+        None,
+        limits,
+        quota,
+        crate::meta::MetaPolicy::default(),
+    )
+    .map(|o| o.path)
 }
 
 fn write_thumbnail_region_with_quota(
@@ -135,6 +145,7 @@ fn write_thumbnail_region_with_quota(
     region: Option<Region>,
     limits: DecodeLimits,
     quota: &QuotaManager,
+    policy: crate::meta::MetaPolicy,
 ) -> Result<ThumbnailOutcome, Box<dyn Error>> {
     let info = inspect_limited(input, limits)?;
     let eff = region.unwrap_or_else(|| Region::full(info.width, info.height));
@@ -145,11 +156,80 @@ fn write_thumbnail_region_with_quota(
     if same_file(input, &out)? {
         return Err(format!("refusing to overwrite the input file '{}'", input.display()).into());
     }
-    thumb.save(&out)?;
+    write_thumbnail_file(&thumb, input, &out, &policy)?;
     Ok(ThumbnailOutcome {
         path: out,
         region: eff,
     })
+}
+
+/// Writes a resized output honouring a [`MetaPolicy`] (AGENT-07): the default
+/// strips every metadata segment, `keep_icc` / `keep_exif` re-embed the source
+/// segments and fail loudly when the source does not carry them. Pixel
+/// dimensions come from the resize itself; metadata never changes them.
+pub fn write_thumbnail_file(
+    thumb: &image::DynamicImage,
+    input: &Path,
+    out: &Path,
+    policy: &crate::meta::MetaPolicy,
+) -> Result<(), Box<dyn Error>> {
+    let source = if policy.needs_source() {
+        let source_format = image::ImageFormat::from_path(input).unwrap_or(image::ImageFormat::Png);
+        let source = crate::meta::SourceMetadata::read(input, source_format)
+            .map_err(|e| -> Box<dyn Error> { e.into() })?;
+        source
+            .require(*policy, input)
+            .map_err(|e| -> Box<dyn Error> { e.into() })?;
+        source
+    } else {
+        crate::meta::SourceMetadata::default()
+    };
+    let format = image::ImageFormat::from_path(out).unwrap_or(image::ImageFormat::Png);
+    crate::meta::save_dynamic_with_meta(thumb, out, format, policy, &source)
+        .map_err(|e| -> Box<dyn Error> { e.into() })
+}
+
+/// [`write_thumbnail_region_with_profile`] with an explicit [`crate::meta::MetaPolicy`]
+/// (AGENT-07), used by the MCP `thumbnail` tool.
+pub fn write_thumbnail_region_with_policy(
+    input: &Path,
+    size: u32,
+    out: Option<&Path>,
+    region: Option<Region>,
+    profile: Profile,
+    policy: crate::meta::MetaPolicy,
+) -> Result<ThumbnailOutcome, Box<dyn Error>> {
+    write_thumbnail_region_with_quota(
+        input,
+        size,
+        out,
+        region,
+        DecodeLimits::for_profile(profile),
+        &QuotaManager::new(profile),
+        policy,
+    )
+    .map_err(|e| crate::decode::ProfileError::wrap(profile, e))
+}
+
+/// [`write_thumbnail_with_profile`] with an explicit metadata policy (AGENT-07).
+pub fn write_thumbnail_with_meta(
+    input: &Path,
+    size: u32,
+    out: Option<&Path>,
+    profile: Profile,
+    policy: crate::meta::MetaPolicy,
+) -> Result<PathBuf, Box<dyn Error>> {
+    write_thumbnail_region_with_quota(
+        input,
+        size,
+        out,
+        None,
+        DecodeLimits::for_profile(profile),
+        &QuotaManager::new(profile),
+        policy,
+    )
+    .map(|o| o.path)
+    .map_err(|e| crate::decode::ProfileError::wrap(profile, e))
 }
 
 /// Decodes a thumbnail as RGBA pixels without touching the filesystem for output.

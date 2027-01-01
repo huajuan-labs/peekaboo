@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Profile;
 use crate::decode::{DecodeLimits, decode_limited};
-use crate::ops::convert_image_with_profile;
-use crate::thumb::write_thumbnail_with_profile;
+use crate::ops::convert_image_with_policy_profile;
+use crate::thumb::write_thumbnail_with_meta;
 
 /// Prefix of in-progress batch staging files (hidden, in the destination directory).
 pub const STAGING_PREFIX: &str = ".peekaboo-tmp-";
@@ -86,6 +86,14 @@ pub struct Operation {
     /// `flip` axis: `h` (horizontal mirror) or `v` (vertical mirror) (AGENT-04).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip: Option<String>,
+    /// AGENT-07: `strip_metadata: false` keeps the EXIF block (GPS included);
+    /// default true (every write path drops EXIF/XMP/IPTC when re-encoding).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_metadata: Option<bool>,
+    /// AGENT-07: `keep_icc: true` re-embeds the source ICC colour profile;
+    /// default false (ICC is dropped unless explicitly preserved).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_icc: Option<bool>,
     /// Parameters for the `annotate` operation (AGENT-05).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotate: Option<AnnotateSpec>,
@@ -307,6 +315,8 @@ pub enum TypedOperation {
         path: PathBuf,
         out: PathBuf,
         format: image::ImageFormat,
+        /// Explicit metadata policy (AGENT-07).
+        meta: crate::meta::MetaPolicy,
     },
     Rename {
         from: PathBuf,
@@ -316,6 +326,8 @@ pub enum TypedOperation {
         path: PathBuf,
         out: PathBuf,
         size: u32,
+        /// Explicit metadata policy (AGENT-07).
+        meta: crate::meta::MetaPolicy,
     },
     Copy {
         path: PathBuf,
@@ -379,6 +391,14 @@ impl FlipAxis {
 }
 
 impl TypedOperation {
+    /// Metadata policy for operations that write pixels from a source image.
+    pub fn meta_policy(&self) -> Option<crate::meta::MetaPolicy> {
+        match self {
+            Self::Convert { meta, .. } | Self::Resize { meta, .. } => Some(*meta),
+            _ => None,
+        }
+    }
+
     pub fn op_name(&self) -> &'static str {
         match self {
             Self::Convert { .. } => "convert",
@@ -425,14 +445,30 @@ impl TypedOperation {
 
     fn plan_detail(&self) -> String {
         match self {
-            Self::Convert { path, out, format } => {
-                format!("{} -> {} ({format:?})", path.display(), out.display())
+            Self::Convert {
+                path,
+                out,
+                format,
+                meta,
+            } => {
+                format!(
+                    "{} -> {} ({format:?}; metadata {})",
+                    path.display(),
+                    out.display(),
+                    meta.label()
+                )
             }
             Self::Rename { from, to } => format!("{} -> {}", from.display(), to.display()),
-            Self::Resize { path, out, size } => format!(
-                "{} -> {} (longest edge {size})",
+            Self::Resize {
+                path,
+                out,
+                size,
+                meta,
+            } => format!(
+                "{} -> {} (longest edge {size}; metadata {})",
                 path.display(),
-                out.display()
+                out.display(),
+                meta.label()
             ),
             Self::Copy { path, out } => format!("{} -> {}", path.display(), out.display()),
             Self::Watermark { path, out, layer } => format!(
@@ -505,6 +541,10 @@ pub struct OpResult {
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// AGENT-07: for `convert` / `resize` operations, whether EXIF/GPS metadata
+    /// was stripped (`true`) or kept (`false`); absent for other operations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_stripped: Option<bool>,
 }
 
 impl OpResult {
@@ -513,6 +553,7 @@ impl OpResult {
             op: op.to_string(),
             status: "ok",
             detail: Some(detail.into()),
+            metadata_stripped: None,
         }
     }
 
@@ -521,6 +562,7 @@ impl OpResult {
             op: op.to_string(),
             status: "planned",
             detail: Some(detail.into()),
+            metadata_stripped: None,
         }
     }
 
@@ -529,6 +571,7 @@ impl OpResult {
             op: op.to_string(),
             status: "error",
             detail: Some(detail.into()),
+            metadata_stripped: None,
         }
     }
 }
@@ -599,7 +642,12 @@ pub fn validate_operation_typed(
             if !force && out.exists() {
                 return Err(format!("destination already exists: '{}'", out.display()));
             }
-            TypedOperation::Convert { path, out, format }
+            TypedOperation::Convert {
+                path,
+                out,
+                format,
+                meta: crate::meta::MetaPolicy::from_options(op.strip_metadata, op.keep_icc),
+            }
         }
         "rename" => {
             let from = PathBuf::from(
@@ -647,7 +695,12 @@ pub fn validate_operation_typed(
             if !force && out.exists() {
                 return Err(format!("destination already exists: '{}'", out.display()));
             }
-            TypedOperation::Resize { path, out, size }
+            TypedOperation::Resize {
+                path,
+                out,
+                size,
+                meta: crate::meta::MetaPolicy::from_options(op.strip_metadata, op.keep_icc),
+            }
         }
         "copy" => {
             let path = PathBuf::from(required(&op.path, "path")?);
@@ -1274,14 +1327,21 @@ fn execute_typed(
     allow_replace: bool,
 ) -> Result<String, String> {
     match op {
-        TypedOperation::Convert { path, out, .. } => {
+        TypedOperation::Convert {
+            path, out, meta, ..
+        } => {
             let StagingFile {
                 path: staged,
                 handle,
             } = create_staging_file(out)?;
-            let result = match convert_image_with_profile(path, &staged, profile) {
-                Ok(fmt) => finish_staging(&staged, handle, out, allow_replace)
-                    .map(|()| format!("wrote {} ({fmt:?})", out.display())),
+            let result = match convert_image_with_policy_profile(path, &staged, profile, *meta) {
+                Ok(fmt) => finish_staging(&staged, handle, out, allow_replace).map(|()| {
+                    format!(
+                        "wrote {} ({fmt:?}; metadata {})",
+                        out.display(),
+                        meta.label()
+                    )
+                }),
                 Err(err) => Err(err.to_string()),
             };
             if result.is_err() {
@@ -1293,14 +1353,20 @@ fn execute_typed(
             replace_path(from, to, allow_replace)?;
             Ok(format!("renamed to {}", to.display()))
         }
-        TypedOperation::Resize { path, out, size } => {
+        TypedOperation::Resize {
+            path,
+            out,
+            size,
+            meta,
+        } => {
             let StagingFile {
                 path: staged,
                 handle,
             } = create_staging_file(out)?;
-            let result = match write_thumbnail_with_profile(path, *size, Some(&staged), profile) {
+            let result = match write_thumbnail_with_meta(path, *size, Some(&staged), profile, *meta)
+            {
                 Ok(_) => finish_staging(&staged, handle, out, allow_replace)
-                    .map(|()| format!("wrote {}", out.display())),
+                    .map(|()| format!("wrote {} (metadata {})", out.display(), meta.label())),
                 Err(err) => Err(err.to_string()),
             };
             if result.is_err() {
@@ -2249,6 +2315,9 @@ pub struct ReceiptEntry {
     pub op: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// AGENT-07: whether metadata (EXIF/GPS) was stripped by this operation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_stripped: Option<bool>,
 }
 
 /// `receipt.json` written next to the journal when a journaled run finishes.
@@ -2381,7 +2450,11 @@ pub fn run_batch_plan_with_options(
     if !allow_writes {
         for op in preflight(plan, options.force) {
             results.push(match op {
-                Ok(typed) => OpResult::planned(typed.op_name(), typed.plan_detail()),
+                Ok(typed) => {
+                    let mut r = OpResult::planned(typed.op_name(), typed.plan_detail());
+                    r.metadata_stripped = typed.meta_policy().map(|m| !m.keep_exif);
+                    r
+                }
                 Err(e) => OpResult::error("planned", e),
             });
         }
@@ -2398,7 +2471,12 @@ pub fn run_batch_plan_with_options(
     sweep_stale_staging(&dirs, SystemTime::now());
     let preflighted = preflight(plan, options.force);
     for (index, item) in preflighted.into_iter().enumerate() {
-        let result = match item {
+        let metadata_stripped = item
+            .as_ref()
+            .ok()
+            .and_then(TypedOperation::meta_policy)
+            .map(|m| !m.keep_exif);
+        let mut result = match item {
             Ok(typed) => match execute_typed(&typed, profile, options.force) {
                 Ok(detail) => OpResult::ok(typed.op_name(), detail),
                 Err(e) => OpResult::error(typed.op_name(), with_profile(e, profile)),
@@ -2411,6 +2489,7 @@ pub fn run_batch_plan_with_options(
                 with_profile(e, profile),
             ),
         };
+        result.metadata_stripped = metadata_stripped;
         results.push(result);
     }
     BatchReport {
@@ -2458,21 +2537,29 @@ fn run_journaled(
                 op: op_name.to_string(),
                 status: "skipped",
                 detail: detail.clone(),
+                metadata_stripped: None,
             });
             skipped.push(ReceiptEntry {
                 index,
                 op: op_name.to_string(),
                 detail,
+                metadata_stripped: None,
             });
             continue;
         }
-        let result = match item {
+        let metadata_stripped = item
+            .as_ref()
+            .ok()
+            .and_then(TypedOperation::meta_policy)
+            .map(|m| !m.keep_exif);
+        let mut result = match item {
             Ok(typed) => match execute_typed(&typed, profile, options.force) {
                 Ok(detail) => OpResult::ok(typed.op_name(), detail),
                 Err(e) => OpResult::error(typed.op_name(), with_profile(e, profile)),
             },
             Err(e) => OpResult::error(op_name, with_profile(e, profile)),
         };
+        result.metadata_stripped = metadata_stripped;
         let entry = JournalEntry {
             index,
             op: result.op.clone(),
@@ -2488,6 +2575,7 @@ fn run_journaled(
             index,
             op: result.op.clone(),
             detail: result.detail.clone(),
+            metadata_stripped: result.metadata_stripped,
         };
         if result.status == "ok" {
             done.push(receipt_entry);
@@ -2660,6 +2748,8 @@ mod tests {
                     to: None,
                     size: None,
                     watermark: None,
+                    strip_metadata: None,
+                    keep_icc: None,
                     region: None,
                     degrees: None,
                     flip: None,
@@ -2673,6 +2763,8 @@ mod tests {
                     to: None,
                     size: Some(4),
                     watermark: None,
+                    strip_metadata: None,
+                    keep_icc: None,
                     region: None,
                     degrees: None,
                     flip: None,
@@ -2686,6 +2778,8 @@ mod tests {
                     to: None,
                     size: Some(4),
                     watermark: None,
+                    strip_metadata: None,
+                    keep_icc: None,
                     region: None,
                     degrees: None,
                     flip: None,
@@ -2736,6 +2830,8 @@ mod tests {
             to: None,
             size: Some(4),
             watermark: None,
+            strip_metadata: None,
+            keep_icc: None,
             region: None,
             degrees: None,
             flip: None,
@@ -2811,6 +2907,8 @@ mod tests {
                     to: None,
                     size: None,
                     watermark: None,
+                    strip_metadata: None,
+                    keep_icc: None,
                     region: None,
                     degrees: None,
                     flip: None,
@@ -2824,6 +2922,8 @@ mod tests {
                     to: None,
                     size: Some(4),
                     watermark: None,
+                    strip_metadata: None,
+                    keep_icc: None,
                     region: None,
                     degrees: None,
                     flip: None,
@@ -3042,6 +3142,8 @@ mod tests {
                 to: Some(to.display().to_string()),
                 size: None,
                 watermark: None,
+                strip_metadata: None,
+                keep_icc: None,
                 region: None,
                 degrees: None,
                 flip: None,
@@ -3087,6 +3189,8 @@ mod tests {
             to: None,
             size,
             watermark: None,
+            strip_metadata: None,
+            keep_icc: None,
             region: None,
             degrees: None,
             flip: None,
@@ -3210,6 +3314,8 @@ mod tests {
                 to: None,
                 size: None,
                 watermark: None,
+                strip_metadata: None,
+                keep_icc: None,
                 region: None,
                 degrees: None,
                 flip: None,
@@ -3261,6 +3367,8 @@ mod tests {
                 to: None,
                 size: None,
                 watermark: None,
+                strip_metadata: None,
+                keep_icc: None,
                 region: None,
                 degrees: None,
                 flip: None,
