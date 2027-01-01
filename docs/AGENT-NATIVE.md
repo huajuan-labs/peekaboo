@@ -16,7 +16,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 | Surface | Status |
 | --- | --- |
 | CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `inspect`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / hashes / groups / collections), `cache`, `measure`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 16 read-only + 6 opt-in write tools; see below |
+| MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 21 read-only + 9 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | M1/M3 — macOS, Windows and Linux (x11/wayland, M1-17) GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows, tile-based histogram sidebar, inspection toolkit (VIEW-02), measurement tools (VIEW-06) and A/B split/side-by-side comparison (VIEW-03; `peekaboo view --compare`) |
 
 ## MCP tools (M2)
@@ -49,6 +49,7 @@ base64 `data`) in `content[1]`, bounded by `--image-max-edge` (default 512 px) a
 | `collections` | yes | list virtual collections stored in the index, or show one collection's member paths (`name` optional); collections reference indexed paths only and never copy, move or rename files |
 | `find_similar` | yes | rank indexed images by perceptual-hash (dHash) distance from a reference image, closest first (`path` required, `limit` 1..=100 default 20, `index` optional); uses hashes already stored in the index — run CLI `peekaboo index hashes` first; empty results with a hint when hashes are missing |
 | `find_duplicates` | yes | group indexed images whose stored dHashes are within a Hamming distance into duplicate clusters, largest first (`max_distance` 0..=32 default 4, `index` optional); same prerequisite as `find_similar` |
+| `sidecar_status` | yes | AGENT-15: report local availability, quarantine state, install hints and docs pointer for the optional sidecar backends `agent`, `retouch`, `upscale`, `bgremove` (same detection order as CLI `pack status` and the GUI: env → newest pack → `PATH`); read-only, never downloads or spawns |
 | `collection_edit` | **no** | `action` = `create` / `add` / `remove` / `delete` on a virtual collection in the index (`name`, `paths` for create/add/remove, `index` optional); edits only the rebuildable index file, never user images; disabled unless `--allow-writes` |
 | `measure_ruler` | yes | VIEW-06: Euclidean pixel distance and angle between `from`/`to` `{x,y}` points on one image (`core::measure_ruler_with_profile`) |
 | `measure_palette` | yes | VIEW-06: top-N quantised colours with counts for an optional `region` (`top` 1..=64, default 8), bounded 5-bit/channel bucket table (`core::palette_region_with_profile`) |

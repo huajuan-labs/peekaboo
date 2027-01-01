@@ -438,6 +438,17 @@ pub fn catalogue() -> Vec<ToolSpec> {
             destructive: false,
         },
         ToolSpec {
+            name: "sidecar_status",
+            description: "Report local availability, quarantine state and install hints for the optional sidecar backends (agent planner, retouch, upscale, bgremove). Read-only; never downloads or spawns anything.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
             name: "collection_edit",
             description: "Create, add to, remove from or delete a virtual collection stored in the index (references indexed paths only, never touches image files). Requires --allow-writes.",
             input_schema: json!({
@@ -2233,6 +2244,18 @@ fn call_inner(
                 "hint": (hashed < live).then_some("Run CLI `peekaboo index hashes` to compute hashes for images that do not have one yet."),
             })))
         }
+        "sidecar_status" => {
+            let sidecars: Vec<Value> = [
+                &peekaboo_sidecar::AGENT,
+                &peekaboo_sidecar::RETOUCH,
+                &peekaboo_sidecar::UPSCALE,
+                &peekaboo_sidecar::BGREMOVE,
+            ]
+            .into_iter()
+            .map(peekaboo_sidecar::status_json)
+            .collect();
+            ToolResult::json(with_schema_version(json!({ "sidecars": sidecars })))
+        }
         "collection_edit" => {
             let action = match arg_str(&args, "action") {
                 Ok(a) => a,
@@ -2493,7 +2516,7 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 29);
+        assert_eq!(specs.len(), 30);
         assert_eq!(specs.iter().filter(|s| s.writes).count(), 9);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
@@ -2514,6 +2537,7 @@ mod tests {
                 "collections",
                 "find_similar",
                 "find_duplicates",
+                "sidecar_status",
                 "measure_ruler",
                 "measure_palette",
                 "measure_stats",
@@ -2538,7 +2562,7 @@ mod tests {
         );
         let list = tools_list_with_omitted(&[]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 29);
+        assert_eq!(tools.len(), 30);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -2571,13 +2595,13 @@ mod tests {
         // A quarantined sidecar pack (M4-06) is not advertised to agents.
         let list = tools_list_with_omitted(&["ocr"]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 28);
+        assert_eq!(tools.len(), 29);
         assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
 
         // Read-only tools still list ocr when no quarantine is active.
         let healthy = tools_list_with_omitted(&[]);
         let tools = healthy["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 29);
+        assert_eq!(tools.len(), 30);
         assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
 
         // AGENT-17: the AI edit packs follow the same quarantine omission rule.
@@ -2588,7 +2612,7 @@ mod tests {
             "remove_background",
         ]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 25);
+        assert_eq!(tools.len(), 26);
         for name in [
             "plan_edits",
             "retouch_image",
@@ -4120,5 +4144,30 @@ mod tests {
         assert!(r.is_error);
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sidecar_status_reports_all_backends_read_only() {
+        let r = read_only_call("sidecar_status", Some(&json!({})));
+        assert!(!r.is_error, "{}", r.content[0].text);
+        let v: Value = serde_json::from_str(&r.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        let entries = v["sidecars"].as_array().unwrap();
+        assert_eq!(entries.len(), 4);
+        let packs: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry["pack"].as_str().unwrap())
+            .collect();
+        assert_eq!(packs, ["agent", "retouch", "upscale", "bgremove"]);
+        let bg = entries.iter().find(|e| e["pack"] == "bgremove").unwrap();
+        assert!(bg["installed"].is_boolean());
+        assert!(bg["quarantined"].is_boolean());
+        assert!(
+            bg["install_hint"]
+                .as_str()
+                .unwrap()
+                .contains("bgremove-rembg")
+        );
+        assert!(bg["binary_path"].is_null() || bg["binary_path"].is_string());
     }
 }

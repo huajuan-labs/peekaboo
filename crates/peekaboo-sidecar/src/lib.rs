@@ -32,6 +32,8 @@ pub struct SidecarSpec {
     pub env: &'static str,
     /// Documentation pointer shown when no local backend is configured.
     pub docs: &'static str,
+    /// One-line local install hint surfaced by status reporting.
+    pub hint: &'static str,
 }
 
 impl SidecarSpec {
@@ -50,6 +52,7 @@ pub const AGENT: SidecarSpec = SidecarSpec {
     binary: "peekaboo-agent",
     env: "PEEKABOO_AGENT_BIN",
     docs: "docs/AGENT-EDIT.md",
+    hint: "bash packs/agent/build.sh, or set PEEKABOO_AGENT_BIN (see docs/AGENT-EDIT.md)",
 };
 /// AI retouch backend (PLUG-03, docs/RETOUCH.md).
 pub const RETOUCH: SidecarSpec = SidecarSpec {
@@ -57,6 +60,7 @@ pub const RETOUCH: SidecarSpec = SidecarSpec {
     binary: "peekaboo-retouch",
     env: "PEEKABOO_RETOUCH_BIN",
     docs: "docs/RETOUCH.md",
+    hint: "bash packs/retouch/build.sh or packs/iopaint/build.sh, or set PEEKABOO_RETOUCH_BIN (see docs/RETOUCH.md)",
 };
 /// Upscale / denoise / deblur backend (M4-02, docs/UPSCALE.md).
 pub const UPSCALE: SidecarSpec = SidecarSpec {
@@ -64,6 +68,7 @@ pub const UPSCALE: SidecarSpec = SidecarSpec {
     binary: "peekaboo-upscale",
     env: "PEEKABOO_UPSCALE_BIN",
     docs: "docs/UPSCALE.md",
+    hint: "bash packs/upscale/build.sh, or set PEEKABOO_UPSCALE_BIN (see docs/UPSCALE.md)",
 };
 /// Background-removal backend (M4-03, docs/BG-REMOVE.md).
 pub const BGREMOVE: SidecarSpec = SidecarSpec {
@@ -71,6 +76,7 @@ pub const BGREMOVE: SidecarSpec = SidecarSpec {
     binary: "peekaboo-bgremove",
     env: "PEEKABOO_BGREMOVE_BIN",
     docs: "docs/BG-REMOVE.md",
+    hint: "bash packs/bgremove/build.sh (macOS), packs/bgremove-windows/build.ps1 (Windows) or packs/bgremove-rembg/build.sh (rembg U2-Net, all platforms), or set PEEKABOO_BGREMOVE_BIN (see docs/BG-REMOVE.md)",
 };
 
 /// Default upper bound for one retouch run (GUI parity).
@@ -373,6 +379,31 @@ pub fn find_spec_binary_in(spec: &SidecarSpec, root: Option<&Path>) -> Option<Pa
         return Some(bin);
     }
     std::env::var_os("PATH").and_then(|var| find_in_path(&spec.binary_filename(), &var))
+}
+
+/// Reports local availability, quarantine state and install hint for one
+/// sidecar spec as JSON. Shared by MCP `sidecar_status` and available to any
+/// host that wants the same view as `peekaboo pack status` (AGENT-15).
+pub fn status_json(spec: &SidecarSpec) -> Value {
+    status_json_in(spec, packs_root().as_deref())
+}
+
+/// Same as [`status_json`] with an explicit pack-store root (used by tests).
+pub fn status_json_in(spec: &SidecarSpec, root: Option<&Path>) -> Value {
+    let binary = find_spec_binary_in(spec, root);
+    let quarantine = root.and_then(|root| quarantine_reason_in(root, spec.pack));
+    json!({
+        "pack": spec.pack,
+        "binary": spec.binary,
+        "env": spec.env,
+        "installed": binary.is_some(),
+        "binary_path": binary.map(|path| path.display().to_string()),
+        "quarantined": quarantine.is_some(),
+        "quarantine_reason": quarantine,
+        "install_hint": spec.hint,
+        "docs": spec.docs,
+        "schema_version": 1,
+    })
 }
 
 fn missing_error(spec: &SidecarSpec) -> SidecarError {
@@ -1909,6 +1940,7 @@ mod tests {
             binary: "peekaboo-ocr",
             env: "PEEKABOO_TEST_DISCOVERY_BIN",
             docs: "docs/X.md",
+            hint: "test hint",
         };
         let root = temp_dir("discover");
         let pack_dir = root.join("ocr/0.2.0");
@@ -1950,5 +1982,54 @@ mod tests {
         assert!(validate_rect([0, 0, 0, 4], 8, 8).is_err());
         assert!(validate_rect([4, 4, 8, 8], 8, 8).is_err());
         assert!(validate_rect([0, 0, 8, 8], 8, 8).is_ok());
+    }
+
+    #[test]
+    fn status_json_reports_install_quarantine_and_hints() {
+        let root = temp_dir("status");
+        // Not installed: installed=false, no path, hint points at the build script.
+        let missing = status_json_in(&BGREMOVE, Some(&root));
+        assert_eq!(missing["pack"], "bgremove");
+        assert_eq!(missing["installed"], false);
+        assert!(missing["binary_path"].is_null());
+        assert!(
+            missing["install_hint"]
+                .as_str()
+                .unwrap()
+                .contains("bgremove-rembg")
+        );
+        assert_eq!(missing["docs"], "docs/BG-REMOVE.md");
+        assert_eq!(missing["quarantined"], false);
+
+        // Installing the newest pack version flips installed + binary_path.
+        let bin_dir = root.join("bgremove/0.2.0");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let bin = bin_dir.join(BGREMOVE.binary_filename());
+        std::fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&bin).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&bin, perms).unwrap();
+        }
+        let installed = status_json_in(&BGREMOVE, Some(&root));
+        #[cfg(unix)]
+        {
+            assert_eq!(installed["installed"], true);
+            assert_eq!(
+                installed["binary_path"].as_str().unwrap(),
+                bin.display().to_string()
+            );
+        }
+
+        // A quarantine record is surfaced with its reason.
+        record_crash_in(&root, "bgremove");
+        record_crash_in(&root, "bgremove");
+        record_crash_in(&root, "bgremove");
+        let quarantined = status_json_in(&BGREMOVE, Some(&root));
+        assert_eq!(quarantined["quarantined"], true);
+        assert!(quarantined["quarantine_reason"].as_str().is_some());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

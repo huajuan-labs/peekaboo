@@ -164,7 +164,7 @@ Deterministic-core + open-source-sidecar direction recorded in [ADR 0004](docs/a
 
 - [x] P1: `AGENT-12` sidecar contract and pack governance
 - [x] P1: `AGENT-14` IOPaint erase/inpaint/outpaint pack
-- [ ] P1: `AGENT-15` rembg CPU cutout pack
+- [x] P1: `AGENT-15` rembg CPU cutout pack
 - [ ] P2: `AGENT-13` deterministic L2 colour grading/filters, `AGENT-16` optional GPU super-resolution and instruction-edit packs
 
 ## GUI parity and MCP surface completeness (2027-01-01)

@@ -158,6 +158,21 @@ Crash-loop quarantine:
 
 The `iopaint-lama` pack (`packs/iopaint/`) wraps open-source IOPaint with Local LaMa weights for `erase`, `inpaint` and `outpaint` on CPU, offline, behind the AGENT-12 envelope and the GUI retouch wire protocol. Its manifest entry declares `semantic: true`, `model_id: "lama"`, `weight_license: "Apache-2.0"`, `commercial_use: "allowed"`, an explicit local `sha256` (no `url`), `idle_secs: 30` and `timeout_secs: 180`. See [IOPAINT.md](IOPAINT.md) for installation, offline weight provisioning, contracts and quarantine behaviour.
 
+## Local rembg / U²-Net semantic pack (AGENT-15)
+
+The `bgremove` pack at version `0.2.0` from `packs/bgremove-rembg/` wraps rembg (MIT) with
+U²-Net weights for CPU cutout (`transparent` / `white` / `black` / `#RRGGBB` backgrounds) on
+every platform, giving Linux parity where no platform-native `bgremove` backend exists. It
+installs into `<packs-root>/bgremove/0.2.0/peekaboo-bgremove` (newest version wins discovery,
+so it also takes precedence over the native macOS/Windows `0.1.0` entries), writes a
+`sha256`-pinned `packs.json` entry with `semantic: true`, `model_id: "u2net"`,
+`weight_license: "Apache-2.0"`, `commercial_use: "allowed"`, `idle_secs: 30`,
+`timeout_secs: 180`, and never downloads weights (only `u2net` / `u2netp` /
+`u2net_human_seg` are accepted; `bria-rmbg` and cloud models are refused). Availability is
+reported consistently: CLI `peekaboo pack status bgremove`, MCP `sidecar_status`, and the
+GUI sidebar all resolve the same detection order (env → newest pack → `PATH`) and the same
+quarantine file. See [REMBG.md](REMBG.md) for weight provisioning, contracts and errors.
+
 ## Sidecar protocol
 
 A sidecar reads one JSON object per line on stdin and writes one JSON object per line
@@ -326,7 +341,7 @@ peekaboo pack run ocr --request '{"op":"ocr","path":"photo.jpg"}'
 | Capability | macOS | Windows 10/11 | Linux |
 | --- | --- | --- | --- |
 | Upscale / denoise / deblur | `packs/upscale/build.sh` — CPU Core Image | `packs/upscale-windows/build.ps1` — offline GDI+ (`System.Drawing`) | none bundled; `PEEKABOO_UPSCALE_BIN` |
-| Background removal | `packs/bgremove/build.sh` — CPU Vision person segmentation | `packs/bgremove-windows/build.ps1` — offline GDI+ border-connected colour segmentation for uniform backdrops | none bundled; `PEEKABOO_BGREMOVE_BIN` |
+| Background removal | `packs/bgremove/build.sh` — CPU Vision person segmentation; `packs/bgremove-rembg/build.sh` — rembg / U²-Net cutout | `packs/bgremove-windows/build.ps1` — offline GDI+ border-connected colour segmentation for uniform backdrops; `packs/bgremove-rembg/build.sh` — rembg / U²-Net cutout | `packs/bgremove-rembg/build.sh` — offline rembg / U²-Net CPU cutout (AGENT-15); `PEEKABOO_BGREMOVE_BIN` for any other local backend |
 
 Both Windows sources are C# 5 compatible and compiled offline with the
 Windows-bundled .NET Framework `csc.exe` (`System.Drawing.dll` and
@@ -377,6 +392,7 @@ install with SHA-256 verification or `--allow-download` opt-in, idle reaping, no
 | `ocr` | Apple Vision (`packs/ocr`) / `Windows.Media.Ocr` (`packs/ocr-windows`), local shims Apache-2.0 | OS framework only, no downloaded model weights, no third-party codec. |
 | `upscale` | macOS CPU Core Image (`packs/upscale`) and Windows GDI+ (`packs/upscale-windows`), Apache-2.0 | System frameworks, no shipped model; algorithmic enhancement, `deblur` is a sharpening approximation. |
 | `bgremove` | macOS CPU Vision person segmentation (`packs/bgremove`) and Windows GDI+ colour segmentation (`packs/bgremove-windows`), Apache-2.0 | System frameworks, no shipped model; macOS person segmentation only, Windows uniform backdrops only. |
+| `bgremove` (rembg variant) | `packs/bgremove-rembg` — rembg (MIT) wrapper + U²-Net ONNX weights (Apache-2.0), operator-provisioned | No bundled weights; local CPU inference with `HF_HUB_OFFLINE=1`; `bria-rmbg` (paid commercial weights) and `withoutbg`/`atlascloud` cloud models refused. |
 | `print` | Windows `System.Drawing.Printing.PrintDialog` (`packs/print-windows`), Apache-2.0 | OS print framework, no third-party print stack; Linux uses `lp` / a locally generated PDF instead. |
 | `retouch` / `agent` | offline line-JSON adapters (`packs/retouch`, `packs/agent`), Apache-2.0 | No model weights, no network client; any local LLM/backend is supplied and licensed by the user. |
 

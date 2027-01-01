@@ -8480,7 +8480,7 @@ impl ShellView {
                             .text_size(px(theme::TYPE_MICRO))
                             .text_color(rgb(self.palette.text_tertiary_accessible))
                             .child(format!(
-                                "运行 bash packs/bgremove/build.sh，或设置 PEEKABOO_BGREMOVE_BIN（参见 {}）",
+                                "运行 bash packs/bgremove-rembg/build.sh（rembg U2-Net，全平台）或 bash packs/bgremove/build.sh（macOS），或设置 PEEKABOO_BGREMOVE_BIN（参见 {}）",
                                 bgremove::BGREMOVE_INSTALL_HINT
                             )),
                     ),
@@ -11800,7 +11800,7 @@ fn bgremove_error_display(message: &str) -> String {
         "本地去除背景插件已隔离（连续崩溃），可运行 `peekaboo pack reset bgremove` 后重试。"
             .to_string()
     } else if message.contains("is not installed") {
-        "未配置本地去除背景后端。运行 `bash packs/bgremove/build.sh` 或设置 PEEKABOO_BGREMOVE_BIN，不联网、不下载模型。"
+        "未配置本地去除背景后端。运行 `bash packs/bgremove-rembg/build.sh`（rembg U2-Net，全平台）或 `bash packs/bgremove/build.sh`（macOS），或设置 PEEKABOO_BGREMOVE_BIN，不联网、不下载模型。"
             .to_string()
     } else if message.contains("missing or not executable") {
         "本地去除背景后端不存在或不可执行，请检查 PEEKABOO_BGREMOVE_BIN 路径后重试。".to_string()

@@ -3660,7 +3660,11 @@ title = "rembg-based open-source sidecar pack for CPU-viable background removal"
 milestone = "M2"
 area = "infra"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "3ed3e83"
 source = "docs/adr/0004-agent-image-editing-sidecars.md §Decision 4"
 acceptance = [
   "An opt-in local pack wraps rembg (MIT, U2-Net family) for cutout / background removal behind the AGENT-12 sidecar contract and CPU execution",

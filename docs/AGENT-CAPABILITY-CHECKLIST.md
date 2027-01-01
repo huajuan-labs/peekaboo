@@ -50,7 +50,7 @@ Peekaboo 的现有设计几乎完整覆盖了「看图/定位」的程序化侧�
 | 几何编辑 | "裁掉白边""旋转 90°" 最高频 | batch 支持 `crop`（`region`）、`rotate`（`degrees` 90/180/270）、`flip`（`horizontal`/`vertical`），支持链式输入 | ✅ 已覆盖 | ~~AGENT-04~~ |
 | 标注重绘 | 解释截图需画框、箭头、文字、打码 | batch `annotate` 支持 rect / arrow / text / mosaic 图元（上限 64 个），统一 EXIF 归一化像素坐标 | ✅ 已覆盖 | ~~AGENT-05~~ |
 | 格式输出 | 交付常用 WebP/AVIF | convert/thumb 仅 PNG/JPEG | ⚠️ P2 | **AGENT-09 (P2)** |
-| 语义编辑 | 去背景、超分、降噪等语义操作 | 通过 `packs/` sidecar 提供（OCR / upscale / bgremove，带崩溃隔离） | ✅ 架构到位 | — |
+| 语义编辑 | 去背景、超分、降噪等语义操作 | 通过 `packs/` sidecar 提供（OCR / upscale / bgremove 带崩溃隔离）；AGENT-15 已落地离线 rembg/U²-Net CPU 抠图 pack（`packs/bgremove-rembg`），Linux parity 与 CLI/MCP/GUI 可用性一致报告 | ✅ 已覆盖（抠图） | — |
 | 隐私处理 | 分享前去 GPS/EXIF | convert / resize / thumb / batch 默认剥离 EXIF（含 GPS）/XMP/IPTC，`keep_icc` 显式保留 ICC，`strip_metadata: false` 保留 EXIF；receipt 记录 `metadata_stripped` | ✅ 已覆盖 | ~~AGENT-07~~ |
 
 ### ④ 验证（Verification）
@@ -291,7 +291,7 @@ verify = ["cargo test -p peekaboo-packs", "cargo test -p peekaboo-mcp", "python3
 | `AI 对话改图`（PLUG-04）：自然语言 → 校验过的 `crop/adjust/mosaic/redact/retouch` 计划 | `AGENT-EDIT.md` | 仅 GUI |
 | `AI 修复`（PLUG-03）：erase / inpaint / text_edit | `RETOUCH.md` | 仅 GUI |
 | 按需超分 / 降噪 / 去模糊 | `UPSCALE.md` | 仅 GUI |
-| 按需抠图 | `BG-REMOVE.md` | 仅 GUI |
+| 按需抠图 | `BG-REMOVE.md` | GUI + CLI `bgremove` + MCP `remove_background`（AGENT-17），离线 rembg/U²-Net CPU pack 覆盖 Linux（AGENT-15） |
 
 因此 ADR 0004 已修正：应**复用现有 line-JSON 协议**并补 MCP 暴露，而非另起炉灶。补充登记项：
 
