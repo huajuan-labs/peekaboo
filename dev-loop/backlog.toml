@@ -3536,7 +3536,7 @@ title = "Typed watch events (created / modified / deleted)"
 milestone = "M2"
 area = "cli"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "user@cubebox-"
 claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
@@ -3548,6 +3548,7 @@ acceptance = [
   "No daemon and no polling storm; bounded by --max-events / --timeout",
 ]
 verify = ["cargo test -p peekaboo-cli", "python3 dev-loop/dev_loop.py lint"]
+commit = "56d1efa"
 
 [[requirement]]
 id = "AGENT-09"
