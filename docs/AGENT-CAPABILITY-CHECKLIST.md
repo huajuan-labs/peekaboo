@@ -288,7 +288,7 @@ verify = ["cargo test -p peekaboo-packs", "cargo test -p peekaboo-mcp", "python3
 
 | 已有能力 | 文档 | 现有暴露面 |
 |---------|------|-----------|
-| `AI 对话改图`（PLUG-04）：自然语言 → 校验过的 `crop/adjust/mosaic/redact/retouch` 计划 | `AGENT-EDIT.md` | 仅 GUI |
+| `AI 对话改图`（PLUG-04）：自然语言 → 校验过的 `crop/adjust/mosaic/redact/rotate/flip/retouch` 计划 | `AGENT-EDIT.md` | 仅 GUI |
 | `AI 修复`（PLUG-03）：erase / inpaint / text_edit | `RETOUCH.md` | 仅 GUI |
 | 按需超分 / 降噪 / 去模糊 | `UPSCALE.md` | 仅 GUI |
 | 按需抠图 | `BG-REMOVE.md` | GUI + CLI `bgremove` + MCP `remove_background`（AGENT-17），离线 rembg/U²-Net CPU pack 覆盖 Linux（AGENT-15） |

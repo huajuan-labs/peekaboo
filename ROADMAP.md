@@ -187,7 +187,8 @@ The viewing surface is already product-grade (UX/BRW/VIEW/PRINT green); the gaps
 
 - [ ] P0: `UXH-01` signed + notarized release (builds on done `DIST-03` tooling), `UXH-02` Homebrew/winget/scoop distribution
 - [x] P1: `UXH-04` GUI i18n layer (EN/ZH, Settings → Interface Language, persisted in preferences.json)
-- [ ] P1: `UXH-03` opt-in check-for-updates (no background network), `UXH-05` interactive non-destructive editing workbench (rotate/flip in export stack; crop/mosaic/redact/export already exist), `UXH-08` context menus, `UXH-09` clipboard, `UXH-10` searchable shortcut sheet / command palette, `UXH-11` usability walkthrough and visual polish review
+- [x] P1: `UXH-05` interactive non-destructive editing workbench (rotate/flip in export stack, editable op list with reorder/toggle/remove, live preview, undo/redo, GUI/CLI golden-image parity)
+- [ ] P1: `UXH-03` opt-in check-for-updates (no background network), `UXH-08` context menus, `UXH-09` clipboard, `UXH-10` searchable shortcut sheet / command palette, `UXH-11` usability walkthrough and visual polish review
 - [ ] P2: `UXH-06` deferred human-browsing features (similarity/duplicates, EXIF timeline & location, OCR text layer), `UXH-07` in-app feedback entry without telemetry
 
 ## Product positioning (2027-01-01, ADR 0005)

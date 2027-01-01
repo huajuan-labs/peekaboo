@@ -718,6 +718,8 @@ struct ShellView {
     last_prefs_save: Option<Instant>,
     /// Last window frame seen by the bounds observer (initial frame is not saved).
     last_observed_bounds: Option<crate::prefs::WindowBounds>,
+    /// Explicit non-destructive editing workbench mode (UXH-05).
+    edit_mode: bool,
     /// Active editing tool (crop / mosaic drag selection).
     edit_tool: Option<EditTool>,
     /// Selection rectangle in source-image pixels while dragging or awaiting Enter.
@@ -912,6 +914,7 @@ impl ShellView {
             settings_section: SettingsSection::Interface,
             last_prefs_save: None,
             last_observed_bounds: None,
+            edit_mode: false,
             edit_tool: None,
             edit_selection: None,
             edit_drag_start: None,
@@ -2105,6 +2108,37 @@ impl ShellView {
                 _ => unreachable!(),
             };
             self.toggle_edit_tool(tool, window, cx);
+            return;
+        }
+        if command == Command::ToggleEditMode {
+            self.edit_mode = !self.edit_mode;
+            if self.edit_mode && !self.state.sidebar_visible() {
+                self.state.set_sidebar_visible(true);
+                self.prefs.sidebar_visible = Some(true);
+                self.sync_prefs(window);
+            }
+            cx.notify();
+            return;
+        }
+        if matches!(
+            command,
+            Command::EditRotateCw
+                | Command::EditRotateCcw
+                | Command::EditFlipH
+                | Command::EditFlipV
+        ) {
+            let op = match command {
+                Command::EditRotateCw => peekaboo_core::EditOp::Rotate { degrees: 90 },
+                Command::EditRotateCcw => peekaboo_core::EditOp::Rotate { degrees: 270 },
+                Command::EditFlipH => peekaboo_core::EditOp::Flip {
+                    axis: peekaboo_core::EditFlipAxis::Horizontal,
+                },
+                Command::EditFlipV => peekaboo_core::EditOp::Flip {
+                    axis: peekaboo_core::EditFlipAxis::Vertical,
+                },
+                _ => unreachable!(),
+            };
+            self.commit_edit_op(op, window, cx);
             return;
         }
         if command == Command::ExportEdited {
@@ -7668,7 +7702,7 @@ impl ShellView {
 
     fn sidebar_action(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         label: impl Into<String>,
         enabled: bool,
         cx: &mut Context<Self>,
@@ -7679,7 +7713,7 @@ impl ShellView {
 
     fn sidebar_action_scoped(
         &self,
-        id: &'static str,
+        id: impl Into<gpui::ElementId>,
         label: impl Into<String>,
         enabled: bool,
         in_modal: bool,
@@ -8868,6 +8902,26 @@ impl ShellView {
         cx.notify();
     }
 
+    /// Commits one geometric op to the non-destructive edit stack (UXH-05).
+    /// Any validation failure leaves the current canvas and undo history untouched.
+    fn commit_edit_op(
+        &mut self,
+        op: peekaboo_core::EditOp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.state.push_edit_ops(vec![op]) {
+            Ok(()) => {
+                self.edit_message = None;
+                self.paint_dirty(window, cx);
+            }
+            Err(err) => {
+                self.edit_message = Some(err);
+            }
+        }
+        cx.notify();
+    }
+
     /// Starts the stdio control channel (VIEW-05): a reader thread pulls
     /// newline-delimited JSON requests from stdin and hands them to the UI
     /// thread through a smol channel. No daemon, no network listener; the
@@ -9571,6 +9625,88 @@ impl ShellView {
         body.into_any_element()
     }
 
+    /// One row of the explicit non-destructive edit workbench (UXH-05).
+    fn edit_op_row(
+        &self,
+        index: usize,
+        entry: crate::state::EditEntry,
+        len: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = crate::fmt!("第 {index} 步", index = index + 1);
+        let row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(theme::SPACE_1))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .truncate()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(if entry.enabled {
+                        self.palette.text_primary
+                    } else {
+                        self.palette.text_tertiary_accessible
+                    }))
+                    .child(format!("{label} · {}", edit_entry_label(entry.op))),
+            )
+            .child(self.sidebar_action(
+                ("edit-op-up", index),
+                crate::i18n::tr("上移"),
+                index > 0,
+                cx,
+                move |this, window, cx| {
+                    if this.state.move_edit_entry(index, -1) {
+                        this.paint_dirty(window, cx);
+                        cx.notify();
+                    }
+                },
+            ))
+            .child(self.sidebar_action(
+                ("edit-op-down", index),
+                crate::i18n::tr("下移"),
+                index + 1 < len,
+                cx,
+                move |this, window, cx| {
+                    if this.state.move_edit_entry(index, 1) {
+                        this.paint_dirty(window, cx);
+                        cx.notify();
+                    }
+                },
+            ))
+            .child(self.sidebar_action(
+                ("edit-op-toggle", index),
+                if entry.enabled {
+                    crate::i18n::tr("隐藏")
+                } else {
+                    crate::i18n::tr("显示")
+                },
+                true,
+                cx,
+                move |this, window, cx| {
+                    if this.state.toggle_edit_entry(index) {
+                        this.paint_dirty(window, cx);
+                        cx.notify();
+                    }
+                },
+            ))
+            .child(self.sidebar_action(
+                ("edit-op-remove", index),
+                crate::i18n::tr("删除"),
+                true,
+                cx,
+                move |this, window, cx| {
+                    if this.state.remove_edit_entry(index) {
+                        this.paint_dirty(window, cx);
+                        cx.notify();
+                    }
+                },
+            ));
+        row.into_any_element()
+    }
+
     fn edit_section_body(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_image = self.state.info.is_some();
         let crop_active = self.edit_tool == Some(EditTool::Crop);
@@ -9756,16 +9892,95 @@ impl ShellView {
                 cx,
                 |this, _window, cx| this.trigger_shortcuts_hint(cx),
             ));
+        let mode_row = div()
+            .flex()
+            .flex_row()
+            .gap(px(theme::SPACE_2))
+            .child(self.sidebar_action(
+                "edit-mode-toggle",
+                if self.edit_mode {
+                    crate::i18n::tr("退出编辑模式")
+                } else {
+                    crate::i18n::tr("进入编辑模式")
+                },
+                true,
+                cx,
+                |this, window, cx| this.dispatch(Command::ToggleEditMode, window, cx),
+            ));
         let mut body = div()
             .flex()
             .flex_col()
             .gap(px(theme::SPACE_2))
+            .child(mode_row)
             .child(row1)
             .child(row_redact)
             .child(row2)
             .child(row_contrast)
             .child(row3)
             .child(row_view);
+        if self.edit_mode {
+            let geometry_row = div()
+                .flex()
+                .flex_row()
+                .gap(px(theme::SPACE_2))
+                .child(self.sidebar_action(
+                    "edit-geometry-rotate-cw",
+                    crate::i18n::tr("旋转 90°"),
+                    has_image,
+                    cx,
+                    |this, window, cx| this.dispatch(Command::EditRotateCw, window, cx),
+                ))
+                .child(self.sidebar_action(
+                    "edit-geometry-rotate-ccw",
+                    crate::i18n::tr("逆时针 90°"),
+                    has_image,
+                    cx,
+                    |this, window, cx| this.dispatch(Command::EditRotateCcw, window, cx),
+                ))
+                .child(self.sidebar_action(
+                    "edit-geometry-flip-h",
+                    crate::i18n::tr("水平镜像"),
+                    has_image,
+                    cx,
+                    |this, window, cx| this.dispatch(Command::EditFlipH, window, cx),
+                ))
+                .child(self.sidebar_action(
+                    "edit-geometry-flip-v",
+                    crate::i18n::tr("垂直镜像"),
+                    has_image,
+                    cx,
+                    |this, window, cx| this.dispatch(Command::EditFlipV, window, cx),
+                ));
+            let entries = self.state.edit_entries();
+            let len = entries.len();
+            let mut workbench = div().flex().flex_col().gap(px(theme::SPACE_1)).child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(self.palette.text_primary))
+                    .child(crate::i18n::tr("编辑栈")),
+            );
+            if len == 0 {
+                workbench = workbench.child(
+                    div()
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(self.palette.text_tertiary_accessible))
+                        .child(crate::i18n::tr("无编辑操作")),
+                );
+            } else {
+                for (index, entry) in entries.iter().enumerate() {
+                    workbench = workbench.child(self.edit_op_row(index, *entry, len, cx));
+                }
+            }
+            body = body.child(geometry_row).child(workbench).child(
+                div()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(self.palette.text_tertiary_accessible))
+                    .child(crate::i18n::tr(
+                        "编辑栈按从上到下顺序应用：可重排、隐藏或删除任一项，撤销/重做覆盖整个栈",
+                    )),
+            );
+        }
         if has_image {
             let crop_info = self
                 .state
@@ -12051,6 +12266,39 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(max_chars - 3).collect();
     out.push_str("...");
     out
+}
+
+/// Localised short label for one workbench entry (UXH-05).
+fn edit_entry_label(op: peekaboo_core::EditOp) -> String {
+    use peekaboo_core::{EditFlipAxis, EditOp, RedactColor};
+    match op {
+        EditOp::Crop { width, height, .. } => {
+            crate::fmt!("裁剪 {width}×{height}", width = width, height = height)
+        }
+        EditOp::Adjust {
+            brightness,
+            contrast,
+            grayscale,
+        } => crate::fmt!(
+            "调整（亮度 {brightness} / 对比 {contrast} / 灰度 {grayscale}）",
+            brightness = brightness,
+            contrast = contrast,
+            grayscale = grayscale
+        ),
+        EditOp::Mosaic { block, .. } => crate::fmt!("马赛克（{block}px）", block = block),
+        EditOp::Redact { color, .. } => crate::fmt!(
+            "遮挡（{}）",
+            match color {
+                RedactColor::Black => crate::i18n::tr("黑色"),
+                RedactColor::White => crate::i18n::tr("白色"),
+            }
+        ),
+        EditOp::Rotate { degrees } => crate::fmt!("旋转 {degrees}°", degrees = degrees),
+        EditOp::Flip { axis } => match axis {
+            EditFlipAxis::Horizontal => crate::i18n::tr("水平翻转").to_string(),
+            EditFlipAxis::Vertical => crate::i18n::tr("垂直翻转").to_string(),
+        },
+    }
 }
 
 fn focusable_action(

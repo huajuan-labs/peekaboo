@@ -78,9 +78,9 @@ pub use display_color::{
     ColorTag, DerivedTileCache, DisplayColorPass, DisplayProfile, HdrMode, RenderingIntent, fnv1a64,
 };
 pub use edit::{
-    ADJUST_MAX, ADJUST_MIN, Adjust, AdjustLut, EditError, EditOp, EditRect, EditStack, EditedImage,
-    MIN_MOSAIC_BLOCK, RedactColor, adjust_lut, apply_adjust_rgba, apply_mosaic_rgba,
-    apply_ops_to_rgba, apply_redact_rgba, compose_from_tiles,
+    ADJUST_MAX, ADJUST_MIN, Adjust, AdjustLut, EditError, EditFrame, EditOp, EditRect, EditStack,
+    EditedImage, FlipAxis as EditFlipAxis, MIN_MOSAIC_BLOCK, RedactColor, adjust_lut,
+    apply_adjust_rgba, apply_mosaic_rgba, apply_ops_to_rgba, apply_redact_rgba, compose_from_tiles,
 };
 pub use exif::{ExifData, ExifEntry, read_exif};
 pub use formats::{

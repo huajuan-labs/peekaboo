@@ -33,11 +33,29 @@ const MAX_EDIT_SESSIONS: usize = 64;
 /// Maximum undo snapshots retained per image.
 const MAX_EDIT_UNDO_DEPTH: usize = 100;
 
+/// One entry in the explicit non-destructive edit workbench list.
+///
+/// `enabled` lets the user toggle an op's visibility without removing it, while
+/// reordering and removal mutate the ordered stack used for live preview and export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditEntry {
+    pub op: EditOp,
+    pub enabled: bool,
+}
+
+impl EditEntry {
+    pub fn new(op: EditOp) -> Self {
+        Self { op, enabled: true }
+    }
+}
+
+type EditSnapshot = (Adjust, Vec<EditEntry>);
+
 struct SavedEdits {
     adjust: Adjust,
-    ops: Vec<EditOp>,
-    undo: Vec<(Adjust, Vec<EditOp>)>,
-    redo: Vec<(Adjust, Vec<EditOp>)>,
+    ops: Vec<EditEntry>,
+    undo: Vec<EditSnapshot>,
+    redo: Vec<EditSnapshot>,
 }
 
 use crate::compare::{CompareImage, DIFF_HIGHLIGHT_ACCENT};
@@ -101,6 +119,16 @@ pub enum Command {
     EditMosaic,
     EditRedact,
     EditRedactWhite,
+    /// Explicit workbench mode for the non-destructive edit stack (UXH-05).
+    ToggleEditMode,
+    /// Append a 90° clockwise rotation op to the edit stack.
+    EditRotateCw,
+    /// Append a 90° counter-clockwise rotation op to the edit stack.
+    EditRotateCcw,
+    /// Append a horizontal mirror op to the edit stack.
+    EditFlipH,
+    /// Append a vertical mirror op to the edit stack.
+    EditFlipV,
     CycleMosaicLevel,
     ToggleGrayscale,
     BrightnessDown,
@@ -522,6 +550,7 @@ impl Command {
             "Z" => Some(Command::RedoEdit),
             "x" => Some(Command::ClearEdits),
             "e" => Some(Command::ExportEdited),
+            "E" => Some(Command::ToggleEditMode),
             "l" => Some(Command::ToggleMagnifier),
             "o" => Some(Command::ToggleMinimap),
             "v" => Some(Command::CycleChannel),
@@ -917,6 +946,11 @@ pub fn shortcuts() -> Vec<Shortcut> {
             command: Command::ExportEdited,
         },
         Shortcut {
+            key: "⇧E",
+            label: crate::i18n::tr("编辑模式"),
+            command: Command::ToggleEditMode,
+        },
+        Shortcut {
             key: ",",
             label: crate::i18n::tr("打开设置"),
             command: Command::OpenSettings,
@@ -1009,17 +1043,17 @@ pub struct ShellState {
     previous_viewport: Option<Viewport>,
     /// Non-destructive edit parameters (EDIT-02): brightness/contrast/grayscale.
     edit_adjust: Adjust,
-    /// Crop / mosaic ops in source-image pixels, applied after the adjust.
-    edit_ops: Vec<EditOp>,
+    /// Ordered, individually toggleable edit ops in source-image pixels, applied after adjust.
+    edit_ops: Vec<EditEntry>,
     /// Source-image path whose edits are currently live in `edit_*` fields.
     edit_session_path: Option<PathBuf>,
     /// Per-image edit stacks retained in memory so switching images never drops unexported work.
     saved_edits: HashMap<PathBuf, SavedEdits>,
     saved_edits_lru: VecDeque<PathBuf>,
     /// Undo history snapshots of `(edit_adjust, edit_ops)`.
-    edit_undo: Vec<(Adjust, Vec<EditOp>)>,
+    edit_undo: Vec<EditSnapshot>,
     /// Redo history snapshots.
-    edit_redo: Vec<(Adjust, Vec<EditOp>)>,
+    edit_redo: Vec<EditSnapshot>,
     /// Interactive crop selection currently outlined on the canvas (not yet committed).
     pub pending_crop_overlay: Option<EditRect>,
     /// Shared view selection in source-image pixels (VIEW-05): set by a human
@@ -2357,6 +2391,11 @@ impl ShellState {
             | Command::EditMosaic
             | Command::EditRedact
             | Command::EditRedactWhite
+            | Command::ToggleEditMode
+            | Command::EditRotateCw
+            | Command::EditRotateCcw
+            | Command::EditFlipH
+            | Command::EditFlipV
             | Command::CycleMosaicLevel
             | Command::ToggleGrayscale
             | Command::BrightnessDown
@@ -2447,8 +2486,9 @@ impl ShellState {
     /// is repainted in full and the preview layer is applied on top (adjust LUT, mosaic
     /// blocks, crop dim overlay), so the preview never compounds edits frame after frame.
     pub fn render_frame(&mut self) -> Option<PixelRect> {
+        let (_, has_geometry) = self.enabled_edit_frame();
         let repaint_all = self.edits_active() || self.pending_crop_overlay.is_some();
-        let primary_viewport = self.primary_render_viewport();
+        let primary_viewport = self.preview_viewport();
         if let Some(image) = &mut self.image {
             if repaint_all {
                 self.framebuffer.mark_all_dirty();
@@ -2459,6 +2499,23 @@ impl ShellState {
         } else {
             self.render_errors.clear();
             self.framebuffer.clear(peekaboo_core::BACKGROUND_RGB);
+        }
+        if has_geometry {
+            let (frame, _) = self.enabled_edit_frame();
+            if frame.mirror_in_rotation_frame()
+                && let Some(info) = &self.info
+            {
+                let vertical = primary_viewport.rotation.turns_cw() % 2 == 1;
+                let (fb_w, fb_h) = (self.framebuffer.width(), self.framebuffer.height());
+                mirror_framebuffer_image(
+                    self.framebuffer.rgba_mut(),
+                    (fb_w, fb_h),
+                    &primary_viewport,
+                    self.scale_factor,
+                    (info.width, info.height),
+                    vertical,
+                );
+            }
         }
         self.apply_preview_edits();
 
@@ -2531,7 +2588,7 @@ impl ShellState {
         }
     }
 
-    fn edit_snapshot(&self) -> (Adjust, Vec<EditOp>) {
+    fn edit_snapshot(&self) -> EditSnapshot {
         (self.edit_adjust, self.edit_ops.clone())
     }
 
@@ -2561,31 +2618,88 @@ impl ShellState {
         self.edit_adjust != DEFAULT_ADJUST || !self.edit_ops.is_empty()
     }
 
-    /// Applies one validated batch of edit ops as a single undoable step (PLUG-04).
-    ///
-    /// Rejects the whole batch if the combined stack would be invalid, leaving
-    /// the current canvas and edit history untouched.
-    pub fn push_edit_ops(&mut self, ops: Vec<EditOp>) -> Result<(), String> {
+    /// Ordered workbench entries, including disabled ones.
+    pub fn edit_entries(&self) -> &[EditEntry] {
+        &self.edit_ops
+    }
+
+    /// Validates `ops` against the current image before committing any edit mutation.
+    fn validate_combined_ops(&self, ops: &[EditOp]) -> Result<(), String> {
         let Some(info) = self.info.as_ref() else {
             return Err("未打开图片".to_string());
         };
         let mut combined = self.all_edit_ops();
-        combined.extend(ops.iter().cloned());
+        combined.extend(ops.iter().copied());
         let mut stack = peekaboo_core::EditStack::new();
         for op in combined {
             stack.push(op);
         }
         stack
             .validate(info.width, info.height)
-            .map_err(|err| format!("编辑方案无效：{err}"))?;
+            .map_err(|err| format!("编辑方案无效：{err}"))
+    }
+
+    /// Applies one validated batch of edit ops as a single undoable step (PLUG-04).
+    ///
+    /// Rejects the whole batch if the combined stack would be invalid, leaving
+    /// the current canvas and edit history untouched.
+    pub fn push_edit_ops(&mut self, ops: Vec<EditOp>) -> Result<(), String> {
+        self.validate_combined_ops(&ops)?;
         self.push_edit_history();
-        self.edit_ops.extend(ops);
+        self.edit_ops.extend(ops.into_iter().map(EditEntry::new));
         self.mark_edits_changed();
         Ok(())
     }
 
+    /// Appends a clockwise 90° / 180° / 270° rotation as one undoable op (UXH-05).
+    pub fn add_edit_rotate(&mut self, degrees: u16) -> Result<(), String> {
+        self.push_edit_ops(vec![EditOp::Rotate { degrees }])
+    }
+
+    /// Appends a horizontal or vertical mirror as one undoable op (UXH-05).
+    pub fn add_edit_flip(&mut self, axis: peekaboo_core::EditFlipAxis) -> Result<(), String> {
+        self.push_edit_ops(vec![EditOp::Flip { axis }])
+    }
+
+    /// Toggles an entry's visibility without removing it from the stack.
+    pub fn toggle_edit_entry(&mut self, index: usize) -> bool {
+        if self.edit_ops.get(index).is_none() {
+            return false;
+        }
+        self.push_edit_history();
+        self.edit_ops[index].enabled = !self.edit_ops[index].enabled;
+        self.mark_edits_changed();
+        true
+    }
+
+    /// Moves an entry one step up (`delta < 0`) or down (`delta > 0`) in the stack.
+    pub fn move_edit_entry(&mut self, index: usize, delta: isize) -> bool {
+        let Some(target) = index.checked_add_signed(delta) else {
+            return false;
+        };
+        if target >= self.edit_ops.len() {
+            return false;
+        }
+        self.push_edit_history();
+        let entry = self.edit_ops.remove(index);
+        self.edit_ops.insert(target, entry);
+        self.mark_edits_changed();
+        true
+    }
+
+    /// Removes an entry from the stack as one undoable step.
+    pub fn remove_edit_entry(&mut self, index: usize) -> bool {
+        if index >= self.edit_ops.len() {
+            return false;
+        }
+        self.push_edit_history();
+        self.edit_ops.remove(index);
+        self.mark_edits_changed();
+        true
+    }
+
     /// Full ordered op list for export: a single Adjust op (when non-neutral) followed by
-    /// the crop/mosaic ops in the order they were added.
+    /// the enabled workbench entries in order.
     pub fn all_edit_ops(&self) -> Vec<EditOp> {
         let mut ops = Vec::with_capacity(self.edit_ops.len() + 1);
         if self.edit_adjust != DEFAULT_ADJUST {
@@ -2595,7 +2709,12 @@ impl ShellState {
                 grayscale: self.edit_adjust.grayscale,
             });
         }
-        ops.extend(self.edit_ops.iter().copied());
+        ops.extend(
+            self.edit_ops
+                .iter()
+                .filter(|entry| entry.enabled)
+                .map(|entry| entry.op),
+        );
         ops
     }
 
@@ -2801,12 +2920,12 @@ impl ShellState {
         let rect = clamp_edit_rect(rect, info.width, info.height)
             .ok_or_else(|| "裁剪区域无效".to_string())?;
         self.push_edit_history();
-        self.edit_ops.push(EditOp::Crop {
+        self.edit_ops.push(EditEntry::new(EditOp::Crop {
             x: rect.x,
             y: rect.y,
             width: rect.width,
             height: rect.height,
-        });
+        }));
         self.mark_edits_changed();
         Ok(())
     }
@@ -2819,13 +2938,13 @@ impl ShellState {
         let rect = clamp_edit_rect(rect, info.width, info.height)
             .ok_or_else(|| "马赛克区域无效".to_string())?;
         self.push_edit_history();
-        self.edit_ops.push(EditOp::Mosaic {
+        self.edit_ops.push(EditEntry::new(EditOp::Mosaic {
             x: rect.x,
             y: rect.y,
             width: rect.width,
             height: rect.height,
             block,
-        });
+        }));
         self.mark_edits_changed();
         Ok(())
     }
@@ -2844,13 +2963,13 @@ impl ShellState {
         let rect = clamp_edit_rect(rect, info.width, info.height)
             .ok_or_else(|| "遮挡区域无效".to_string())?;
         self.push_edit_history();
-        self.edit_ops.push(EditOp::Redact {
+        self.edit_ops.push(EditEntry::new(EditOp::Redact {
             x: rect.x,
             y: rect.y,
             width: rect.width,
             height: rect.height,
             color,
-        });
+        }));
         self.mark_edits_changed();
         Ok(())
     }
@@ -2858,24 +2977,28 @@ impl ShellState {
     /// Last (winning) crop rect in source-image pixels, clamped to the image.
     pub fn last_crop(&self) -> Option<EditRect> {
         let info = self.info.as_ref()?;
-        self.edit_ops.iter().rev().find_map(|op| match *op {
-            EditOp::Crop {
-                x,
-                y,
-                width,
-                height,
-            } => clamp_edit_rect(
-                EditRect {
+        self.edit_ops
+            .iter()
+            .rev()
+            .filter(|entry| entry.enabled)
+            .find_map(|entry| match entry.op {
+                EditOp::Crop {
                     x,
                     y,
                     width,
                     height,
-                },
-                info.width,
-                info.height,
-            ),
-            _ => None,
-        })
+                } => clamp_edit_rect(
+                    EditRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    info.width,
+                    info.height,
+                ),
+                _ => None,
+            })
     }
 
     /// Inputs for exporting an edited copy: `(tiles_dir, grid, ops, source_path)`.
@@ -2899,6 +3022,35 @@ impl ShellState {
         ))
     }
 
+    /// Geometric frame produced by all enabled edit ops, and whether any geometric op
+    /// is present (used to decide whether live preview needs a mirrored framebuffer).
+    fn enabled_edit_frame(&self) -> (peekaboo_core::EditFrame, bool) {
+        let (w, h) = self
+            .info
+            .as_ref()
+            .map(|info| (info.width, info.height))
+            .unwrap_or((1, 1));
+        let mut frame = peekaboo_core::EditFrame::new(w, h);
+        let mut has_geometry = false;
+        for entry in &self.edit_ops {
+            if entry.enabled && frame.push(entry.op) {
+                has_geometry = true;
+            }
+        }
+        (frame, has_geometry)
+    }
+
+    /// Viewport used for live preview: the user's viewport plus the clockwise turns
+    /// from enabled geometric edit ops.
+    fn preview_viewport(&self) -> Viewport {
+        let mut viewport = self.primary_render_viewport();
+        let (frame, _) = self.enabled_edit_frame();
+        for _ in 0..frame.turns_cw() {
+            viewport.rotate_cw();
+        }
+        viewport
+    }
+
     /// Applies the edit stack to the framebuffer for live preview.
     fn apply_preview_edits(&mut self) {
         if !self.edits_active() && self.pending_crop_overlay.is_none() {
@@ -2913,16 +3065,24 @@ impl ShellState {
         };
         let (image_w, image_h) = (info.width, info.height);
         let adjust = self.edit_adjust;
-        let ops = self.edit_ops.clone();
-        let viewport = self.primary_render_viewport();
+        let entries = self.edit_ops.clone();
+        let viewport = self.preview_viewport();
         let scale_factor = self.scale_factor;
         let crop = self.pending_crop_overlay;
         let rgba = self.framebuffer.rgba_mut();
         if adjust.brightness != 0 || adjust.contrast != 0 || adjust.grayscale {
             AdjustLut::from_adjust(&adjust).apply(rgba);
         }
-        for op in &ops {
-            match *op {
+        let mut frame = peekaboo_core::EditFrame::new(image_w, image_h);
+        for entry in &entries {
+            if !entry.enabled {
+                continue;
+            }
+            let is_geometry = frame.push(entry.op);
+            if is_geometry {
+                continue;
+            }
+            match entry.op {
                 EditOp::Mosaic {
                     x,
                     y,
@@ -2930,18 +3090,19 @@ impl ShellState {
                     height,
                     block,
                 } => {
+                    let rect = frame.map_rect(EditRect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    });
                     apply_mosaic_preview(
                         rgba,
                         (fb_w, fb_h),
-                        (image_w, image_h),
+                        frame.dims(),
                         &viewport,
                         scale_factor,
-                        EditRect {
-                            x,
-                            y,
-                            width,
-                            height,
-                        },
+                        rect,
                         block,
                     );
                 }
@@ -2953,12 +3114,12 @@ impl ShellState {
                     color,
                 } => {
                     let fill = color.rgba();
-                    let rect = EditRect {
+                    let rect = frame.map_rect(EditRect {
                         x,
                         y,
                         width,
                         height,
-                    };
+                    });
                     if let Some((x0, y0, x1, y1)) =
                         source_rect_to_fb(&viewport, fb_w, fb_h, scale_factor, rect)
                     {
@@ -3058,6 +3219,61 @@ fn source_rect_to_fb(
     let x1 = (max_x.ceil().clamp(0.0, fb_w as f32)) as u32;
     let y1 = (max_y.ceil().clamp(0.0, fb_h as f32)) as u32;
     (x1 > x0 && y1 > y0).then_some((x0, y0, x1, y1))
+}
+
+/// Mirrors the displayed image region of the framebuffer in place for a geometric
+/// flip edit op (UXH-05). Only pixels inside the displayed image bounds are touched;
+/// `vertical` selects a top-bottom mirror, otherwise left-right.
+fn mirror_framebuffer_image(
+    rgba: &mut [u8],
+    fb_size: (u32, u32),
+    viewport: &Viewport,
+    scale_factor: f32,
+    image_size: (u32, u32),
+    vertical: bool,
+) {
+    let (fb_w, fb_h) = fb_size;
+    let (image_w, image_h) = image_size;
+    let (min_x, min_y, max_x, max_y) =
+        viewport.image_rect_to_fb_bounds((0, 0, image_w, image_h), fb_w, fb_h, scale_factor);
+    let x0 = (min_x.floor().max(0.0) as u32).min(fb_w);
+    let y0 = (min_y.floor().max(0.0) as u32).min(fb_h);
+    let x1 = (max_x.ceil().max(0.0) as u32).min(fb_w);
+    let y1 = (max_y.ceil().max(0.0) as u32).min(fb_h);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let stride = fb_w as usize * 4;
+    let pixel = |x: u32, y: u32| {
+        (y as usize * stride + x as usize * 4)..(y as usize * stride + x as usize * 4 + 4)
+    };
+    if vertical {
+        for row in 0..((y1 - y0) / 2) {
+            let top = y0 + row;
+            let bottom = y1 - 1 - row;
+            for x in x0..x1 {
+                let a = pixel(x, top);
+                let b = pixel(x, bottom);
+                rgba.swap(a.start, b.start);
+                rgba.swap(a.start + 1, b.start + 1);
+                rgba.swap(a.start + 2, b.start + 2);
+                rgba.swap(a.start + 3, b.start + 3);
+            }
+        }
+    } else {
+        for y in y0..y1 {
+            for col in 0..((x1 - x0) / 2) {
+                let left = x0 + col;
+                let right = x1 - 1 - col;
+                let a = pixel(left, y);
+                let b = pixel(right, y);
+                rgba.swap(a.start, b.start);
+                rgba.swap(a.start + 1, b.start + 1);
+                rgba.swap(a.start + 2, b.start + 2);
+                rgba.swap(a.start + 3, b.start + 3);
+            }
+        }
+    }
 }
 
 /// Pixelates a source rect directly on the framebuffer for live preview.
@@ -4351,13 +4567,13 @@ mod tests {
         for index in 0..(MAX_EDIT_SESSIONS + 12) {
             let path = PathBuf::from(format!("/tmp/peekaboo-lru-{index}.png"));
             state.begin_edit_session(Some(&path));
-            state.edit_ops.push(EditOp::Redact {
+            state.edit_ops.push(EditEntry::new(EditOp::Redact {
                 x: 0,
                 y: 0,
                 width: 10,
                 height: 10,
                 color: RedactColor::Black,
-            });
+            }));
         }
         assert!(state.saved_edits.len() <= MAX_EDIT_SESSIONS);
         assert!(state.saved_edits_lru.len() <= MAX_EDIT_SESSIONS);
@@ -5228,5 +5444,47 @@ mod tests {
             "out-of-ring backfill must be rejected"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn edit_workbench_supports_rotate_flip_reorder_toggle_remove_and_undo() {
+        let mut state = ShellState::new(Profile::Lean);
+        state.info = Some(test_image_info(200, 100));
+        assert!(state.add_edit_rotate(90).is_ok());
+        assert!(
+            state
+                .add_edit_flip(peekaboo_core::EditFlipAxis::Horizontal)
+                .is_ok()
+        );
+        assert!(state.add_edit_rotate(45).is_err());
+        assert_eq!(state.edit_entries().len(), 2);
+        assert_eq!(state.all_edit_ops().len(), 2);
+
+        // Toggle visibility without removing the entry.
+        assert!(state.toggle_edit_entry(0));
+        assert!(!state.edit_entries()[0].enabled);
+        assert_eq!(
+            state.all_edit_ops(),
+            vec![EditOp::Flip {
+                axis: peekaboo_core::EditFlipAxis::Horizontal
+            }]
+        );
+        assert!(state.toggle_edit_entry(0));
+
+        // Reorder and remove are single undoable steps across the whole stack.
+        assert!(state.move_edit_entry(0, 1));
+        assert!(matches!(state.all_edit_ops()[0], EditOp::Flip { .. }));
+        assert!(state.remove_edit_entry(1));
+        assert_eq!(state.all_edit_ops().len(), 1);
+        assert!(state.undo_edit());
+        assert_eq!(state.all_edit_ops().len(), 2);
+        assert!(state.redo_edit());
+        assert_eq!(state.all_edit_ops().len(), 1);
+        let mut undone = 0;
+        while state.undo_edit() {
+            undone += 1;
+        }
+        assert!(undone >= 6);
+        assert!(!state.edits_active());
     }
 }

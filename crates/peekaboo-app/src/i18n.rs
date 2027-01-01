@@ -404,6 +404,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "上一张图片",
             Locale::En => "Previous Image",
         },
+        "上移" => match locale() {
+            Locale::Zh => "上移",
+            Locale::En => "Move up",
+        },
         "上限 {} MB" => match locale() {
             Locale::Zh => "上限 {} MB",
             Locale::En => "Limit {} MB",
@@ -423,6 +427,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "下一页 ›" => match locale() {
             Locale::Zh => "下一页 ›",
             Locale::En => "Next ›",
+        },
+        "下移" => match locale() {
+            Locale::Zh => "下移",
+            Locale::En => "Move down",
         },
         "不会在安装或启动时修改系统默认应用；需要时由系统设置处理。" => {
             match locale() {
@@ -477,6 +485,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "亮度 {:+} · 对比度 {:+} · 已编辑 {} 项{}{}" => match locale() {
             Locale::Zh => "亮度 {:+} · 对比度 {:+} · 已编辑 {} 项{}{}",
             Locale::En => "Brightness {:+} · contrast {:+} · {} edits{}{}",
+        },
+        "亮度 {brightness} · 对比度 {contrast}" => match locale() {
+            Locale::Zh => "亮度 {brightness} · 对比度 {contrast}",
+            Locale::En => "Brightness {brightness} · Contrast {contrast}",
         },
         "亮度 −" => match locale() {
             Locale::Zh => "亮度 −",
@@ -627,6 +639,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "刚刚" => match locale() {
             Locale::Zh => "刚刚",
             Locale::En => "Just now",
+        },
+        "删除" => match locale() {
+            Locale::Zh => "删除",
+            Locale::En => "Remove",
         },
         "刷新" => match locale() {
             Locale::Zh => "刷新",
@@ -802,6 +818,14 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "在缩略图之间显示文件夹分隔",
             Locale::En => "Show folder separators between thumbnails",
         },
+        "垂直翻转" => match locale() {
+            Locale::Zh => "垂直翻转",
+            Locale::En => "Flip vertical",
+        },
+        "垂直镜像" => match locale() {
+            Locale::Zh => "垂直镜像",
+            Locale::En => "Mirror vertical",
+        },
         "处理中…" => match locale() {
             Locale::Zh => "处理中…",
             Locale::En => "Processing…",
@@ -937,6 +961,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "已不可用" => match locale() {
             Locale::Zh => "已不可用",
             Locale::En => "No longer available",
+        },
+        "已停用" => match locale() {
+            Locale::Zh => "已停用",
+            Locale::En => "Disabled",
         },
         "已加{}遮挡 {}×{}（不保留块均值）· 可继续涂下一块，Esc 退出" => {
             match locale() {
@@ -1549,9 +1577,17 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "旋转",
             Locale::En => "Rotate",
         },
+        "旋转 90°" => match locale() {
+            Locale::Zh => "旋转 90°",
+            Locale::En => "Rotate 90°",
+        },
         "旋转 R" => match locale() {
             Locale::Zh => "旋转 R",
             Locale::En => "Rotate R",
+        },
+        "旋转 {degrees}°" => match locale() {
+            Locale::Zh => "旋转 {degrees}°",
+            Locale::En => "Rotate {degrees}°",
         },
         "无法保存 {}：{err}" => match locale() {
             Locale::Zh => "无法保存 {}：{err}",
@@ -1684,6 +1720,14 @@ pub fn tr(key: &'static str) -> &'static str {
         "无法读取这个位置" => match locale() {
             Locale::Zh => "无法读取这个位置",
             Locale::En => "Could not read this location",
+        },
+        "无编辑操作" => match locale() {
+            Locale::Zh => "无编辑操作",
+            Locale::En => "No edit operations",
+        },
+        "显示" => match locale() {
+            Locale::Zh => "显示",
+            Locale::En => "Show",
         },
         "显示 / 收起信息栏" => match locale() {
             Locale::Zh => "显示 / 收起信息栏",
@@ -2105,6 +2149,14 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "每页两张并排，横向纸张",
             Locale::En => "Two side by side per page, landscape paper",
         },
+        "水平翻转" => match locale() {
+            Locale::Zh => "水平翻转",
+            Locale::En => "Flip horizontal",
+        },
+        "水平镜像" => match locale() {
+            Locale::Zh => "水平镜像",
+            Locale::En => "Mirror horizontal",
+        },
         "沉浸全屏" => match locale() {
             Locale::Zh => "沉浸全屏",
             Locale::En => "Immersive Full Screen",
@@ -2371,6 +2423,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "窗口",
             Locale::En => "Window",
         },
+        "第 {index} 步" => match locale() {
+            Locale::Zh => "第 {index} 步",
+            Locale::En => "Step {index}",
+        },
         "第 {} / {} 页" => match locale() {
             Locale::Zh => "第 {} / {} 页",
             Locale::En => "Page {} / {}",
@@ -2448,6 +2504,24 @@ pub fn tr(key: &'static str) -> &'static str {
         "编辑" => match locale() {
             Locale::Zh => "编辑",
             Locale::En => "Edit",
+        },
+        "编辑栈" => match locale() {
+            Locale::Zh => "编辑栈",
+            Locale::En => "Edit stack",
+        },
+        "编辑栈按从上到下顺序应用：可重排、隐藏或删除任一项，撤销/重做覆盖整个栈" => {
+            match locale() {
+                Locale::Zh => {
+                    "编辑栈按从上到下顺序应用：可重排、隐藏或删除任一项，撤销/重做覆盖整个栈"
+                }
+                Locale::En => {
+                    "Ops apply top to bottom: reorder, hide or remove any entry; undo/redo covers the whole stack"
+                }
+            }
+        }
+        "编辑模式" => match locale() {
+            Locale::Zh => "编辑模式",
+            Locale::En => "Edit mode",
         },
         "缩小" => match locale() {
             Locale::Zh => "缩小",
@@ -2546,6 +2620,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "裁剪 C" => match locale() {
             Locale::Zh => "裁剪 C",
             Locale::En => "Crop C",
+        },
+        "裁剪 {width}×{height}" => match locale() {
+            Locale::Zh => "裁剪 {width}×{height}",
+            Locale::En => "Crop {width}×{height}",
         },
         "裁剪（拖拽选区 · Enter 应用）" => match locale() {
             Locale::Zh => "裁剪（拖拽选区 · Enter 应用）",
@@ -2681,6 +2759,10 @@ pub fn tr(key: &'static str) -> &'static str {
                 "Once entered, move the pointer to the top of the window to reveal the toolbar temporarily"
             }
         },
+        "进入编辑模式" => match locale() {
+            Locale::Zh => "进入编辑模式",
+            Locale::En => "Enter edit mode",
+        },
         "退出 Peekaboo" => match locale() {
             Locale::Zh => "退出 Peekaboo",
             Locale::En => "Quit Peekaboo",
@@ -2692,6 +2774,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "退出时清空图块缓存" => match locale() {
             Locale::Zh => "退出时清空图块缓存",
             Locale::En => "Clear tile cache on exit",
+        },
+        "退出编辑模式" => match locale() {
+            Locale::Zh => "退出编辑模式",
+            Locale::En => "Exit edit mode",
         },
         "退出裁剪" => match locale() {
             Locale::Zh => "退出裁剪",
@@ -2716,6 +2802,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "适应窗口 ↔ 1:1 实际大小" => match locale() {
             Locale::Zh => "适应窗口 ↔ 1:1 实际大小",
             Locale::En => "Fit to window ↔ 1:1 actual size",
+        },
+        "逆时针 90°" => match locale() {
+            Locale::Zh => "逆时针 90°",
+            Locale::En => "Rotate 90° CCW",
         },
         "选区 {}×{} @ ({}, {})" => match locale() {
             Locale::Zh => "选区 {}×{} @ ({}, {})",
@@ -2774,6 +2864,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::En => {
                 "Redaction area is too small; drag a rectangle that fully covers the sensitive content"
             }
+        },
+        "遮挡（{color}）" => match locale() {
+            Locale::Zh => "遮挡（{color}）",
+            Locale::En => "Redaction ({color})",
         },
         "遮挡（{}）" => match locale() {
             Locale::Zh => "遮挡（{}）",
@@ -2834,6 +2928,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "隐私" => match locale() {
             Locale::Zh => "隐私",
             Locale::En => "Privacy",
+        },
+        "隐藏" => match locale() {
+            Locale::Zh => "隐藏",
+            Locale::En => "Hide",
         },
         "隐藏 Peekaboo" => match locale() {
             Locale::Zh => "隐藏 Peekaboo",
@@ -3439,6 +3537,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Previous Image" $(, $($arg)*)?),
         }
     };
+    ("上移" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("上移" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Move up" $(, $($arg)*)?),
+        }
+    };
     ("上限 {} MB" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("上限 {} MB" $(, $($arg)*)?),
@@ -3467,6 +3571,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("下一页 ›" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Next ›" $(, $($arg)*)?),
+        }
+    };
+    ("下移" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("下移" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Move down" $(, $($arg)*)?),
         }
     };
     ("不会在安装或启动时修改系统默认应用；需要时由系统设置处理。" $(, $($arg:tt)*)?) => {
@@ -3533,6 +3643,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("亮度 {:+} · 对比度 {:+} · 已编辑 {} 项{}{}" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Brightness {:+} · contrast {:+} · {} edits{}{}" $(, $($arg)*)?),
+        }
+    };
+    ("亮度 {brightness} · 对比度 {contrast}" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("亮度 {brightness} · 对比度 {contrast}" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Brightness {brightness} · Contrast {contrast}" $(, $($arg)*)?),
         }
     };
     ("亮度 −" $(, $($arg:tt)*)?) => {
@@ -3737,6 +3853,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("刚刚" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Just now" $(, $($arg)*)?),
+        }
+    };
+    ("删除" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("删除" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Remove" $(, $($arg)*)?),
         }
     };
     ("刷新" $(, $($arg:tt)*)?) => {
@@ -3973,6 +4095,18 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Show folder separators between thumbnails" $(, $($arg)*)?),
         }
     };
+    ("垂直翻转" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("垂直翻转" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Flip vertical" $(, $($arg)*)?),
+        }
+    };
+    ("垂直镜像" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("垂直镜像" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Mirror vertical" $(, $($arg)*)?),
+        }
+    };
     ("处理中…" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("处理中…" $(, $($arg)*)?),
@@ -4157,6 +4291,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("已不可用" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("No longer available" $(, $($arg)*)?),
+        }
+    };
+    ("已停用" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("已停用" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Disabled" $(, $($arg)*)?),
         }
     };
     ("已加{}遮挡 {}×{}（不保留块均值）· 可继续涂下一块，Esc 退出" $(, $($arg:tt)*)?) => {
@@ -4987,10 +5127,22 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Rotate" $(, $($arg)*)?),
         }
     };
+    ("旋转 90°" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("旋转 90°" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Rotate 90°" $(, $($arg)*)?),
+        }
+    };
     ("旋转 R" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("旋转 R" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Rotate R" $(, $($arg)*)?),
+        }
+    };
+    ("旋转 {degrees}°" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("旋转 {degrees}°" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Rotate {degrees}°" $(, $($arg)*)?),
         }
     };
     ("无法保存 {}：{err}" $(, $($arg:tt)*)?) => {
@@ -5189,6 +5341,18 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("无法读取这个位置" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Could not read this location" $(, $($arg)*)?),
+        }
+    };
+    ("无编辑操作" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("无编辑操作" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("No edit operations" $(, $($arg)*)?),
+        }
+    };
+    ("显示" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("显示" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Show" $(, $($arg)*)?),
         }
     };
     ("显示 / 收起信息栏" $(, $($arg:tt)*)?) => {
@@ -5641,6 +5805,18 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Two side by side per page, landscape paper" $(, $($arg)*)?),
         }
     };
+    ("水平翻转" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("水平翻转" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Flip horizontal" $(, $($arg)*)?),
+        }
+    };
+    ("水平镜像" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("水平镜像" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Mirror horizontal" $(, $($arg)*)?),
+        }
+    };
     ("沉浸全屏" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("沉浸全屏" $(, $($arg)*)?),
@@ -5995,6 +6171,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Window" $(, $($arg)*)?),
         }
     };
+    ("第 {index} 步" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("第 {index} 步" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Step {index}" $(, $($arg)*)?),
+        }
+    };
     ("第 {} / {} 页" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("第 {} / {} 页" $(, $($arg)*)?),
@@ -6101,6 +6283,24 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("编辑" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Edit" $(, $($arg)*)?),
+        }
+    };
+    ("编辑栈" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("编辑栈" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Edit stack" $(, $($arg)*)?),
+        }
+    };
+    ("编辑栈按从上到下顺序应用：可重排、隐藏或删除任一项，撤销/重做覆盖整个栈" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("编辑栈按从上到下顺序应用：可重排、隐藏或删除任一项，撤销/重做覆盖整个栈" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Ops apply top to bottom: reorder, hide or remove any entry; undo/redo covers the whole stack" $(, $($arg)*)?),
+        }
+    };
+    ("编辑模式" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("编辑模式" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Edit mode" $(, $($arg)*)?),
         }
     };
     ("缩小" $(, $($arg:tt)*)?) => {
@@ -6239,6 +6439,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("裁剪 C" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Crop C" $(, $($arg)*)?),
+        }
+    };
+    ("裁剪 {width}×{height}" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("裁剪 {width}×{height}" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Crop {width}×{height}" $(, $($arg)*)?),
         }
     };
     ("裁剪（拖拽选区 · Enter 应用）" $(, $($arg:tt)*)?) => {
@@ -6397,6 +6603,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Once entered, move the pointer to the top of the window to reveal the toolbar temporarily" $(, $($arg)*)?),
         }
     };
+    ("进入编辑模式" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("进入编辑模式" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Enter edit mode" $(, $($arg)*)?),
+        }
+    };
     ("退出 Peekaboo" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("退出 Peekaboo" $(, $($arg)*)?),
@@ -6413,6 +6625,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("退出时清空图块缓存" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Clear tile cache on exit" $(, $($arg)*)?),
+        }
+    };
+    ("退出编辑模式" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("退出编辑模式" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Exit edit mode" $(, $($arg)*)?),
         }
     };
     ("退出裁剪" $(, $($arg:tt)*)?) => {
@@ -6449,6 +6667,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("适应窗口 ↔ 1:1 实际大小" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Fit to window ↔ 1:1 actual size" $(, $($arg)*)?),
+        }
+    };
+    ("逆时针 90°" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("逆时针 90°" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Rotate 90° CCW" $(, $($arg)*)?),
         }
     };
     ("选区 {}×{} @ ({}, {})" $(, $($arg:tt)*)?) => {
@@ -6515,6 +6739,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("遮挡区域太小，请拖出一个完整覆盖敏感内容的矩形" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Redaction area is too small; drag a rectangle that fully covers the sensitive content" $(, $($arg)*)?),
+        }
+    };
+    ("遮挡（{color}）" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("遮挡（{color}）" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Redaction ({color})" $(, $($arg)*)?),
         }
     };
     ("遮挡（{}）" $(, $($arg:tt)*)?) => {
@@ -6599,6 +6829,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("隐私" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Privacy" $(, $($arg)*)?),
+        }
+    };
+    ("隐藏" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("隐藏" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Hide" $(, $($arg)*)?),
         }
     };
     ("隐藏 Peekaboo" $(, $($arg:tt)*)?) => {
@@ -6942,11 +7178,13 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("上一帧", "Previous Frame"),
     ("上一张", "Previous"),
     ("上一张图片", "Previous Image"),
+    ("上移", "Move up"),
     ("上限 {} MB", "Limit {} MB"),
     ("下一帧", "Next Frame"),
     ("下一张", "Next"),
     ("下一张图片", "Next Image"),
     ("下一页 ›", "Next ›"),
+    ("下移", "Move down"),
     (
         "不会在安装或启动时修改系统默认应用；需要时由系统设置处理。",
         "Never changes the system default app during install or startup; handle that in system settings when needed.",
@@ -6966,6 +7204,10 @@ pub const CATALOG: &[(&str, &str)] = &[
     (
         "亮度 {:+} · 对比度 {:+} · 已编辑 {} 项{}{}",
         "Brightness {:+} · contrast {:+} · {} edits{}{}",
+    ),
+    (
+        "亮度 {brightness} · 对比度 {contrast}",
+        "Brightness {brightness} · Contrast {contrast}",
     ),
     ("亮度 −", "Brightness −"),
     (
@@ -7031,6 +7273,7 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Cycle mosaic block size (coarse/medium/fine)",
     ),
     ("刚刚", "Just now"),
+    ("删除", "Remove"),
     ("刷新", "Refresh"),
     ("刷新全盘图库", "Refresh Whole-Disk Library"),
     ("动画", "Animation"),
@@ -7106,6 +7349,8 @@ pub const CATALOG: &[(&str, &str)] = &[
         "在缩略图之间显示文件夹分隔",
         "Show folder separators between thumbnails",
     ),
+    ("垂直翻转", "Flip vertical"),
+    ("垂直镜像", "Mirror vertical"),
     ("处理中…", "Processing…"),
     ("复制文字", "Copy Text"),
     ("复制构建命令", "Copy Build Command"),
@@ -7155,6 +7400,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("尺寸", "Dimensions"),
     ("左侧", "Left"),
     ("已不可用", "No longer available"),
+    ("已停用", "Disabled"),
     (
         "已加{}遮挡 {}×{}（不保留块均值）· 可继续涂下一块，Esc 退出",
         "Applied {} redaction {}×{} (block averages discarded) · drag another area, Esc to exit",
@@ -7476,7 +7722,9 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("文字识别", "Text Recognition"),
     ("方向", "Orientation"),
     ("旋转", "Rotate"),
+    ("旋转 90°", "Rotate 90°"),
     ("旋转 R", "Rotate R"),
+    ("旋转 {degrees}°", "Rotate {degrees}°"),
     ("无法保存 {}：{err}", "Could not save {}: {err}"),
     ("无法写入 {}：{err}", "Could not write {}: {err}"),
     (
@@ -7570,6 +7818,8 @@ pub const CATALOG: &[(&str, &str)] = &[
     ),
     ("无法读取文件夹：{err}", "Could not read folder: {err}"),
     ("无法读取这个位置", "Could not read this location"),
+    ("无编辑操作", "No edit operations"),
+    ("显示", "Show"),
     ("显示 / 收起信息栏", "Show / Hide Info Panel"),
     ("显示 / 收起目录树", "Show / Hide Folder Tree"),
     ("显示 / 收起缩略图栏", "Show / Hide Thumbnail Strip"),
@@ -7801,6 +8051,8 @@ pub const CATALOG: &[(&str, &str)] = &[
         "每页两张并排，横向纸张",
         "Two side by side per page, landscape paper",
     ),
+    ("水平翻转", "Flip horizontal"),
+    ("水平镜像", "Mirror horizontal"),
     ("沉浸全屏", "Immersive Full Screen"),
     ("沉浸式全屏", "Immersive Full Screen"),
     (
@@ -7911,6 +8163,7 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Space fit · 1 actual size · R rotate · C crop · M mosaic · B black bar · L loupe · O minimap · V channel · A compare · Tab details · Esc hide hints",
     ),
     ("窗口", "Window"),
+    ("第 {index} 步", "Step {index}"),
     ("第 {} / {} 页", "Page {} / {}"),
     ("简体中文", "Simplified Chinese"),
     ("简洁", "Simple"),
@@ -7938,6 +8191,12 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("缓存目录不可用", "Cache directory unavailable"),
     ("编解码", "Codec"),
     ("编辑", "Edit"),
+    ("编辑栈", "Edit stack"),
+    (
+        "编辑栈按从上到下顺序应用：可重排、隐藏或删除任一项，撤销/重做覆盖整个栈",
+        "Ops apply top to bottom: reorder, hide or remove any entry; undo/redo covers the whole stack",
+    ),
+    ("编辑模式", "Edit mode"),
     ("缩小", "Zoom Out"),
     ("缩放", "Zoom"),
     ("缩放步进", "Zoom Step"),
@@ -7985,6 +8244,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("英文（English）", "English"),
     ("裁剪", "Crop"),
     ("裁剪 C", "Crop C"),
+    ("裁剪 {width}×{height}", "Crop {width}×{height}"),
     (
         "裁剪（拖拽选区 · Enter 应用）",
         "Crop (drag selection · Enter to apply)",
@@ -8056,15 +8316,18 @@ pub const CATALOG: &[(&str, &str)] = &[
         "进入后把指针移到窗口顶部可临时唤出工具栏",
         "Once entered, move the pointer to the top of the window to reveal the toolbar temporarily",
     ),
+    ("进入编辑模式", "Enter edit mode"),
     ("退出 Peekaboo", "Quit Peekaboo"),
     ("退出打码", "Exit Mosaic"),
     ("退出时清空图块缓存", "Clear tile cache on exit"),
+    ("退出编辑模式", "Exit edit mode"),
     ("退出裁剪", "Exit Crop"),
     ("适合超大图总览", "Ideal for overviewing very large images"),
     ("适应", "Fit"),
     ("适应 / 1:1", "Fit / 1:1"),
     ("适应窗口", "Fit to Window"),
     ("适应窗口 ↔ 1:1 实际大小", "Fit to window ↔ 1:1 actual size"),
+    ("逆时针 90°", "Rotate 90° CCW"),
     ("选区 {}×{} @ ({}, {})", "Selection {}×{} @ ({}, {})"),
     (
         "选区太小，请拖出一个更大的区域再打码",
@@ -8094,6 +8357,7 @@ pub const CATALOG: &[(&str, &str)] = &[
         "遮挡区域太小，请拖出一个完整覆盖敏感内容的矩形",
         "Redaction area is too small; drag a rectangle that fully covers the sensitive content",
     ),
+    ("遮挡（{color}）", "Redaction ({color})"),
     ("遮挡（{}）", "Redaction ({})"),
     ("避免缩得过小", "Avoids zooming out too far"),
     ("重做", "Redo"),
@@ -8111,6 +8375,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("降噪", "Denoise"),
     ("随机顺序", "Random order"),
     ("隐私", "Privacy"),
+    ("隐藏", "Hide"),
     ("隐藏 Peekaboo", "Hide Peekaboo"),
     (
         "隐藏标题栏和侧栏，只保留画布。",
@@ -8193,7 +8458,7 @@ mod tests {
 
     #[test]
     fn catalog_has_both_locales_and_matching_placeholders() {
-        assert_eq!(CATALOG.len(), 628);
+        assert_eq!(CATALOG.len(), 651);
         for (zh, en) in CATALOG {
             assert!(!en.is_empty(), "empty translation for {zh}");
             assert!(

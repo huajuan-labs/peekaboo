@@ -81,6 +81,15 @@ impl PlanAction {
                     RedactColor::White => crate::i18n::tr("白色"),
                 }
             ),
+            Self::Core(EditOp::Rotate { degrees }) => {
+                crate::fmt!("旋转 {degrees}°", degrees = degrees)
+            }
+            Self::Core(EditOp::Flip { axis }) => match axis {
+                peekaboo_core::edit::FlipAxis::Horizontal => {
+                    crate::i18n::tr("水平翻转").to_string()
+                }
+                peekaboo_core::edit::FlipAxis::Vertical => crate::i18n::tr("垂直翻转").to_string(),
+            },
             Self::Retouch { mode, .. } => format!("AI {}", mode.label()),
         }
     }
@@ -345,6 +354,29 @@ pub fn parse_agent_line(line: &str, width: u32, height: u32) -> Result<EditPlan,
                     height: h,
                     color,
                 })
+            }
+            "rotate" => {
+                let degrees = op
+                    .get("degrees")
+                    .and_then(Value::as_u64)
+                    .and_then(|value| u16::try_from(value).ok())
+                    .filter(|value| matches!(value, 90 | 180 | 270))
+                    .ok_or_else(|| {
+                        format!("ops[{index}] rotate: degrees must be 90, 180 or 270")
+                    })?;
+                PlanAction::Core(EditOp::Rotate { degrees })
+            }
+            "flip" => {
+                let axis = match op.get("axis").and_then(Value::as_str) {
+                    Some("h" | "horizontal") => peekaboo_core::edit::FlipAxis::Horizontal,
+                    Some("v" | "vertical") => peekaboo_core::edit::FlipAxis::Vertical,
+                    _ => {
+                        return Err(format!(
+                            "ops[{index}] flip: axis must be h, horizontal, v or vertical"
+                        ));
+                    }
+                };
+                PlanAction::Core(EditOp::Flip { axis })
             }
             "retouch" => {
                 let mode = match op.get("mode").and_then(Value::as_str) {
@@ -635,6 +667,37 @@ mod tests {
             r#"{"event":"plan","ops":[{"kind":"redact","x":0,"y":0,"width":10,"height":10,"color":"pink"}]}"#,
             r#"{"event":"plan","ops":[{"kind":"retouch","mode":"magic","prompt":"x"}]}"#,
             r#"{"event":"plan","ops":[{"kind":"unknown"}]}"#,
+        ] {
+            assert!(parse_agent_line(bad, 100, 100).is_err(), "bad plan {bad}");
+        }
+    }
+
+    #[test]
+    fn parse_rotate_and_flip_plan_kinds() {
+        let line = r#"{"schema_version":1,"event":"plan","explanation":"rotate and mirror","ops":[
+            {"kind":"rotate","degrees":90},
+            {"kind":"flip","axis":"h"}
+        ]}"#;
+        let plan = parse_agent_line(line, 100, 100).unwrap();
+        assert_eq!(plan.actions.len(), 2);
+        assert_eq!(
+            plan.actions[0].label(),
+            crate::fmt!("旋转 {degrees}°", degrees = 90)
+        );
+        assert_eq!(plan.actions[1].label(), crate::i18n::tr("水平翻转"));
+        assert_eq!(
+            plan.actions[0],
+            PlanAction::Core(EditOp::Rotate { degrees: 90 })
+        );
+        assert_eq!(
+            plan.actions[1],
+            PlanAction::Core(EditOp::Flip {
+                axis: peekaboo_core::edit::FlipAxis::Horizontal
+            })
+        );
+        for bad in [
+            r#"{"event":"plan","ops":[{"kind":"rotate","degrees":45}]}"#,
+            r#"{"event":"plan","ops":[{"kind":"flip","axis":"diagonal"}]}"#,
         ] {
             assert!(parse_agent_line(bad, 100, 100).is_err(), "bad plan {bad}");
         }

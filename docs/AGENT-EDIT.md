@@ -36,8 +36,8 @@ Open an image, optionally drag a selection, then in `AI 对话改图`:
 - click `生成方案` (or `取消` to kill the local process; default timeout 120 s);
 - review the explanation and the numbered operation list, then click `应用方案`.
 
-Core edit ops (crop / adjust / mosaic / redact) are applied as **one undoable
-step**: one `撤销` restores the pre-plan canvas. `retouch` actions are staged into
+Core edit ops (crop / adjust / mosaic / redact / rotate / flip) are applied as
+**one undoable step**: one `撤销` restores the pre-plan canvas. `retouch` actions are staged into
 the `AI 修复` panel (mode + prompt) for an explicit second user action. Export
 continues to write a new file only (`<stem>-edited.png`); the source is never
 modified.
@@ -61,6 +61,8 @@ One plan line (backend → viewer stdout):
    {"kind":"adjust","brightness":10,"contrast":-5,"grayscale":false},
    {"kind":"mosaic","x":10,"y":20,"width":30,"height":40,"block":8},
    {"kind":"redact","x":10,"y":20,"width":30,"height":40,"color":"black"},
+   {"kind":"rotate","degrees":90},
+   {"kind":"flip","axis":"h"},
    {"kind":"retouch","mode":"erase","prompt":"remove the person"}
  ]}
 ```
@@ -76,7 +78,9 @@ Failure:
 Every op is checked against the source dimensions and the `peekaboo_core` edit
 stack: `crop`/`mosaic`/`redact` rects must be positive and in bounds; `adjust`
 brightness/contrast must be integers in `-100..=100`; `mosaic.block` must be
-`2..=128`; `redact.color` must be `black` or `white`; `retouch.mode` must be
+`2..=128`; `redact.color` must be `black` or `white`; `rotate.degrees` must be
+`90`, `180` or `270`; `flip.axis` must be `h`/`horizontal` or `v`/`vertical`;
+`retouch.mode` must be
 `erase`, `inpaint` or `text_edit` with a prompt ≤ 200 chars; a plan has 1–16 ops
 and an explanation ≤ 300 chars. Unknown kinds, out-of-range values and invalid
 stacks are rejected with a readable message, leaving the canvas untouched.

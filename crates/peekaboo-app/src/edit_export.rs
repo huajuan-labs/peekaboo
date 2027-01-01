@@ -590,4 +590,142 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Golden-image parity (UXH-05): the GUI edit stack and the CLI batch ops must
+    /// produce byte-identical decoded RGBA pixels for the same parameters, and export
+    /// must never touch the source bytes or mtime.
+    #[test]
+    fn gui_edit_stack_matches_cli_batch_ops_without_touching_source() {
+        use peekaboo_core::{EditFlipAxis, IngestCache, Profile, batch, ingest_image};
+
+        let dir = temp_dir("parity");
+        let source = dir.join("golden.png");
+        let raw = image::RgbImage::from_fn(96, 64, |x, y| {
+            image::Rgb([
+                ((x * 3 + y) % 256) as u8,
+                ((y * 5 + x) % 256) as u8,
+                ((x ^ y) * 7 % 256) as u8,
+            ])
+        });
+        raw.save(&source).unwrap();
+        let source_bytes = std::fs::read(&source).unwrap();
+        let source_mtime = std::fs::metadata(&source).unwrap().modified().unwrap();
+
+        let cache = IngestCache::new(dir.join("cache"));
+        let prepared = ingest_image(&source, &cache, Profile::Lean).unwrap();
+        let (tiles_dir, grid) = (prepared.tiles_dir().to_path_buf(), prepared.grid());
+        assert_eq!((grid.image_w, grid.image_h), (96, 64));
+
+        // Case 1: crop -> rotate 90 CW -> horizontal mirror.
+        let gui_ops = vec![
+            EditOp::Crop {
+                x: 8,
+                y: 6,
+                width: 40,
+                height: 30,
+            },
+            EditOp::Rotate { degrees: 90 },
+            EditOp::Flip {
+                axis: EditFlipAxis::Horizontal,
+            },
+        ];
+        let gui =
+            export_edited_copy(&tiles_dir, grid, &gui_ops, &source, MAX_EXPORT_BYTES).unwrap();
+        assert_eq!(gui.path, dir.join("golden-edited.png"));
+        assert_eq!((gui.width, gui.height), (30, 40));
+
+        let b1 = dir.join("cli-crop.png");
+        let b2 = dir.join("cli-rotate.png");
+        let b3 = dir.join("cli-flip.png");
+        let plan_text = format!(
+            r#"{{"operations": [
+                {{"op":"crop","path":"{}","out":"{}","region":"8,6,40,30"}},
+                {{"op":"rotate","path":"{}","out":"{}","degrees":90}},
+                {{"op":"flip","path":"{}","out":"{}","flip":"h"}}
+            ]}}"#,
+            source.display(),
+            b1.display(),
+            b1.display(),
+            b2.display(),
+            b2.display(),
+            b3.display()
+        );
+        let plan = batch::parse_plan(&plan_text).unwrap();
+        let report = batch::run_batch_plan(&plan, true, Profile::Lean);
+        assert!(
+            report.results.iter().all(|r| r.status == "ok"),
+            "CLI batch failed: {:?}",
+            report.results
+        );
+        let gui_pixels = image::open(&gui.path).unwrap().to_rgba8().into_raw();
+        let cli_pixels = image::open(&b3).unwrap().to_rgba8().into_raw();
+        assert_eq!(gui_pixels, cli_pixels, "golden-image parity mismatch");
+
+        // Case 2: geometry before crop (source-coordinate rect mapped through rotation).
+        let mut frame = peekaboo_core::EditFrame::new(96, 64);
+        frame.push(EditOp::Rotate { degrees: 270 });
+        let source_rect = peekaboo_core::EditRect {
+            x: 10,
+            y: 12,
+            width: 20,
+            height: 30,
+        };
+        let mapped = frame.map_rect(source_rect);
+        let gui_ops2 = vec![
+            EditOp::Rotate { degrees: 270 },
+            EditOp::Crop {
+                x: source_rect.x,
+                y: source_rect.y,
+                width: source_rect.width,
+                height: source_rect.height,
+            },
+            EditOp::Flip {
+                axis: EditFlipAxis::Vertical,
+            },
+        ];
+        let gui2 =
+            export_edited_copy(&tiles_dir, grid, &gui_ops2, &source, MAX_EXPORT_BYTES).unwrap();
+        assert_eq!((gui2.width, gui2.height), (mapped.width, mapped.height));
+
+        let c1 = dir.join("cli2-rotate.png");
+        let c2 = dir.join("cli2-crop.png");
+        let c3 = dir.join("cli2-flip.png");
+        let plan_text2 = format!(
+            r#"{{"operations": [
+                {{"op":"rotate","path":"{}","out":"{}","degrees":270}},
+                {{"op":"crop","path":"{}","out":"{}","region":"{},{},{},{}"}},
+                {{"op":"flip","path":"{}","out":"{}","flip":"v"}}
+            ]}}"#,
+            source.display(),
+            c1.display(),
+            c1.display(),
+            c2.display(),
+            mapped.x,
+            mapped.y,
+            mapped.width,
+            mapped.height,
+            c2.display(),
+            c3.display()
+        );
+        let plan2 = batch::parse_plan(&plan_text2).unwrap();
+        let report2 = batch::run_batch_plan(&plan2, true, Profile::Lean);
+        assert!(
+            report2.results.iter().all(|r| r.status == "ok"),
+            "CLI batch 2 failed: {:?}",
+            report2.results
+        );
+        assert_eq!(
+            image::open(&gui2.path).unwrap().to_rgba8().into_raw(),
+            image::open(&c3).unwrap().to_rgba8().into_raw(),
+            "golden-image parity mismatch (geometry before crop)"
+        );
+
+        // Export never modifies the source bytes or mtime.
+        assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(
+            std::fs::metadata(&source).unwrap().modified().unwrap(),
+            source_mtime
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
