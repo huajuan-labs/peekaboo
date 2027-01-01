@@ -559,10 +559,6 @@ impl Command {
             "x" => Some(Command::ClearEdits),
             "e" => Some(Command::ExportEdited),
             "E" => Some(Command::ToggleEditMode),
-            "C" => Some(Command::CopyImage),
-            "P" => Some(Command::CopyPath),
-            "V" => Some(Command::CopyColor),
-            "R" => Some(Command::OpenContainingFolder),
             "l" => Some(Command::ToggleMagnifier),
             "o" => Some(Command::ToggleMinimap),
             "v" => Some(Command::CycleChannel),
@@ -963,22 +959,22 @@ pub fn shortcuts() -> Vec<Shortcut> {
             command: Command::ToggleEditMode,
         },
         Shortcut {
-            key: "⇧C",
+            key: "⌘C",
             label: crate::i18n::tr("复制图片"),
             command: Command::CopyImage,
         },
         Shortcut {
-            key: "⇧P",
+            key: "⇧⌘C",
             label: crate::i18n::tr("复制路径"),
             command: Command::CopyPath,
         },
         Shortcut {
-            key: "⇧V",
+            key: "⌥⌘C",
             label: crate::i18n::tr("复制颜色 (#rrggbb)"),
             command: Command::CopyColor,
         },
         Shortcut {
-            key: "⇧R",
+            key: "⇧⌘R",
             label: crate::i18n::tr("在文件管理器中显示"),
             command: Command::OpenContainingFolder,
         },
@@ -3587,10 +3583,6 @@ mod tests {
         assert_eq!(Command::from_key("d"), Some(Command::ToggleCompareDiff));
         assert_eq!(Command::from_key("D"), Some(Command::CycleCompareMode));
         assert_eq!(Command::from_key(","), Some(Command::OpenSettings));
-        assert_eq!(Command::from_key("C"), Some(Command::CopyImage));
-        assert_eq!(Command::from_key("P"), Some(Command::CopyPath));
-        assert_eq!(Command::from_key("V"), Some(Command::CopyColor));
-        assert_eq!(Command::from_key("R"), Some(Command::OpenContainingFolder));
         assert_eq!(Command::from_key("escape"), Some(Command::Dismiss));
         assert_eq!(Command::from_key("q"), None);
     }

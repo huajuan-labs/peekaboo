@@ -190,7 +190,8 @@ The viewing surface is already product-grade (UX/BRW/VIEW/PRINT green); the gaps
 - [x] P1: `UXH-05` interactive non-destructive editing workbench (rotate/flip in export stack, editable op list with reorder/toggle/remove, live preview, undo/redo, GUI/CLI golden-image parity)
 - [x] P1: `UXH-08` native-style context menus on canvas, thumbnail strip and folder tree (every item maps to an existing command with a shortcut equivalent; edge-aware placement never obscures the image)
 - [x] P1: `UXH-09` clipboard support (copy image as PNG, file path, sampled `#rrggbb` colour) and file-manager reveal, available from menus and shortcuts
-- [ ] P1: `UXH-03` opt-in check-for-updates (no background network), `UXH-10` searchable shortcut sheet / command palette, `UXH-11` usability walkthrough and visual polish review
+- [x] P1: `UXH-10` persistent searchable shortcut/command palette (`?`, Help menu, grouped by viewing / editing / browsing / file, generated from the single registry)
+- [ ] P1: `UXH-03` opt-in check-for-updates (no background network), `UXH-11` usability walkthrough and visual polish review
 - [ ] P2: `UXH-06` deferred human-browsing features (similarity/duplicates, EXIF timeline & location, OCR text layer), `UXH-07` in-app feedback entry without telemetry
 
 ## Product positioning (2027-01-01, ADR 0005)

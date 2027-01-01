@@ -354,6 +354,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "‹ 上一页",
             Locale::En => "‹ Previous",
         },
+        "↑↓ 选择 · Enter 执行 · Esc 关闭" => match locale() {
+            Locale::Zh => "↑↓ 选择 · Enter 执行 · Esc 关闭",
+            Locale::En => "↑↓ select · Enter run · Esc close",
+        },
         "⇧D 布局 · ⇧←/→ 分割线 · A 退出" => match locale() {
             Locale::Zh => "⇧D 布局 · ⇧←/→ 分割线 · A 退出",
             Locale::En => "⇧D layout · ⇧←/→ divider · A exit",
@@ -760,6 +764,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "向左平移",
             Locale::En => "Pan left",
         },
+        "命令面板" => match locale() {
+            Locale::Zh => "命令面板",
+            Locale::En => "Command Palette",
+        },
         "回到上一个缩放" => match locale() {
             Locale::Zh => "回到上一个缩放",
             Locale::En => "Previous zoom",
@@ -1090,6 +1098,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "已隔离",
             Locale::En => "Quarantined",
         },
+        "帮助" => match locale() {
+            Locale::Zh => "帮助",
+            Locale::En => "Help",
+        },
         "平移" => match locale() {
             Locale::Zh => "平移",
             Locale::En => "Pan",
@@ -1212,6 +1224,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "快捷键 ?" => match locale() {
             Locale::Zh => "快捷键 ?",
             Locale::En => "Shortcuts ?",
+        },
+        "快捷键与命令…" => match locale() {
+            Locale::Zh => "快捷键与命令…",
+            Locale::En => "Shortcuts & Commands…",
         },
         "快速浏览" => match locale() {
             Locale::Zh => "快速浏览",
@@ -1525,6 +1541,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "提取文字",
             Locale::En => "Extract Text",
         },
+        "搜索命令或快捷键…" => match locale() {
+            Locale::Zh => "搜索命令或快捷键…",
+            Locale::En => "Search commands or shortcuts…",
+        },
         "撤销" => match locale() {
             Locale::Zh => "撤销",
             Locale::En => "Undo",
@@ -1648,6 +1668,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "旋转 {degrees}°" => match locale() {
             Locale::Zh => "旋转 {degrees}°",
             Locale::En => "Rotate {degrees}°",
+        },
+        "无匹配命令" => match locale() {
+            Locale::Zh => "无匹配命令",
+            Locale::En => "No matching commands",
         },
         "无法保存 {}：{err}" => match locale() {
             Locale::Zh => "无法保存 {}：{err}",
@@ -2160,6 +2184,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "松手关闭预览 · 短按打开原图" => match locale() {
             Locale::Zh => "松手关闭预览 · 短按打开原图",
             Locale::En => "Release to close preview · short press to open the original",
+        },
+        "查看" => match locale() {
+            Locale::Zh => "查看",
+            Locale::En => "Viewing",
         },
         "根目录" => match locale() {
             Locale::Zh => "根目录",
@@ -3549,6 +3577,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("‹ Previous" $(, $($arg)*)?),
         }
     };
+    ("↑↓ 选择 · Enter 执行 · Esc 关闭" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("↑↓ 选择 · Enter 执行 · Esc 关闭" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("↑↓ select · Enter run · Esc close" $(, $($arg)*)?),
+        }
+    };
     ("⇧D 布局 · ⇧←/→ 分割线 · A 退出" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("⇧D 布局 · ⇧←/→ 分割线 · A 退出" $(, $($arg)*)?),
@@ -4095,6 +4129,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Pan left" $(, $($arg)*)?),
         }
     };
+    ("命令面板" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("命令面板" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Command Palette" $(, $($arg)*)?),
+        }
+    };
     ("回到上一个缩放" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("回到上一个缩放" $(, $($arg)*)?),
@@ -4539,6 +4579,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Quarantined" $(, $($arg)*)?),
         }
     };
+    ("帮助" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("帮助" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Help" $(, $($arg)*)?),
+        }
+    };
     ("平移" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("平移" $(, $($arg)*)?),
@@ -4705,6 +4751,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("快捷键 ?" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Shortcuts ?" $(, $($arg)*)?),
+        }
+    };
+    ("快捷键与命令…" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("快捷键与命令…" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Shortcuts & Commands…" $(, $($arg)*)?),
         }
     };
     ("快速浏览" $(, $($arg:tt)*)?) => {
@@ -5127,6 +5179,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Extract Text" $(, $($arg)*)?),
         }
     };
+    ("搜索命令或快捷键…" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("搜索命令或快捷键…" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Search commands or shortcuts…" $(, $($arg)*)?),
+        }
+    };
     ("撤销" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("撤销" $(, $($arg)*)?),
@@ -5305,6 +5363,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("旋转 {degrees}°" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Rotate {degrees}°" $(, $($arg)*)?),
+        }
+    };
+    ("无匹配命令" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("无匹配命令" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("No matching commands" $(, $($arg)*)?),
         }
     };
     ("无法保存 {}：{err}" $(, $($arg:tt)*)?) => {
@@ -5893,6 +5957,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("松手关闭预览 · 短按打开原图" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Release to close preview · short press to open the original" $(, $($arg)*)?),
+        }
+    };
+    ("查看" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("查看" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Viewing" $(, $($arg)*)?),
         }
     };
     ("根目录" $(, $($arg:tt)*)?) => {
@@ -7334,6 +7404,10 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("{}Z 撤销", "{}Z undo"),
     ("‹ 上一页", "‹ Previous"),
     (
+        "↑↓ 选择 · Enter 执行 · Esc 关闭",
+        "↑↓ select · Enter run · Esc close",
+    ),
+    (
         "⇧D 布局 · ⇧←/→ 分割线 · A 退出",
         "⇧D layout · ⇧←/→ divider · A exit",
     ),
@@ -7502,6 +7576,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("向下平移", "Pan down"),
     ("向右平移", "Pan right"),
     ("向左平移", "Pan left"),
+    ("命令面板", "Command Palette"),
     ("回到上一个缩放", "Previous zoom"),
     ("图像", "Image"),
     ("图像信息", "Image Info"),
@@ -7645,6 +7720,7 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Cropped to {}×{} (original unchanged, can be undone)",
     ),
     ("已隔离", "Quarantined"),
+    ("帮助", "Help"),
     ("平移", "Pan"),
     ("幻灯片", "Slideshow"),
     (
@@ -7709,6 +7785,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("循环播放", "Loop"),
     ("快捷键", "Shortcuts"),
     ("快捷键 ?", "Shortcuts ?"),
+    ("快捷键与命令…", "Shortcuts & Commands…"),
     ("快速浏览", "Fast browse"),
     ("快速跨越缩放级别", "Jumps quickly across zoom levels"),
     (
@@ -7881,6 +7958,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ),
     ("排序方式", "Sort Mode"),
     ("提取文字", "Extract Text"),
+    ("搜索命令或快捷键…", "Search commands or shortcuts…"),
     ("撤销", "Undo"),
     ("撤销 {}Z", "Undo {}Z"),
     ("撤销编辑", "Undo Edit"),
@@ -7926,6 +8004,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("旋转 90°", "Rotate 90°"),
     ("旋转 R", "Rotate R"),
     ("旋转 {degrees}°", "Rotate {degrees}°"),
+    ("无匹配命令", "No matching commands"),
     ("无法保存 {}：{err}", "Could not save {}: {err}"),
     ("无法写入 {}：{err}", "Could not write {}: {err}"),
     (
@@ -8222,6 +8301,7 @@ pub const CATALOG: &[(&str, &str)] = &[
         "松手关闭预览 · 短按打开原图",
         "Release to close preview · short press to open the original",
     ),
+    ("查看", "Viewing"),
     ("根目录", "Root folder"),
     ("格式", "Format"),
     (
@@ -8668,7 +8748,7 @@ mod tests {
 
     #[test]
     fn catalog_has_both_locales_and_matching_placeholders() {
-        assert_eq!(CATALOG.len(), 669);
+        assert_eq!(CATALOG.len(), 676);
         for (zh, en) in CATALOG {
             assert!(!en.is_empty(), "empty translation for {zh}");
             assert!(

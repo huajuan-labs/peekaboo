@@ -19,6 +19,7 @@ mod browse_wall;
 mod canvas_layout;
 mod clipboard;
 mod codec_bridge;
+mod command_palette;
 mod compare;
 mod context_menu;
 mod control;

@@ -75,8 +75,6 @@ const WALL_HEADER_H: f32 = 48.0;
 /// Minimap overlay box in logical px (VIEW-02); its raster is capped at MINIMAP_MAX_EDGE.
 const MINIMAP_BOX_W: f32 = MINIMAP_MAX_EDGE as f32;
 const MINIMAP_BOX_H: f32 = 144.0;
-/// Auto-dismiss window for a `?`-requested shortcut hint (UX-06).
-const SHORTCUTS_HINT_DURATION: Duration = Duration::from_secs(8);
 /// Transient first-run shortcut hint lifetime; cleared as soon as an image opens.
 const FIRST_RUN_HINT_DURATION: Duration = Duration::from_secs(10);
 /// Grace period keeping immersive chrome reachable after the pointer leaves the top edge.
@@ -126,7 +124,8 @@ mod menu_actions {
             MenuToggleSourceTree,
             MenuAnimationToggle,
             MenuAnimationPrev,
-            MenuAnimationNext
+            MenuAnimationNext,
+            MenuOpenPalette
         ]
     );
 }
@@ -135,10 +134,10 @@ pub use menu_actions::{
     MenuActualSize, MenuAnimationNext, MenuAnimationPrev, MenuAnimationToggle, MenuClearEdits,
     MenuCloseWindow, MenuCopyColor, MenuCopyImage, MenuCopyPath, MenuCrop, MenuExportCopy, MenuFit,
     MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
-    MenuOpenSettings, MenuPrevImage, MenuPrint, MenuPrintActualSize, MenuPrintLayout, MenuQuit,
-    MenuRedact, MenuRedo, MenuRevealInFinder, MenuRotate, MenuToggleInfo, MenuToggleSlideshow,
-    MenuToggleSourceTree, MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple,
-    MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
+    MenuOpenPalette, MenuOpenSettings, MenuPrevImage, MenuPrint, MenuPrintActualSize,
+    MenuPrintLayout, MenuQuit, MenuRedact, MenuRedo, MenuRevealInFinder, MenuRotate,
+    MenuToggleInfo, MenuToggleSlideshow, MenuToggleSourceTree, MenuToggleStrip, MenuUndo,
+    MenuWorkspaceBrowse, MenuWorkspaceSimple, MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -179,12 +178,13 @@ pub(crate) fn menu_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-space", MenuAnimationToggle, None),
         KeyBinding::new("alt-left", MenuAnimationPrev, None),
         KeyBinding::new("alt-right", MenuAnimationNext, None),
+        KeyBinding::new("?", MenuOpenPalette, None),
     ]
 }
 
 /// Native menu bar layout. Index 0 is the macOS application menu; naming the last
 /// menu `"Window"` lets GPUI register it with `setWindowsMenu:` so macOS manages windows.
-fn app_menus() -> Vec<Menu> {
+pub(crate) fn app_menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Peekaboo".into(),
@@ -266,6 +266,13 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action(crate::i18n::tr("进入 / 退出全屏"), MenuFullscreen),
                 MenuItem::action(crate::i18n::tr("幻灯片播放 / 退出"), MenuToggleSlideshow),
             ],
+        },
+        Menu {
+            name: crate::i18n::tr("帮助").into(),
+            items: vec![MenuItem::action(
+                crate::i18n::tr("快捷键与命令…"),
+                MenuOpenPalette,
+            )],
         },
     ]
 }
@@ -745,6 +752,10 @@ struct ShellView {
     edit_tool: Option<EditTool>,
     /// Open right-click context menu (UXH-08).
     context_menu: Option<ContextMenuState>,
+    /// Searchable shortcut / command palette (UXH-10).
+    palette_open: bool,
+    palette_query: String,
+    palette_selected: usize,
     /// Selection rectangle in source-image pixels while dragging or awaiting Enter.
     edit_selection: Option<EditRect>,
     /// Framebuffer-space drag anchor while selecting with an edit tool.
@@ -940,6 +951,9 @@ impl ShellView {
             edit_mode: false,
             edit_tool: None,
             context_menu: None,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_selected: 0,
             edit_selection: None,
             edit_drag_start: None,
             edit_message: None,
@@ -2458,12 +2472,6 @@ impl ShellView {
             .ok();
         })
         .detach();
-    }
-
-    fn trigger_shortcuts_hint(&mut self, cx: &mut Context<Self>) {
-        self.shortcuts_hint_until = Some(Instant::now() + SHORTCUTS_HINT_DURATION);
-        self.arm_shortcuts_hint_timer(cx);
-        cx.notify();
     }
 
     fn shortcuts_hint_active(&self) -> bool {
@@ -4902,6 +4910,42 @@ impl ShellView {
                 return;
             }
         }
+        // Command palette is modal (UXH-10): arrows move selection, Enter invokes,
+        // typing narrows the query, and no viewer shortcut fires behind it.
+        if self.palette_open {
+            match event.keystroke.key.as_str() {
+                "escape" => self.close_palette(cx),
+                "enter" => self.run_palette_selection(window, cx),
+                "up" => self.move_palette_selection(-1, cx),
+                "down" => self.move_palette_selection(1, cx),
+                "tab" => {
+                    self.close_palette(cx);
+                    window.focus_next();
+                }
+                "backspace" => {
+                    self.palette_query.pop();
+                    self.palette_selected = 0;
+                    cx.notify();
+                }
+                _ => {
+                    if bare_mods
+                        && let Some(ch) = event
+                            .keystroke
+                            .key_char
+                            .as_deref()
+                            .and_then(|s| s.chars().next())
+                        && self.palette_query.chars().count()
+                            < crate::command_palette::MAX_QUERY_LEN
+                    {
+                        self.palette_query.push(ch);
+                        self.palette_selected = 0;
+                        cx.notify();
+                    }
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
         // The print layout preview is modal (PRINT-03): Esc closes it, Tab / Shift+Tab
         // traverse its controls, arrows / PageUp / PageDown flip pages and viewer
         // shortcuts never fire behind it.
@@ -5002,7 +5046,7 @@ impl ShellView {
         if bare_mods
             && (event.keystroke.key == "?" || event.keystroke.key_char.as_deref() == Some("?"))
         {
-            self.trigger_shortcuts_hint(cx);
+            self.toggle_palette(cx);
             return;
         }
         if bare_mods
@@ -6240,6 +6284,225 @@ impl ShellView {
             .border_1()
             .border_color(rgb(self.palette.border_strong))
             .children(rows);
+        div()
+            .absolute()
+            .inset_0()
+            .child(backdrop)
+            .child(panel)
+            .into_any_element()
+    }
+
+    /// Toggles the searchable shortcut/command reference (UXH-10).
+    fn toggle_palette(&mut self, cx: &mut Context<Self>) {
+        if self.print_preview.is_some() || self.settings_open {
+            return;
+        }
+        if self.palette_open {
+            self.close_palette(cx);
+            return;
+        }
+        self.palette_open = true;
+        self.palette_query.clear();
+        self.palette_selected = 0;
+        self.context_menu = None;
+        self.titlebar_overflow_open = false;
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.palette_open = false;
+            self.palette_query.clear();
+            self.palette_selected = 0;
+            cx.notify();
+        }
+    }
+
+    fn palette_rows(&self) -> Vec<crate::command_palette::PaletteEntry> {
+        crate::command_palette::filter(&crate::command_palette::entries(), &self.palette_query)
+    }
+
+    fn move_palette_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.palette_rows().len();
+        self.palette_selected = if len == 0 {
+            0
+        } else {
+            (self.palette_selected as isize + delta).rem_euclid(len as isize) as usize
+        };
+        cx.notify();
+    }
+
+    /// Invokes the selected entry through its existing `Command` or native menu action.
+    fn run_palette_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.palette_rows();
+        let Some(entry) = rows.get(self.palette_selected).copied() else {
+            return;
+        };
+        self.close_palette(cx);
+        match entry.action {
+            crate::command_palette::PaletteAction::Command(command) => {
+                self.dispatch(command, window, cx);
+            }
+            crate::command_palette::PaletteAction::Menu(factory) => {
+                window.dispatch_action(factory(), cx);
+            }
+        }
+    }
+
+    fn palette_overlay(&self, win_w: f32, win_h: f32, cx: &mut Context<Self>) -> AnyElement {
+        use crate::command_palette::PaletteGroup;
+
+        let rows = self.palette_rows();
+        let column_for = |group: PaletteGroup, cx: &mut Context<Self>| {
+            let mut column = div().flex().flex_col().gap(px(theme::SPACE_0_5)).child(
+                div()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(self.palette.text_tertiary))
+                    .child(group.label()),
+            );
+            for (index, entry) in rows
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.group == group)
+                .map(|(index, entry)| (index, *entry))
+            {
+                let selected = index == self.palette_selected;
+                column = column.child(
+                    div()
+                        .id(("palette-row", index))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .w_full()
+                        .h(px(theme::CONTROL_XL))
+                        .flex_shrink_0()
+                        .px(px(theme::SPACE_2))
+                        .rounded_sm()
+                        .bg(rgb(if selected {
+                            self.palette.bg_control_active
+                        } else {
+                            self.palette.bg_panel
+                        }))
+                        .cursor_pointer()
+                        .text_size(px(theme::TYPE_CAPTION))
+                        .text_color(rgb(self.palette.text_primary))
+                        .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                        .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                            this.palette_selected = index;
+                            this.run_palette_selection(window, cx);
+                        }))
+                        .child(entry.label.to_string())
+                        .child(
+                            div()
+                                .font_family(theme::FONT_MONO)
+                                .text_size(px(theme::TYPE_MICRO))
+                                .text_color(rgb(self.palette.text_tertiary_accessible))
+                                .child(crate::state::platform_key_label(entry.shortcut)),
+                        ),
+                );
+            }
+            column.into_any_element()
+        };
+        let left = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(column_for(PaletteGroup::Viewing, cx))
+            .child(column_for(PaletteGroup::Editing, cx));
+        let right = div()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .child(column_for(PaletteGroup::Browsing, cx))
+            .child(column_for(PaletteGroup::File, cx));
+        let (panel_w, panel_h) = (680.0_f32, 560.0_f32);
+        let backdrop = div()
+            .id("palette-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, _, cx| {
+                    this.close_palette(cx);
+                }),
+            );
+        let query = if self.palette_query.is_empty() {
+            crate::i18n::tr("搜索命令或快捷键…").to_string()
+        } else {
+            self.palette_query.clone()
+        };
+        let empty: AnyElement = if rows.is_empty() {
+            div()
+                .text_size(px(theme::TYPE_CAPTION))
+                .text_color(rgb(self.palette.text_tertiary))
+                .child(crate::i18n::tr("无匹配命令"))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        let panel = div()
+            .id("palette-panel")
+            .absolute()
+            .left(px(((win_w - panel_w) / 2.0).max(theme::SPACE_2)))
+            .top(px(((win_h - panel_h) / 2.0).max(theme::SPACE_2)))
+            .w(px(panel_w))
+            .h(px(panel_h))
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .p(px(theme::SPACE_3))
+            .rounded_md()
+            .bg(rgb(self.palette.bg_panel))
+            .border_1()
+            .border_color(rgb(self.palette.border_strong))
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(self.palette.text_primary))
+                    .child(crate::i18n::tr("命令面板")),
+            )
+            .child(
+                div()
+                    .h(px(theme::CONTROL_XL))
+                    .px(px(theme::SPACE_2))
+                    .rounded_sm()
+                    .bg(rgb(self.palette.bg_control))
+                    .border_1()
+                    .border_color(rgb(self.palette.border_subtle))
+                    .flex()
+                    .items_center()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(if self.palette_query.is_empty() {
+                        self.palette.text_tertiary_accessible
+                    } else {
+                        self.palette.text_primary
+                    }))
+                    .child(query),
+            )
+            .child(
+                div()
+                    .id("palette-list")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_row()
+                    .gap(px(theme::SPACE_4))
+                    .child(left)
+                    .child(right)
+                    .child(empty),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_MICRO))
+                    .text_color(rgb(self.palette.text_tertiary))
+                    .child(crate::i18n::tr("↑↓ 选择 · Enter 执行 · Esc 关闭")),
+            );
         div()
             .absolute()
             .inset_0()
@@ -9216,6 +9479,10 @@ impl ShellView {
     /// hint, active edit tool / pending crop, immersive fullscreen), otherwise return
     /// keyboard focus from a focused button to the canvas without quitting.
     fn dismiss_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.close_palette(cx);
+            return;
+        }
         if self.print_preview.is_some() {
             self.close_print_preview(window, cx);
             return;
@@ -10237,7 +10504,7 @@ impl ShellView {
                 crate::i18n::tr("快捷键 ?"),
                 true,
                 cx,
-                |this, _window, cx| this.trigger_shortcuts_hint(cx),
+                |this, _window, cx| this.toggle_palette(cx),
             ));
         let mode_row = div()
             .flex()
@@ -12403,6 +12670,9 @@ impl Render for ShellView {
             .on_action::<MenuToggleSlideshow>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ToggleSlideshow, window, cx);
             }))
+            .on_action::<MenuOpenPalette>(cx.listener(|this, _, _, cx| {
+                this.toggle_palette(cx);
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_drag_move::<ExternalPaths>(cx.listener(|this, _event, _window, cx| {
                 if !this.drop_active {
@@ -12441,7 +12711,11 @@ impl Render for ShellView {
         if strip_visible && !strip_position.is_vertical() {
             root = root.child(self.thumbnail_strip(cx, win_w, win_h));
         }
-        if self.context_menu.is_some() {
+        if self.palette_open {
+            self.context_menu = None;
+            self.titlebar_overflow_open = false;
+            root = root.child(self.palette_overlay(win_w, win_h, cx));
+        } else if self.context_menu.is_some() {
             self.titlebar_overflow_open = false;
             root = root.child(self.context_menu_overlay(win_w, win_h, cx));
         } else if self.titlebar_overflow_open
@@ -12873,7 +13147,7 @@ mod tests {
     #[test]
     fn system_menus_and_shortcuts_are_well_formed() {
         let menus = app_menus();
-        assert_eq!(menus.len(), 5);
+        assert_eq!(menus.len(), 6);
         assert_eq!(menus[0].name.as_ref(), "Peekaboo");
         let window_menu_title = if cfg!(target_os = "macos") {
             "Window"

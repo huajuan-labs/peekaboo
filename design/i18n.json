@@ -667,5 +667,12 @@
   "打开文件夹": "Open Folder",
   "在文件管理器中打开": "Open in File Manager",
   "复制文件夹路径": "Copy Folder Path",
-  "打开图片": "Open Image"
+  "打开图片": "Open Image",
+  "查看": "Viewing",
+  "快捷键与命令…": "Shortcuts & Commands…",
+  "搜索命令或快捷键…": "Search commands or shortcuts…",
+  "无匹配命令": "No matching commands",
+  "命令面板": "Command Palette",
+  "↑↓ 选择 · Enter 执行 · Esc 关闭": "↑↓ select · Enter run · Esc close",
+  "帮助": "Help"
 }

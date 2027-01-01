@@ -49,10 +49,10 @@ impl ContextMenuAction {
         match self {
             Self::OpenImageOrFolder => "⌘O",
             Self::OpenFolderDialog => "⇧⌘O",
-            Self::OpenContainingFolder => "⇧R",
-            Self::CopyImage => "⇧C",
-            Self::CopyPath => "⇧P",
-            Self::CopyColor => "⇧V",
+            Self::OpenContainingFolder => "⇧⌘R",
+            Self::CopyImage => "⌘C",
+            Self::CopyPath => "⇧⌘C",
+            Self::CopyColor => "⌥⌘C",
             Self::AddToCompare => "A",
             Self::ExportCopy => "E",
             Self::Print => "⌘P",
@@ -305,8 +305,11 @@ mod tests {
         let menu_specs = [
             ("secondary-o", "MenuOpen", "⌘O"),
             ("secondary-shift-o", "MenuOpenFolder", "⇧⌘O"),
-            ("secondary-shift-r", "MenuRevealInFinder", "⇧R"),
+            ("secondary-shift-r", "MenuRevealInFinder", "⇧⌘R"),
             ("secondary-p", "MenuPrint", "⌘P"),
+            ("secondary-c", "MenuCopyImage", "⌘C"),
+            ("secondary-shift-c", "MenuCopyPath", "⇧⌘C"),
+            ("secondary-alt-c", "MenuCopyColor", "⌥⌘C"),
         ];
         for action in ContextMenuAction::ALL {
             let label = action.shortcut();
