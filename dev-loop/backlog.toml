@@ -3662,6 +3662,7 @@ claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
 verified_head = "1d1fef4"
 done_at = "2027-01-01"
+commit = "8397a05"
 source = "docs/AGENT-NATIVE.md §Principles 4; docs/AGENT-EDIT.md; docs/RETOUCH.md; docs/UPSCALE.md; docs/BG-REMOVE.md; docs/adr/0004-agent-image-editing-sidecars.md §Decision 3"
 acceptance = [
   "MCP tools and CLI subcommands expose the existing GUI line-JSON protocols: retouch (erase/inpaint/text_edit), plan (crop/adjust/mosaic/redact/retouch), upscale/denoise/deblur and bgremove/cutout",
