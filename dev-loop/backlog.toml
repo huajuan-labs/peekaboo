@@ -3740,7 +3740,7 @@ title = "Streaming watch capability over MCP"
 milestone = "M2"
 area = "mcp"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "user@cubebox-"
 claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
@@ -3752,6 +3752,7 @@ acceptance = [
   "Non-streaming MCP clients continue to work unchanged and receive a clear structured error if they attempt to use the streaming surface",
 ]
 verify = ["cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+commit = "26b659d"
 
 [[requirement]]
 id = "AGENT-20"
