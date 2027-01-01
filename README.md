@@ -49,13 +49,19 @@ Most image viewers trade your RAM and patience for features you never asked for:
 
 ### Download and install (release v0.3.0)
 
-The latest public Apache-2.0 release is [`v0.3.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.3.0) on GitHub Releases — permanent assets with `SHA256SUMS-*.txt` checksum files (ad-hoc signed on macOS, unsigned elsewhere); the earlier [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) and [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) releases stay available:
+The latest public Apache-2.0 release is [`v0.3.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.3.0) on GitHub Releases — permanent assets with `SHA256SUMS-*.txt` checksum files (Developer ID signed + notarized on macOS when signing secrets are configured, ad-hoc signed otherwise; Authenticode signed on Windows under the same policy); the earlier [`v0.2.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.2.0) and [`v0.1.0`](https://github.com/huajuan-labs/peekaboo/releases/tag/v0.1.0) releases stay available:
 
 - **macOS (universal: Apple Silicon + Intel)** — [Peekaboo-macos-universal.dmg](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-macos-universal.dmg) or [Peekaboo-macos-universal.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-macos-universal.zip): drag `Peekaboo.app` into Applications. First launch: right-click → Open (or System Settings → Privacy & Security → Open Anyway).
-- **Windows x86_64** — [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-windows-x86_64.zip): unzip and run `Peekaboo\peekaboo-gui.exe`; for the SmartScreen warning choose More info → Run anyway. Includes `associate.ps1` for opt-in file associations.
+- **Windows x86_64** — [Peekaboo-windows-x86_64.zip](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-windows-x86_64.zip): unzip and run `Peekaboo\peekaboo-gui.exe`; with a signed release SmartScreen stays silent, otherwise choose More info → Run anyway. Includes `associate.ps1` for opt-in file associations.
 - **Linux x86_64** — [Peekaboo-linux-x86_64.AppImage](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-linux-x86_64.AppImage) (make executable and run) or [Peekaboo-linux-x86_64.tar.gz](https://github.com/huajuan-labs/peekaboo/releases/download/v0.3.0/Peekaboo-linux-x86_64.tar.gz) (contains `peekaboo`, `peekaboo-mcp` and `peekaboo-gui`). Built on Debian 10 with glibc ≤ 2.28.
 
-Package-manager manifests (Homebrew cask, Scoop, winget, AUR) live in `packaging/` with the v0.3.0 checksums verified in CI, but upstream submission is deferred until after 1.0. If you want rolling pre-release builds instead, the [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) workflow uploads 7-day artifacts nightly and on demand.
+Package-manager one-liners (manifests live in `packaging/` with CI-verified v0.3.0 checksums; the commands go live once the upstream submissions described in [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) merge):
+
+- **macOS** — `brew install --cask peekaboo`
+- **Windows** — `winget install HuajuanLabs.Peekaboo` or `scoop install peekaboo`
+- **Linux (AUR)** — `yay -S peekaboo-bin`
+
+If you want rolling pre-release builds instead, the [Snapshot build](https://github.com/huajuan-labs/peekaboo/actions/workflows/snapshot.yml) workflow uploads 7-day artifacts nightly and on demand.
 
 ### Build from source
 
