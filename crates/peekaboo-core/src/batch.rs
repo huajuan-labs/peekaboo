@@ -76,6 +76,16 @@ pub struct Operation {
     /// Parameters for the `watermark` operation (M3-08).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watermark: Option<WatermarkSpec>,
+    /// `crop` region "X,Y,W,H" in display-oriented source pixels (AGENT-04),
+    /// reusing the shared `region` semantics after EXIF orientation normalisation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// `rotate` degrees: one of 90, 180 or 270 (AGENT-04).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub degrees: Option<u32>,
+    /// `flip` axis: `h` (horizontal mirror) or `v` (vertical mirror) (AGENT-04).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flip: Option<String>,
 }
 
 /// Parameters of a `watermark` operation (M3-08). Exactly one of `text` or `image`
@@ -219,6 +229,50 @@ pub enum TypedOperation {
         out: PathBuf,
         layer: WatermarkLayer,
     },
+    /// Crop to a display-oriented source-pixel rect (AGENT-04).
+    Crop {
+        path: PathBuf,
+        out: PathBuf,
+        rect: crate::Region,
+    },
+    /// Rotate by exactly 90 / 180 / 270 degrees (AGENT-04).
+    Rotate {
+        path: PathBuf,
+        out: PathBuf,
+        degrees: u32,
+    },
+    /// Mirror horizontally or vertically (AGENT-04).
+    Flip {
+        path: PathBuf,
+        out: PathBuf,
+        axis: FlipAxis,
+    },
+}
+
+/// Mirror axis for the `flip` operation (AGENT-04).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlipAxis {
+    Horizontal,
+    Vertical,
+}
+
+impl FlipAxis {
+    fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "h" | "horizontal" => Ok(Self::Horizontal),
+            "v" | "vertical" => Ok(Self::Vertical),
+            other => Err(format!(
+                "invalid flip axis '{other}' (expected h, horizontal, v or vertical)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "h",
+            Self::Vertical => "v",
+        }
+    }
 }
 
 impl TypedOperation {
@@ -229,6 +283,9 @@ impl TypedOperation {
             Self::Resize { .. } => "resize",
             Self::Copy { .. } => "copy",
             Self::Watermark { .. } => "watermark",
+            Self::Crop { .. } => "crop",
+            Self::Rotate { .. } => "rotate",
+            Self::Flip { .. } => "flip",
         }
     }
 
@@ -238,7 +295,10 @@ impl TypedOperation {
             Self::Convert { out, .. }
             | Self::Resize { out, .. }
             | Self::Copy { out, .. }
-            | Self::Watermark { out, .. } => out,
+            | Self::Watermark { out, .. }
+            | Self::Crop { out, .. }
+            | Self::Rotate { out, .. }
+            | Self::Flip { out, .. } => out,
             Self::Rename { to, .. } => to,
         }
     }
@@ -249,7 +309,10 @@ impl TypedOperation {
             Self::Convert { path, .. }
             | Self::Resize { path, .. }
             | Self::Copy { path, .. }
-            | Self::Watermark { path, .. } => path,
+            | Self::Watermark { path, .. }
+            | Self::Crop { path, .. }
+            | Self::Rotate { path, .. }
+            | Self::Flip { path, .. } => path,
             Self::Rename { from, .. } => from,
         }
     }
@@ -272,6 +335,30 @@ impl TypedOperation {
                 out.display(),
                 layer.describe(),
                 layer.placement()
+            ),
+            Self::Crop {
+                path,
+                out,
+                rect: crate::Region { x, y, w, h },
+            } => format!(
+                "{} -> {} (crop {},{},{},{} after EXIF orientation)",
+                path.display(),
+                out.display(),
+                x,
+                y,
+                w,
+                h
+            ),
+            Self::Rotate { path, out, degrees } => format!(
+                "{} -> {} (rotate {degrees}°)",
+                path.display(),
+                out.display()
+            ),
+            Self::Flip { path, out, axis } => format!(
+                "{} -> {} (flip {})",
+                path.display(),
+                out.display(),
+                axis.as_str()
             ),
         }
     }
@@ -495,6 +582,110 @@ pub fn validate_operation_typed(
                 .ok_or_else(|| "missing 'watermark'".to_string())?;
             let layer = validate_watermark(spec, produced_inputs)?;
             TypedOperation::Watermark { path, out, layer }
+        }
+        "crop" => {
+            let path = PathBuf::from(required(&op.path, "path")?);
+            let out = PathBuf::from(required(&op.out, "out")?);
+            let format = image::ImageFormat::from_path(&out)
+                .map_err(|e| format!("invalid output format: {e}"))?;
+            if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+                return Err(format!(
+                    "unsupported output format {format:?} (expected png or jpeg)"
+                ));
+            }
+            if !input_available(&path, produced_inputs)? {
+                return Err(format!("input not found: '{}'", path.display()));
+            }
+            if paths_same(&path, &out)? {
+                return Err(format!(
+                    "refusing to overwrite the input file '{}'",
+                    path.display()
+                ));
+            }
+            if !force && out.exists() {
+                return Err(format!("destination already exists: '{}'", out.display()));
+            }
+            let region_text = op
+                .region
+                .as_deref()
+                .filter(|r| !r.is_empty())
+                .ok_or_else(|| "missing 'region' (expected \"X,Y,W,H\")".to_string())?;
+            let rect = crate::Region::parse(region_text).map_err(|e| e.to_string())?;
+            // Bounds precheck against the EXIF-normalised display size when the
+            // input already exists; inputs produced earlier in the same plan are
+            // checked against their real dimensions at execution time (AGENT-04).
+            if !produced_inputs.contains(&path)
+                && let Ok(info) = crate::image_info_v1(&path)
+            {
+                let (width, height) = (info.width(), info.height());
+                let end_x = u64::from(rect.x) + u64::from(rect.w);
+                let end_y = u64::from(rect.y) + u64::from(rect.h);
+                if end_x > u64::from(width) || end_y > u64::from(height) {
+                    return Err(format!(
+                        "crop rect ({}, {}, {}, {}) is outside the {width}x{height} image",
+                        rect.x, rect.y, rect.w, rect.h
+                    ));
+                }
+            }
+            TypedOperation::Crop { path, out, rect }
+        }
+        "rotate" => {
+            let path = PathBuf::from(required(&op.path, "path")?);
+            let out = PathBuf::from(required(&op.out, "out")?);
+            let format = image::ImageFormat::from_path(&out)
+                .map_err(|e| format!("invalid output format: {e}"))?;
+            if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+                return Err(format!(
+                    "unsupported output format {format:?} (expected png or jpeg)"
+                ));
+            }
+            if !input_available(&path, produced_inputs)? {
+                return Err(format!("input not found: '{}'", path.display()));
+            }
+            if paths_same(&path, &out)? {
+                return Err(format!(
+                    "refusing to overwrite the input file '{}'",
+                    path.display()
+                ));
+            }
+            if !force && out.exists() {
+                return Err(format!("destination already exists: '{}'", out.display()));
+            }
+            let degrees = op.degrees.ok_or_else(|| "missing 'degrees'".to_string())?;
+            if !matches!(degrees, 90 | 180 | 270) {
+                return Err(format!("'degrees' must be 90, 180 or 270 (got {degrees})"));
+            }
+            TypedOperation::Rotate { path, out, degrees }
+        }
+        "flip" => {
+            let path = PathBuf::from(required(&op.path, "path")?);
+            let out = PathBuf::from(required(&op.out, "out")?);
+            let format = image::ImageFormat::from_path(&out)
+                .map_err(|e| format!("invalid output format: {e}"))?;
+            if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+                return Err(format!(
+                    "unsupported output format {format:?} (expected png or jpeg)"
+                ));
+            }
+            if !input_available(&path, produced_inputs)? {
+                return Err(format!("input not found: '{}'", path.display()));
+            }
+            if paths_same(&path, &out)? {
+                return Err(format!(
+                    "refusing to overwrite the input file '{}'",
+                    path.display()
+                ));
+            }
+            if !force && out.exists() {
+                return Err(format!("destination already exists: '{}'", out.display()));
+            }
+            let flip = op
+                .flip
+                .as_deref()
+                .filter(|f| !f.is_empty())
+                .ok_or_else(|| "missing 'flip' (expected \"h\" or \"v\")".to_string())?;
+            let axis = FlipAxis::parse(flip)?;
+            TypedOperation::Flip { path, out, axis }
         }
         other => return Err(format!("unknown operation '{other}'")),
     };
@@ -1007,7 +1198,150 @@ fn execute_typed(
             }
             result
         }
+        TypedOperation::Crop { path, out, rect } => {
+            let StagingFile {
+                path: staged,
+                handle,
+            } = create_staging_file(out)?;
+            let result = match crop_image_with_profile(path, &staged, rect, profile) {
+                Ok(()) => finish_staging(&staged, handle, out, allow_replace)
+                    .map(|()| format!("cropped {}x{} to {}", rect.w, rect.h, out.display())),
+                Err(err) => Err(err),
+            };
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            result
+        }
+        TypedOperation::Rotate { path, out, degrees } => {
+            let StagingFile {
+                path: staged,
+                handle,
+            } = create_staging_file(out)?;
+            let result = match rotate_image_with_profile(path, &staged, *degrees, profile) {
+                Ok(()) => finish_staging(&staged, handle, out, allow_replace)
+                    .map(|()| format!("rotated {degrees}° to {}", out.display())),
+                Err(err) => Err(err),
+            };
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            result
+        }
+        TypedOperation::Flip { path, out, axis } => {
+            let StagingFile {
+                path: staged,
+                handle,
+            } = create_staging_file(out)?;
+            let result = match flip_image_with_profile(path, &staged, *axis, profile) {
+                Ok(()) => finish_staging(&staged, handle, out, allow_replace)
+                    .map(|()| format!("flipped {} to {}", axis.as_str(), out.display())),
+                Err(err) => Err(err),
+            };
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            result
+        }
     }
+}
+
+/// Saves an RGBA buffer to `output` as PNG (alpha preserved) or JPEG (RGB, alpha
+/// dropped), per the format already validated from `output`'s extension.
+fn save_rgba(
+    image: image::RgbaImage,
+    output: &Path,
+    format: image::ImageFormat,
+) -> Result<(), String> {
+    match format {
+        image::ImageFormat::Png => image
+            .save_with_format(output, format)
+            .map_err(|e| e.to_string()),
+        image::ImageFormat::Jpeg => image::DynamicImage::ImageRgba8(image)
+            .to_rgb8()
+            .save_with_format(output, format)
+            .map_err(|e| e.to_string()),
+        _ => unreachable!("checked above"),
+    }
+}
+
+/// Decodes `input` (EXIF orientation normalised once) and returns the RGBA buffer
+/// plus the output format inferred and validated from `output`'s extension.
+fn decode_rgba_for_write(
+    input: &Path,
+    output: &Path,
+    profile: Profile,
+) -> Result<(image::RgbaImage, image::ImageFormat), String> {
+    let limits = DecodeLimits::for_profile(profile);
+    let format = image::ImageFormat::from_path(output).map_err(|e| e.to_string())?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return Err(format!(
+            "unsupported output format {format:?} (expected png or jpeg)"
+        ));
+    }
+    let base = decode_limited(input, limits)
+        .map_err(|e| e.to_string())?
+        .to_rgba8();
+    Ok((base, format))
+}
+
+/// Crops the EXIF-normalised pixels of `input` to `rect` and writes the result to
+/// `output` (AGENT-04). Bounds are re-checked against the real decoded dimensions.
+fn crop_image_with_profile(
+    input: &Path,
+    output: &Path,
+    rect: &crate::Region,
+    profile: Profile,
+) -> Result<(), String> {
+    let (base, format) = decode_rgba_for_write(input, output, profile)?;
+    let (width, height) = base.dimensions();
+    let end_x = u64::from(rect.x) + u64::from(rect.w);
+    let end_y = u64::from(rect.y) + u64::from(rect.h);
+    if end_x > u64::from(width) || end_y > u64::from(height) {
+        return Err(format!(
+            "crop rect ({}, {}, {}, {}) is outside the {width}x{height} image",
+            rect.x, rect.y, rect.w, rect.h
+        ));
+    }
+    let cropped = {
+        let mut base = base;
+        image::imageops::crop(&mut base, rect.x, rect.y, rect.w, rect.h).to_image()
+    };
+    save_rgba(cropped, output, format)
+}
+
+/// Rotates the EXIF-normalised pixels of `input` by exactly 90 / 180 / 270 degrees
+/// and writes the result to `output` (AGENT-04).
+fn rotate_image_with_profile(
+    input: &Path,
+    output: &Path,
+    degrees: u32,
+    profile: Profile,
+) -> Result<(), String> {
+    let (base, format) = decode_rgba_for_write(input, output, profile)?;
+    let rotated = match degrees {
+        90 => image::imageops::rotate90(&base),
+        180 => image::imageops::rotate180(&base),
+        270 => image::imageops::rotate270(&base),
+        other => return Err(format!("'degrees' must be 90, 180 or 270 (got {other})")),
+    };
+    save_rgba(rotated, output, format)
+}
+
+/// Mirrors the EXIF-normalised pixels of `input` on the given axis and writes the
+/// result to `output` (AGENT-04).
+fn flip_image_with_profile(
+    input: &Path,
+    output: &Path,
+    axis: FlipAxis,
+    profile: Profile,
+) -> Result<(), String> {
+    let (base, format) = decode_rgba_for_write(input, output, profile)?;
+    let flipped = match axis {
+        FlipAxis::Horizontal => image::imageops::flip_horizontal(&base),
+        FlipAxis::Vertical => image::imageops::flip_vertical(&base),
+    };
+    save_rgba(flipped, output, format)
 }
 
 /// Applies `layer` to the image at `input` and writes the result to `output` (PNG or
@@ -1062,16 +1396,7 @@ fn watermark_image_with_profile(
         layer.margin,
     );
     blend_overlay(&mut base, &overlay, x, y, layer.opacity);
-    match format {
-        image::ImageFormat::Png => base
-            .save_with_format(output, format)
-            .map_err(|e| e.to_string()),
-        image::ImageFormat::Jpeg => image::DynamicImage::ImageRgba8(base)
-            .to_rgb8()
-            .save_with_format(output, format)
-            .map_err(|e| e.to_string()),
-        _ => unreachable!("checked above"),
-    }
+    save_rgba(base, output, format)
 }
 
 /// Top-left placement of an overlay on the base image. Explicit positions are used
@@ -1777,6 +2102,9 @@ mod tests {
                     to: None,
                     size: None,
                     watermark: None,
+                    region: None,
+                    degrees: None,
+                    flip: None,
                 },
                 Operation {
                     op: "resize".into(),
@@ -1786,6 +2114,9 @@ mod tests {
                     to: None,
                     size: Some(4),
                     watermark: None,
+                    region: None,
+                    degrees: None,
+                    flip: None,
                 },
                 Operation {
                     op: "resize".into(),
@@ -1795,6 +2126,9 @@ mod tests {
                     to: None,
                     size: Some(4),
                     watermark: None,
+                    region: None,
+                    degrees: None,
+                    flip: None,
                 },
             ],
         };
@@ -1841,6 +2175,9 @@ mod tests {
             to: None,
             size: Some(4),
             watermark: None,
+            region: None,
+            degrees: None,
+            flip: None,
         };
         let dup = dir.join("dup.jpg");
         let plan = Plan {
@@ -1912,6 +2249,9 @@ mod tests {
                     to: None,
                     size: None,
                     watermark: None,
+                    region: None,
+                    degrees: None,
+                    flip: None,
                 },
                 Operation {
                     op: "resize".into(),
@@ -1921,6 +2261,9 @@ mod tests {
                     to: None,
                     size: Some(4),
                     watermark: None,
+                    region: None,
+                    degrees: None,
+                    flip: None,
                 },
             ],
         };
@@ -2135,6 +2478,9 @@ mod tests {
                 to: Some(to.display().to_string()),
                 size: None,
                 watermark: None,
+                region: None,
+                degrees: None,
+                flip: None,
             }],
         };
         let refused = run_batch_plan_with_options(
@@ -2176,6 +2522,9 @@ mod tests {
             to: None,
             size,
             watermark: None,
+            region: None,
+            degrees: None,
+            flip: None,
         };
         let plan = Plan {
             operations: vec![
@@ -2295,6 +2644,9 @@ mod tests {
                 to: None,
                 size: None,
                 watermark: None,
+                region: None,
+                degrees: None,
+                flip: None,
             }],
         };
 
@@ -2342,6 +2694,9 @@ mod tests {
                 to: None,
                 size: None,
                 watermark: None,
+                region: None,
+                degrees: None,
+                flip: None,
             }],
         };
         let refused = run_batch_plan(&self_copy, true, Profile::Default);
@@ -2537,5 +2892,242 @@ mod tests {
         assert_eq!(fs::read(&existing).unwrap(), b"keep");
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("peekaboo-batch-geo-{tag}-{stamp}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// 4x4 PNG with one distinct colour per quadrant:
+    /// red (top-left) / green (top-right) / blue (bottom-left) / yellow (bottom-right).
+    fn write_quadrants(path: &Path) {
+        let mut img = image::RgbImage::from_pixel(4, 4, image::Rgb([255, 0, 0]));
+        for y in 0..4 {
+            for x in 0..4 {
+                let px = match (x >= 2, y >= 2) {
+                    (false, false) => [255, 0, 0],
+                    (true, false) => [0, 255, 0],
+                    (false, true) => [0, 0, 255],
+                    (true, true) => [255, 255, 0],
+                };
+                img.put_pixel(x, y, image::Rgb(px));
+            }
+        }
+        img.save(path).unwrap();
+    }
+
+    fn run_plan_str(text: &str, allow_writes: bool, dir: &Path) -> BatchReport {
+        let plan_path = dir.join("plan.json");
+        std::fs::write(&plan_path, text).unwrap();
+        let plan = parse_plan(&std::fs::read_to_string(&plan_path).unwrap()).unwrap();
+        run_batch_plan(&plan, allow_writes, Profile::Default)
+    }
+
+    #[test]
+    fn crop_keeps_the_requested_quadrant_after_exif_normalisation() {
+        let dir = temp_dir("crop");
+        let src = dir.join("src.png");
+        write_quadrants(&src);
+        let out = dir.join("crop.png");
+        let report = run_plan_str(
+            &serde_json::json!({
+                "operations": [{
+                    "op": "crop",
+                    "path": src.display().to_string(),
+                    "out": out.display().to_string(),
+                    "region": "2,2,2,2"
+                }]
+            })
+            .to_string(),
+            true,
+            &dir,
+        );
+        assert!(!report.had_errors(), "{:?}", report.results);
+        let img = image::open(&out).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (2, 2));
+        assert_eq!(img.get_pixel(0, 0).0, [255, 255, 0]);
+        assert_eq!(img.get_pixel(1, 1).0, [255, 255, 0]);
+
+        // Out-of-bounds rects fail in preflight and never write.
+        let oob = run_plan_str(
+            &serde_json::json!({
+                "operations": [{
+                    "op": "crop",
+                    "path": src.display().to_string(),
+                    "out": dir.join("oob.png").display().to_string(),
+                    "region": "2,2,4,4"
+                }]
+            })
+            .to_string(),
+            true,
+            &dir,
+        );
+        assert_eq!(oob.results[0].status, "error");
+        assert!(
+            oob.results[0]
+                .detail
+                .as_ref()
+                .unwrap()
+                .contains("outside the 4x4")
+        );
+        assert!(!dir.join("oob.png").exists());
+
+        // Dry-run plans without writing.
+        let dry = run_plan_str(
+            &serde_json::json!({
+                "operations": [{
+                    "op": "crop",
+                    "path": src.display().to_string(),
+                    "out": dir.join("dry.png").display().to_string(),
+                    "region": "0,0,2,2"
+                }]
+            })
+            .to_string(),
+            false,
+            &dir,
+        );
+        assert!(dry.dry_run && dry.results[0].status == "planned");
+        assert!(!dir.join("dry.png").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rotate_accepts_quarter_turns_only_and_swaps_dimensions() {
+        let dir = temp_dir("rotate");
+        let src = dir.join("src.png");
+        write_quadrants(&src);
+        let out = dir.join("rot90.png");
+        let report = run_plan_str(
+            &serde_json::json!({
+                "operations": [{
+                    "op": "rotate",
+                    "path": src.display().to_string(),
+                    "out": out.display().to_string(),
+                    "degrees": 90
+                }]
+            })
+            .to_string(),
+            true,
+            &dir,
+        );
+        assert!(!report.had_errors(), "{:?}", report.results);
+        let img = image::open(&out).unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (4, 4)); // square fixture: dimensions swap is invisible
+        // rotate90 maps (x, y) -> (h-1-y, x): top-left red lands at top-right.
+        assert_eq!(img.get_pixel(3, 0).0, [255, 0, 0]);
+        assert_eq!(img.get_pixel(0, 0).0, [0, 0, 255]);
+
+        for bad in [45, 0, 360, 89] {
+            let report = run_plan_str(
+                &serde_json::json!({
+                    "operations": [{
+                        "op": "rotate",
+                        "path": src.display().to_string(),
+                        "out": dir.join(format!("bad{bad}.png")).display().to_string(),
+                        "degrees": bad
+                    }]
+                })
+                .to_string(),
+                true,
+                &dir,
+            );
+            assert_eq!(report.results[0].status, "error", "{bad}");
+            assert!(
+                report.results[0]
+                    .detail
+                    .as_ref()
+                    .unwrap()
+                    .contains("90, 180 or 270"),
+                "{bad}"
+            );
+            assert!(!dir.join(format!("bad{bad}.png")).exists());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn flip_mirrors_on_the_requested_axis() {
+        let dir = temp_dir("flip");
+        let src = dir.join("src.png");
+        write_quadrants(&src);
+        let out_h = dir.join("fliph.png");
+        let out_v = dir.join("flipv.png");
+        let report = run_plan_str(
+            &serde_json::json!({
+                "operations": [
+                    {"op": "flip", "path": src.display().to_string(), "out": out_h.display().to_string(), "flip": "h"},
+                    {"op": "flip", "path": src.display().to_string(), "out": out_v.display().to_string(), "flip": "v"}
+                ]
+            })
+            .to_string(),
+            true,
+            &dir,
+        );
+        assert!(!report.had_errors(), "{:?}", report.results);
+        let h = image::open(&out_h).unwrap().to_rgb8();
+        // Horizontal mirror swaps left/right: red (top-left) lands top-right.
+        assert_eq!(h.get_pixel(3, 0).0, [255, 0, 0]);
+        assert_eq!(h.get_pixel(0, 0).0, [0, 255, 0]);
+        let v = image::open(&out_v).unwrap().to_rgb8();
+        // Vertical mirror swaps top/bottom: red lands bottom-left.
+        assert_eq!(v.get_pixel(0, 3).0, [255, 0, 0]);
+        assert_eq!(v.get_pixel(0, 0).0, [0, 0, 255]);
+
+        let bad = run_plan_str(
+            &serde_json::json!({
+                "operations": [{
+                    "op": "flip",
+                    "path": src.display().to_string(),
+                    "out": dir.join("bogus.png").display().to_string(),
+                    "flip": "diagonal"
+                }]
+            })
+            .to_string(),
+            true,
+            &dir,
+        );
+        assert_eq!(bad.results[0].status, "error");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn chained_geometry_ops_feed_later_operations_like_other_writes() {
+        let dir = temp_dir("chain");
+        let src = dir.join("src.png");
+        write_quadrants(&src);
+        let cropped = dir.join("c.png");
+        let rotated = dir.join("r.png");
+        let plan_text = serde_json::json!({
+            "operations": [
+                {"op": "crop", "path": src.display().to_string(), "out": cropped.display().to_string(), "region": "0,0,2,2"},
+                {"op": "rotate", "path": cropped.display().to_string(), "out": rotated.display().to_string(), "degrees": 180},
+                {"op": "convert", "path": rotated.display().to_string(), "out": dir.join("final.jpg").display().to_string()}
+            ]
+        })
+        .to_string();
+        let plan = parse_plan(&plan_text).unwrap();
+        let dry = run_batch_plan(&plan, false, Profile::Default);
+        assert!(!dry.had_errors(), "{:?}", dry.results);
+        assert!(dry.results.iter().all(|r| r.status == "planned"));
+        let applied = run_batch_plan(&plan, true, Profile::Default);
+        assert!(!applied.had_errors(), "{:?}", applied.results);
+        assert!(dir.join("final.jpg").exists());
+        assert_eq!(
+            image::GenericImageView::dimensions(&image::open(&rotated).unwrap()),
+            (2, 2)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

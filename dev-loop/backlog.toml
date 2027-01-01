@@ -3453,7 +3453,12 @@ title = "crop / rotate / flip batch operations"
 milestone = "M2"
 area = "core"
 priority = "P1"
-status = "open"
+status = "done"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "229305b"
+done_at = "2027-01-01"
 source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (编辑)"
 acceptance = [
   "Batch plan accepts typed crop (reusing region semantics), rotate (90/180/270) and flip (h/v) operations with preflight and atomic writes",

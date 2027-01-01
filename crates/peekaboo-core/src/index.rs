@@ -691,6 +691,9 @@ impl Index {
                 to: None,
                 size: None,
                 watermark: None,
+                region: None,
+                degrees: None,
+                flip: None,
             });
         }
         Ok(Plan { operations })
