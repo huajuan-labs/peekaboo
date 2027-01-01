@@ -139,6 +139,14 @@ pub enum Command {
     RedoEdit,
     ClearEdits,
     ExportEdited,
+    /// Copy the rendered/exported image to the OS clipboard as PNG (UXH-09).
+    CopyImage,
+    /// Copy the absolute path of the opened image to the OS clipboard (UXH-09).
+    CopyPath,
+    /// Copy the sampled source pixel as `#rrggbb` to the OS clipboard (UXH-09).
+    CopyColor,
+    /// Reveal the opened image (or focused folder) in the OS file manager (UXH-08).
+    OpenContainingFolder,
     OpenSettings,
     WorkspaceSimple,
     WorkspaceBrowse,
@@ -551,6 +559,10 @@ impl Command {
             "x" => Some(Command::ClearEdits),
             "e" => Some(Command::ExportEdited),
             "E" => Some(Command::ToggleEditMode),
+            "C" => Some(Command::CopyImage),
+            "P" => Some(Command::CopyPath),
+            "V" => Some(Command::CopyColor),
+            "R" => Some(Command::OpenContainingFolder),
             "l" => Some(Command::ToggleMagnifier),
             "o" => Some(Command::ToggleMinimap),
             "v" => Some(Command::CycleChannel),
@@ -949,6 +961,26 @@ pub fn shortcuts() -> Vec<Shortcut> {
             key: "⇧E",
             label: crate::i18n::tr("编辑模式"),
             command: Command::ToggleEditMode,
+        },
+        Shortcut {
+            key: "⇧C",
+            label: crate::i18n::tr("复制图片"),
+            command: Command::CopyImage,
+        },
+        Shortcut {
+            key: "⇧P",
+            label: crate::i18n::tr("复制路径"),
+            command: Command::CopyPath,
+        },
+        Shortcut {
+            key: "⇧V",
+            label: crate::i18n::tr("复制颜色 (#rrggbb)"),
+            command: Command::CopyColor,
+        },
+        Shortcut {
+            key: "⇧R",
+            label: crate::i18n::tr("在文件管理器中显示"),
+            command: Command::OpenContainingFolder,
         },
         Shortcut {
             key: ",",
@@ -2217,6 +2249,10 @@ impl ShellState {
         match command {
             Command::Quit
             | Command::Dismiss
+            | Command::CopyImage
+            | Command::CopyPath
+            | Command::CopyColor
+            | Command::OpenContainingFolder
             | Command::OpenSettings
             | Command::WorkspaceSimple
             | Command::WorkspaceBrowse
@@ -2420,6 +2456,10 @@ impl ShellState {
             | Command::CycleCompareMode
             | Command::CompareSplitLeft
             | Command::CompareSplitRight
+            | Command::CopyImage
+            | Command::CopyPath
+            | Command::CopyColor
+            | Command::OpenContainingFolder
             | Command::Dismiss
             | Command::ToggleSlideshow
             | Command::Quit => unreachable!("handled above"),
@@ -3497,6 +3537,10 @@ mod tests {
             Command::RedoEdit,
             Command::ClearEdits,
             Command::ExportEdited,
+            Command::CopyImage,
+            Command::CopyPath,
+            Command::CopyColor,
+            Command::OpenContainingFolder,
             Command::OpenSettings,
             Command::WorkspaceSimple,
             Command::WorkspaceBrowse,
@@ -3543,6 +3587,10 @@ mod tests {
         assert_eq!(Command::from_key("d"), Some(Command::ToggleCompareDiff));
         assert_eq!(Command::from_key("D"), Some(Command::CycleCompareMode));
         assert_eq!(Command::from_key(","), Some(Command::OpenSettings));
+        assert_eq!(Command::from_key("C"), Some(Command::CopyImage));
+        assert_eq!(Command::from_key("P"), Some(Command::CopyPath));
+        assert_eq!(Command::from_key("V"), Some(Command::CopyColor));
+        assert_eq!(Command::from_key("R"), Some(Command::OpenContainingFolder));
         assert_eq!(Command::from_key("escape"), Some(Command::Dismiss));
         assert_eq!(Command::from_key("q"), None);
     }

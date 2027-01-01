@@ -652,6 +652,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "刷新全盘图库",
             Locale::En => "Refresh Whole-Disk Library",
         },
+        "加入对比" => match locale() {
+            Locale::Zh => "加入对比",
+            Locale::En => "Add to Compare",
+        },
         "动画" => match locale() {
             Locale::Zh => "动画",
             Locale::En => "Animation",
@@ -788,6 +792,22 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "图片数",
             Locale::En => "Images",
         },
+        "图片数据不完整，无法复制" => match locale() {
+            Locale::Zh => "图片数据不完整，无法复制",
+            Locale::En => "Incomplete image data, cannot copy",
+        },
+        "图片过大，无法复制到剪贴板" => match locale() {
+            Locale::Zh => "图片过大，无法复制到剪贴板",
+            Locale::En => "Image too large to copy to clipboard",
+        },
+        "在文件管理器中打开" => match locale() {
+            Locale::Zh => "在文件管理器中打开",
+            Locale::En => "Open in File Manager",
+        },
+        "在文件管理器中显示" => match locale() {
+            Locale::Zh => "在文件管理器中显示",
+            Locale::En => "Reveal in File Manager",
+        },
         "在每张图片下方预留说明条并打印文件名；非拉丁字符在 PDF 中显示为 ?" => {
             match locale() {
                 Locale::Zh => "在每张图片下方预留说明条并打印文件名；非拉丁字符在 PDF 中显示为 ?",
@@ -830,6 +850,14 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "处理中…",
             Locale::En => "Processing…",
         },
+        "复制图片" => match locale() {
+            Locale::Zh => "复制图片",
+            Locale::En => "Copy Image",
+        },
+        "复制文件夹路径" => match locale() {
+            Locale::Zh => "复制文件夹路径",
+            Locale::En => "Copy Folder Path",
+        },
         "复制文字" => match locale() {
             Locale::Zh => "复制文字",
             Locale::En => "Copy Text",
@@ -837,6 +865,14 @@ pub fn tr(key: &'static str) -> &'static str {
         "复制构建命令" => match locale() {
             Locale::Zh => "复制构建命令",
             Locale::En => "Copy Build Command",
+        },
+        "复制路径" => match locale() {
+            Locale::Zh => "复制路径",
+            Locale::En => "Copy Path",
+        },
+        "复制颜色 (#rrggbb)" => match locale() {
+            Locale::Zh => "复制颜色 (#rrggbb)",
+            Locale::En => "Copy Colour (#rrggbb)",
         },
         "多图打印布局" => match locale() {
             Locale::Zh => "多图打印布局",
@@ -1006,9 +1042,21 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "已取消本地放大/降噪；原图和画布未改动。",
             Locale::En => "Local upscale/denoise cancelled; the original and canvas are unchanged.",
         },
+        "已复制图片到剪贴板" => match locale() {
+            Locale::Zh => "已复制图片到剪贴板",
+            Locale::En => "Image copied to clipboard",
+        },
         "已复制构建命令" => match locale() {
             Locale::Zh => "已复制构建命令",
             Locale::En => "Build command copied",
+        },
+        "已复制路径到剪贴板" => match locale() {
+            Locale::Zh => "已复制路径到剪贴板",
+            Locale::En => "Path copied to clipboard",
+        },
+        "已复制颜色到剪贴板" => match locale() {
+            Locale::Zh => "已复制颜色到剪贴板",
+            Locale::En => "Colour copied to clipboard",
         },
         "已导出 {}（{}×{}），原图未改" => match locale() {
             Locale::Zh => "已导出 {}（{}×{}），原图未改",
@@ -1305,6 +1353,10 @@ pub fn tr(key: &'static str) -> &'static str {
                 "Open another folder, or switch to \"Recursive subfolders\" in the toolbar"
             }
         },
+        "打开图片" => match locale() {
+            Locale::Zh => "打开图片",
+            Locale::En => "Open Image",
+        },
         "打开图片…" => match locale() {
             Locale::Zh => "打开图片…",
             Locale::En => "Open Image…",
@@ -1317,9 +1369,17 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "打开图片或文件夹…",
             Locale::En => "Open Image or Folder…",
         },
+        "打开所在文件夹" => match locale() {
+            Locale::Zh => "打开所在文件夹",
+            Locale::En => "Open Containing Folder",
+        },
         "打开打印预览…" => match locale() {
             Locale::Zh => "打开打印预览…",
             Locale::En => "Open Print Preview…",
+        },
+        "打开文件夹" => match locale() {
+            Locale::Zh => "打开文件夹",
+            Locale::En => "Open Folder",
         },
         "打开文件夹…" => match locale() {
             Locale::Zh => "打开文件夹…",
@@ -1632,6 +1692,14 @@ pub fn tr(key: &'static str) -> &'static str {
         "无法合成编辑结果：{err}" => match locale() {
             Locale::Zh => "无法合成编辑结果：{err}",
             Locale::En => "Could not composite the edit result: {err}",
+        },
+        "无法在文件管理器中显示：{err}" => match locale() {
+            Locale::Zh => "无法在文件管理器中显示：{err}",
+            Locale::En => "Could not reveal in file manager: {err}",
+        },
+        "无法复制图片：{err}" => match locale() {
+            Locale::Zh => "无法复制图片：{err}",
+            Locale::En => "Could not copy image: {err}",
         },
         "无法完成打印图像压缩：{err}" => match locale() {
             Locale::Zh => "无法完成打印图像压缩：{err}",
@@ -2692,6 +2760,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "请先在画面上拖拽框选要保留的区域" => match locale() {
             Locale::Zh => "请先在画面上拖拽框选要保留的区域",
             Locale::En => "First drag on the image to select the area to keep",
+        },
+        "请先移动鼠标到图片上以采样颜色" => match locale() {
+            Locale::Zh => "请先移动鼠标到图片上以采样颜色",
+            Locale::En => "Move the pointer over the image to sample a colour",
         },
         "请输入改图指令" => match locale() {
             Locale::Zh => "请输入改图指令",
@@ -3873,6 +3945,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Refresh Whole-Disk Library" $(, $($arg)*)?),
         }
     };
+    ("加入对比" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("加入对比" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Add to Compare" $(, $($arg)*)?),
+        }
+    };
     ("动画" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("动画" $(, $($arg)*)?),
@@ -4065,6 +4143,30 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Images" $(, $($arg)*)?),
         }
     };
+    ("图片数据不完整，无法复制" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("图片数据不完整，无法复制" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Incomplete image data, cannot copy" $(, $($arg)*)?),
+        }
+    };
+    ("图片过大，无法复制到剪贴板" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("图片过大，无法复制到剪贴板" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Image too large to copy to clipboard" $(, $($arg)*)?),
+        }
+    };
+    ("在文件管理器中打开" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("在文件管理器中打开" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Open in File Manager" $(, $($arg)*)?),
+        }
+    };
+    ("在文件管理器中显示" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("在文件管理器中显示" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Reveal in File Manager" $(, $($arg)*)?),
+        }
+    };
     ("在每张图片下方预留说明条并打印文件名；非拉丁字符在 PDF 中显示为 ?" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("在每张图片下方预留说明条并打印文件名；非拉丁字符在 PDF 中显示为 ?" $(, $($arg)*)?),
@@ -4113,6 +4215,18 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Processing…" $(, $($arg)*)?),
         }
     };
+    ("复制图片" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("复制图片" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Copy Image" $(, $($arg)*)?),
+        }
+    };
+    ("复制文件夹路径" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("复制文件夹路径" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Copy Folder Path" $(, $($arg)*)?),
+        }
+    };
     ("复制文字" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("复制文字" $(, $($arg)*)?),
@@ -4123,6 +4237,18 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("复制构建命令" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Copy Build Command" $(, $($arg)*)?),
+        }
+    };
+    ("复制路径" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("复制路径" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Copy Path" $(, $($arg)*)?),
+        }
+    };
+    ("复制颜色 (#rrggbb)" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("复制颜色 (#rrggbb)" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Copy Colour (#rrggbb)" $(, $($arg)*)?),
         }
     };
     ("多图打印布局" $(, $($arg:tt)*)?) => {
@@ -4341,10 +4467,28 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Local upscale/denoise cancelled; the original and canvas are unchanged." $(, $($arg)*)?),
         }
     };
+    ("已复制图片到剪贴板" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("已复制图片到剪贴板" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Image copied to clipboard" $(, $($arg)*)?),
+        }
+    };
     ("已复制构建命令" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("已复制构建命令" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Build command copied" $(, $($arg)*)?),
+        }
+    };
+    ("已复制路径到剪贴板" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("已复制路径到剪贴板" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Path copied to clipboard" $(, $($arg)*)?),
+        }
+    };
+    ("已复制颜色到剪贴板" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("已复制颜色到剪贴板" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Colour copied to clipboard" $(, $($arg)*)?),
         }
     };
     ("已导出 {}（{}×{}），原图未改" $(, $($arg:tt)*)?) => {
@@ -4761,6 +4905,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Open another folder, or switch to \"Recursive subfolders\" in the toolbar" $(, $($arg)*)?),
         }
     };
+    ("打开图片" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("打开图片" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Open Image" $(, $($arg)*)?),
+        }
+    };
     ("打开图片…" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("打开图片…" $(, $($arg)*)?),
@@ -4779,10 +4929,22 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Open Image or Folder…" $(, $($arg)*)?),
         }
     };
+    ("打开所在文件夹" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("打开所在文件夹" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Open Containing Folder" $(, $($arg)*)?),
+        }
+    };
     ("打开打印预览…" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("打开打印预览…" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Open Print Preview…" $(, $($arg)*)?),
+        }
+    };
+    ("打开文件夹" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("打开文件夹" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Open Folder" $(, $($arg)*)?),
         }
     };
     ("打开文件夹…" $(, $($arg:tt)*)?) => {
@@ -5209,6 +5371,18 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("无法合成编辑结果：{err}" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Could not composite the edit result: {err}" $(, $($arg)*)?),
+        }
+    };
+    ("无法在文件管理器中显示：{err}" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("无法在文件管理器中显示：{err}" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Could not reveal in file manager: {err}" $(, $($arg)*)?),
+        }
+    };
+    ("无法复制图片：{err}" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("无法复制图片：{err}" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Could not copy image: {err}" $(, $($arg)*)?),
         }
     };
     ("无法完成打印图像压缩：{err}" $(, $($arg:tt)*)?) => {
@@ -6531,6 +6705,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("First drag on the image to select the area to keep" $(, $($arg)*)?),
         }
     };
+    ("请先移动鼠标到图片上以采样颜色" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("请先移动鼠标到图片上以采样颜色" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Move the pointer over the image to sample a colour" $(, $($arg)*)?),
+        }
+    };
     ("请输入改图指令" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("请输入改图指令" $(, $($arg)*)?),
@@ -7276,6 +7456,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("删除", "Remove"),
     ("刷新", "Refresh"),
     ("刷新全盘图库", "Refresh Whole-Disk Library"),
+    ("加入对比", "Add to Compare"),
     ("动画", "Animation"),
     ("动画帧", "Animation frames"),
     (
@@ -7330,6 +7511,16 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("图墙工作区", "Wall Workspace"),
     ("图片数", "Images"),
     (
+        "图片数据不完整，无法复制",
+        "Incomplete image data, cannot copy",
+    ),
+    (
+        "图片过大，无法复制到剪贴板",
+        "Image too large to copy to clipboard",
+    ),
+    ("在文件管理器中打开", "Open in File Manager"),
+    ("在文件管理器中显示", "Reveal in File Manager"),
+    (
         "在每张图片下方预留说明条并打印文件名；非拉丁字符在 PDF 中显示为 ?",
         "Reserves a caption strip below each image and prints its filename; non-Latin characters appear as ? in the PDF",
     ),
@@ -7352,8 +7543,12 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("垂直翻转", "Flip vertical"),
     ("垂直镜像", "Mirror vertical"),
     ("处理中…", "Processing…"),
+    ("复制图片", "Copy Image"),
+    ("复制文件夹路径", "Copy Folder Path"),
     ("复制文字", "Copy Text"),
     ("复制构建命令", "Copy Build Command"),
+    ("复制路径", "Copy Path"),
+    ("复制颜色 (#rrggbb)", "Copy Colour (#rrggbb)"),
     ("多图打印布局", "Multi-image Print Layout"),
     ("大小", "Size"),
     ("失败", "Failed"),
@@ -7426,7 +7621,10 @@ pub const CATALOG: &[(&str, &str)] = &[
         "已取消本地放大/降噪；原图和画布未改动。",
         "Local upscale/denoise cancelled; the original and canvas are unchanged.",
     ),
+    ("已复制图片到剪贴板", "Image copied to clipboard"),
     ("已复制构建命令", "Build command copied"),
+    ("已复制路径到剪贴板", "Path copied to clipboard"),
+    ("已复制颜色到剪贴板", "Colour copied to clipboard"),
     (
         "已导出 {}（{}×{}），原图未改",
         "Exported {} ({}×{}), original unchanged",
@@ -7592,10 +7790,13 @@ pub const CATALOG: &[(&str, &str)] = &[
         "打开其他文件夹，或在工具栏切换到「递归子目录」",
         "Open another folder, or switch to \"Recursive subfolders\" in the toolbar",
     ),
+    ("打开图片", "Open Image"),
     ("打开图片…", "Open Image…"),
     ("打开图片或文件夹", "Open image or folder"),
     ("打开图片或文件夹…", "Open Image or Folder…"),
+    ("打开所在文件夹", "Open Containing Folder"),
     ("打开打印预览…", "Open Print Preview…"),
+    ("打开文件夹", "Open Folder"),
     ("打开文件夹…", "Open Folder…"),
     (
         "打开文件夹后，这里会显示其中的图片",
@@ -7754,6 +7955,11 @@ pub const CATALOG: &[(&str, &str)] = &[
         "无法合成编辑结果：{err}",
         "Could not composite the edit result: {err}",
     ),
+    (
+        "无法在文件管理器中显示：{err}",
+        "Could not reveal in file manager: {err}",
+    ),
+    ("无法复制图片：{err}", "Could not copy image: {err}"),
     (
         "无法完成打印图像压缩：{err}",
         "Could not finish compressing the print image: {err}",
@@ -8286,6 +8492,10 @@ pub const CATALOG: &[(&str, &str)] = &[
         "请先在画面上拖拽框选要保留的区域",
         "First drag on the image to select the area to keep",
     ),
+    (
+        "请先移动鼠标到图片上以采样颜色",
+        "Move the pointer over the image to sample a colour",
+    ),
     ("请输入改图指令", "Enter an edit instruction"),
     ("读取文件夹…", "Reading folder…"),
     (
@@ -8458,7 +8668,7 @@ mod tests {
 
     #[test]
     fn catalog_has_both_locales_and_matching_placeholders() {
-        assert_eq!(CATALOG.len(), 651);
+        assert_eq!(CATALOG.len(), 669);
         for (zh, en) in CATALOG {
             assert!(!en.is_empty(), "empty translation for {zh}");
             assert!(

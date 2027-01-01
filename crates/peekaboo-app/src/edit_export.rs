@@ -214,6 +214,11 @@ fn inject_jpeg_exif(jpeg: &mut Vec<u8>, tiff: &[u8]) {
     jpeg.splice(2..2, segment);
 }
 
+/// Encodes RGBA pixels as PNG without source metadata (used by the clipboard).
+pub fn encode_png_bytes(edited: &EditedImage) -> Result<Vec<u8>, String> {
+    encode_png(edited, &SourceMetadata::default())
+}
+
 fn encode_png(edited: &EditedImage, metadata: &SourceMetadata) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut encoder =

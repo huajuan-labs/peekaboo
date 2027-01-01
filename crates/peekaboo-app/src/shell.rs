@@ -41,6 +41,7 @@ use crate::browse_wall::{
 use crate::canvas_layout::CanvasLayout;
 use crate::codec_bridge;
 use crate::compare::{CompareLaunch, CompareSummary};
+use crate::context_menu::{self, ContextMenuAction, ContextMenuTarget};
 use crate::edit_export;
 use crate::frame_coalesce::{FrameCoalescer, FrameDecision, average_per_sec};
 #[cfg(target_os = "macos")]
@@ -92,6 +93,10 @@ mod menu_actions {
             MenuOpen,
             MenuOpenFolder,
             MenuExportCopy,
+            MenuCopyImage,
+            MenuCopyPath,
+            MenuCopyColor,
+            MenuRevealInFinder,
             MenuPrint,
             MenuPrintActualSize,
             MenuPrintLayout,
@@ -128,21 +133,26 @@ mod menu_actions {
 
 pub use menu_actions::{
     MenuActualSize, MenuAnimationNext, MenuAnimationPrev, MenuAnimationToggle, MenuClearEdits,
-    MenuCloseWindow, MenuCrop, MenuExportCopy, MenuFit, MenuFullscreen, MenuHide, MenuMinimize,
-    MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder, MenuOpenSettings, MenuPrevImage,
-    MenuPrint, MenuPrintActualSize, MenuPrintLayout, MenuQuit, MenuRedact, MenuRedo, MenuRotate,
-    MenuToggleInfo, MenuToggleSlideshow, MenuToggleSourceTree, MenuToggleStrip, MenuUndo,
-    MenuWorkspaceBrowse, MenuWorkspaceSimple, MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
+    MenuCloseWindow, MenuCopyColor, MenuCopyImage, MenuCopyPath, MenuCrop, MenuExportCopy, MenuFit,
+    MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
+    MenuOpenSettings, MenuPrevImage, MenuPrint, MenuPrintActualSize, MenuPrintLayout, MenuQuit,
+    MenuRedact, MenuRedo, MenuRevealInFinder, MenuRotate, MenuToggleInfo, MenuToggleSlideshow,
+    MenuToggleSourceTree, MenuToggleStrip, MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple,
+    MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
 /// these bindings and dispatches the action before `on_key_down`, so `secondary-*` combos
 /// are handled by the menu action handlers (not duplicated in `on_key_down`).
-fn menu_key_bindings() -> Vec<KeyBinding> {
+pub(crate) fn menu_key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("secondary-o", MenuOpen, None),
         KeyBinding::new("secondary-shift-o", MenuOpenFolder, None),
         KeyBinding::new("secondary-e", MenuExportCopy, None),
+        KeyBinding::new("secondary-c", MenuCopyImage, None),
+        KeyBinding::new("secondary-shift-c", MenuCopyPath, None),
+        KeyBinding::new("secondary-alt-c", MenuCopyColor, None),
+        KeyBinding::new("secondary-shift-r", MenuRevealInFinder, None),
         KeyBinding::new("secondary-p", MenuPrint, None),
         KeyBinding::new("secondary-shift-p", MenuPrintActualSize, None),
         KeyBinding::new("secondary-alt-p", MenuPrintLayout, None),
@@ -195,6 +205,10 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action(crate::i18n::tr("打开文件夹…"), MenuOpenFolder),
                 MenuItem::separator(),
                 MenuItem::action(crate::i18n::tr("导出编辑副本…"), MenuExportCopy),
+                MenuItem::action(crate::i18n::tr("复制图片"), MenuCopyImage),
+                MenuItem::action(crate::i18n::tr("复制路径"), MenuCopyPath),
+                MenuItem::action(crate::i18n::tr("复制颜色 (#rrggbb)"), MenuCopyColor),
+                MenuItem::action(crate::i18n::tr("在文件管理器中显示"), MenuRevealInFinder),
                 MenuItem::action(crate::i18n::tr("打印…"), MenuPrint),
                 MenuItem::action(crate::i18n::tr("按实际大小打印…"), MenuPrintActualSize),
                 MenuItem::action(crate::i18n::tr("打印布局…"), MenuPrintLayout),
@@ -262,6 +276,13 @@ enum EditTool {
     Crop,
     Mosaic,
     Redact(RedactColor),
+}
+
+/// Open right-click context menu and the item it was opened on (UXH-08).
+struct ContextMenuState {
+    target: ContextMenuTarget,
+    origin: (f32, f32),
+    path: Option<PathBuf>,
 }
 
 /// Upper bound for one local OCR run (Vision's first model load can take a few seconds).
@@ -722,6 +743,8 @@ struct ShellView {
     edit_mode: bool,
     /// Active editing tool (crop / mosaic drag selection).
     edit_tool: Option<EditTool>,
+    /// Open right-click context menu (UXH-08).
+    context_menu: Option<ContextMenuState>,
     /// Selection rectangle in source-image pixels while dragging or awaiting Enter.
     edit_selection: Option<EditRect>,
     /// Framebuffer-space drag anchor while selecting with an edit tool.
@@ -916,6 +939,7 @@ impl ShellView {
             last_observed_bounds: None,
             edit_mode: false,
             edit_tool: None,
+            context_menu: None,
             edit_selection: None,
             edit_drag_start: None,
             edit_message: None,
@@ -2143,6 +2167,22 @@ impl ShellView {
         }
         if command == Command::ExportEdited {
             self.export_edited(cx);
+            return;
+        }
+        if command == Command::CopyImage {
+            self.copy_image(cx);
+            return;
+        }
+        if command == Command::CopyPath {
+            self.copy_path(None, cx);
+            return;
+        }
+        if command == Command::CopyColor {
+            self.copy_color(cx);
+            return;
+        }
+        if command == Command::OpenContainingFolder {
+            self.reveal_path(None, cx);
             return;
         }
         if command == Command::ToggleFullscreen {
@@ -5092,6 +5132,16 @@ impl ShellView {
                 _ => {}
             }
         }
+        // Right-click context menu: Esc / Tab dismisses without firing viewer
+        // shortcuts behind the menu (UXH-08).
+        if self.context_menu.is_some() {
+            if event.keystroke.key == "escape" || (bare_mods && event.keystroke.key == "tab") {
+                self.close_context_menu(cx);
+                cx.stop_propagation();
+                return;
+            }
+            self.close_context_menu(cx);
+        }
         if let Some(command) = Command::from_bare_key(
             event.keystroke.key.as_str(),
             event.keystroke.key_char.as_deref(),
@@ -5516,6 +5566,7 @@ impl ShellView {
                 div().w(px(theme::CONTROL_SM)).into_any_element()
             };
             let row_path = row.path.clone();
+            let ctx_path = row.path.clone();
             items.push(
                 div()
                     .id(("tree-row", idx))
@@ -5534,6 +5585,17 @@ impl ShellView {
                     }))
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.open_context_menu(
+                                ContextMenuTarget::FolderTree,
+                                event.position,
+                                Some(ctx_path.clone()),
+                                cx,
+                            );
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
                         this.select_tree_dir(row_path.clone(), window, cx);
                     }))
@@ -6018,6 +6080,172 @@ impl ShellView {
         self.titlebar_overflow_open = false;
         self.focus_handle.focus(window);
         cx.notify();
+    }
+
+    /// Opens a native-style context menu at the window-space pointer position (UXH-08).
+    fn open_context_menu(
+        &mut self,
+        target: ContextMenuTarget,
+        position: Point<Pixels>,
+        path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = Some(ContextMenuState {
+            target,
+            origin: (position.x.to_f64() as f32, position.y.to_f64() as f32),
+            path,
+        });
+        cx.notify();
+    }
+
+    fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Runs a menu entry through the same command handlers as the menu bar and
+    /// shortcuts so GUI parity and undo semantics are preserved.
+    fn run_context_menu_action(
+        &mut self,
+        action: ContextMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self
+            .context_menu
+            .as_ref()
+            .and_then(|menu| menu.path.clone());
+        self.close_context_menu(cx);
+        match action {
+            ContextMenuAction::OpenImageOrFolder => self.open_dialog(false, cx),
+            ContextMenuAction::OpenFolderDialog => self.open_dialog(true, cx),
+            ContextMenuAction::OpenContainingFolder => self.reveal_path(target.as_deref(), cx),
+            ContextMenuAction::CopyImage => self.dispatch(Command::CopyImage, window, cx),
+            ContextMenuAction::CopyPath => self.copy_path(target.as_deref(), cx),
+            ContextMenuAction::CopyColor => self.dispatch(Command::CopyColor, window, cx),
+            ContextMenuAction::AddToCompare => match target {
+                Some(path) if path.is_file() => self.start_compare(path, cx),
+                _ => self.dispatch(Command::ToggleCompare, window, cx),
+            },
+            ContextMenuAction::ExportCopy => self.dispatch(Command::ExportEdited, window, cx),
+            ContextMenuAction::Print => self.print_current(true, cx),
+        }
+    }
+
+    /// Transparent backdrop + compact menu positioned beside the pointer, flipped at
+    /// window edges so it never covers the whole image (UXH-08).
+    fn context_menu_overlay(&self, win_w: f32, win_h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = &self.context_menu else {
+            return div().into_any_element();
+        };
+        let has_image = self.state.info.is_some();
+        let has_path = menu.path.is_some() || has_image;
+        let items = context_menu::items(menu.target, has_image, has_path);
+        let height = context_menu::menu_height(&items);
+        let (x, y) = context_menu::position(
+            menu.origin,
+            (context_menu::MENU_WIDTH, height),
+            (win_w, win_h),
+        );
+        let backdrop = div()
+            .id("context-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, _, cx| {
+                    this.close_context_menu(cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _event: &MouseDownEvent, _, cx| {
+                    this.close_context_menu(cx);
+                }),
+            );
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for (index, item) in items.iter().enumerate() {
+            if item.separator_before {
+                rows.push(
+                    div()
+                        .id(("ctx-sep", index))
+                        .h(px(context_menu::SEPARATOR_HEIGHT))
+                        .w_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .h(px(theme::DIVIDER))
+                                .w_full()
+                                .bg(rgb(self.palette.border_subtle)),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let action = item.action;
+            let label = item.label.to_string();
+            let shortcut = crate::state::platform_key_label(item.shortcut);
+            let enabled = item.enabled;
+            let mut row = div()
+                .id(("ctx-item", index))
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .h(px(context_menu::ROW_HEIGHT))
+                .flex_shrink_0()
+                .px(px(theme::SPACE_2))
+                .rounded_sm()
+                .cursor_pointer()
+                .text_size(px(theme::TYPE_CAPTION))
+                .text_color(rgb(if enabled {
+                    self.palette.text_primary
+                } else {
+                    self.palette.text_tertiary_accessible
+                }))
+                .child(label)
+                .child(
+                    div()
+                        .text_size(px(theme::TYPE_MICRO))
+                        .font_family(theme::FONT_MONO)
+                        .text_color(rgb(self.palette.text_tertiary_accessible))
+                        .child(shortcut),
+                );
+            if enabled {
+                row = row
+                    .hover(|style| style.bg(rgb(self.palette.state_hover)))
+                    .active(|style| style.bg(rgb(self.palette.state_pressed)))
+                    .on_click(cx.listener(move |this, _event: &ClickEvent, window, cx| {
+                        this.run_context_menu_action(action, window, cx);
+                    }));
+            }
+            rows.push(row.into_any_element());
+        }
+        let panel = div()
+            .id("context-menu-panel")
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(context_menu::MENU_WIDTH))
+            .p(px(context_menu::MENU_PADDING))
+            .occlude()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .bg(rgb(self.palette.bg_panel))
+            .border_1()
+            .border_color(rgb(self.palette.border_strong))
+            .children(rows);
+        div()
+            .absolute()
+            .inset_0()
+            .child(backdrop)
+            .child(panel)
+            .into_any_element()
     }
 
     fn overflow_menu_row(
@@ -8996,6 +9224,11 @@ impl ShellView {
             self.close_settings(window, cx);
             return;
         }
+        if self.context_menu.is_some() {
+            self.close_context_menu(cx);
+            self.focus_handle.focus(window);
+            return;
+        }
         if self.titlebar_overflow_open {
             self.titlebar_overflow_open = false;
             self.focus_handle.focus(window);
@@ -9373,6 +9606,120 @@ impl ShellView {
             self.strip_requested = None;
             self.strip_epoch = self.strip_epoch.wrapping_add(1);
         }
+    }
+
+    /// Copies the composed image (including active edits) to the OS clipboard as PNG
+    /// (UXH-09). Only called from an explicit user action; no file is written.
+    fn copy_image(&mut self, cx: &mut Context<Self>) {
+        let (tiles_dir, grid, ops, _source_path) = match self.state.export_edit_job() {
+            Ok(job) => job,
+            Err(err) => {
+                self.edit_message = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let edited = peekaboo_core::compose_from_tiles(
+                        &tiles_dir,
+                        grid,
+                        &ops,
+                        crate::clipboard::MAX_CLIPBOARD_IMAGE_BYTES,
+                    )
+                    .map_err(|err| crate::fmt!("无法合成编辑结果：{err}", err = err))?;
+                    crate::clipboard::clipboard_image(&edited)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.edit_message = Some(match result {
+                    Ok(image) => {
+                        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                        crate::i18n::tr("已复制图片到剪贴板").to_string()
+                    }
+                    Err(err) => crate::fmt!("无法复制图片：{err}", err = err),
+                });
+                cx.notify();
+            });
+        });
+        task.detach();
+    }
+
+    /// Copies the absolute path of `target` (or the opened image) to the clipboard.
+    fn copy_path(&mut self, target: Option<&Path>, cx: &mut Context<Self>) {
+        let path = target.map(Path::to_path_buf).or_else(|| {
+            self.state
+                .info
+                .as_ref()
+                .map(|info| PathBuf::from(&info.path))
+        });
+        let Some(path) = path else {
+            self.edit_message = Some(crate::i18n::tr("未打开图片").to_string());
+            cx.notify();
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            path.to_string_lossy().into_owned(),
+        ));
+        self.edit_message = Some(crate::i18n::tr("已复制路径到剪贴板").to_string());
+        cx.notify();
+    }
+
+    /// Samples the source pixel under the pointer (or the magnifier centre) and copies
+    /// `#rrggbb` to the clipboard. No clipboard write happens when no pixel is available.
+    fn copy_color(&mut self, cx: &mut Context<Self>) {
+        let sampled = self.last_mouse_position.and_then(|pos| {
+            let (fx, fy) = self.window_to_fb(pos, false)?;
+            let (sx, sy) = self.state.source_pixel_at_fb(
+                fx,
+                fy,
+                self.canvas_fb_w,
+                self.canvas_fb_h,
+                self.canvas_scale.max(0.01),
+            )?;
+            self.state
+                .sample_pixels(sx, sy, 1, None)
+                .and_then(|grid| grid.pixel_at(sx, sy))
+        });
+        let sampled = sampled.or_else(|| {
+            let (cx, cy) = self.magnifier_center?;
+            self.magnifier_grid.as_ref()?.pixel_at(cx, cy)
+        });
+        let Some([r, g, b, _]) = sampled else {
+            self.edit_message = Some(crate::i18n::tr("请先移动鼠标到图片上以采样颜色").to_string());
+            cx.notify();
+            return;
+        };
+        let hex = crate::clipboard::color_hex(r, g, b);
+        cx.write_to_clipboard(ClipboardItem::new_string(hex.clone()));
+        self.edit_message = Some(hex);
+        cx.notify();
+    }
+
+    /// Reveals `target` (or the opened image / folder) in the OS file manager.
+    fn reveal_path(&mut self, target: Option<&Path>, cx: &mut Context<Self>) {
+        let path = target.map(Path::to_path_buf).or_else(|| {
+            self.state
+                .info
+                .as_ref()
+                .map(|info| PathBuf::from(&info.path))
+                .or_else(|| self.state.folder().map(Path::to_path_buf))
+        });
+        let Some(path) = path else {
+            self.edit_message = Some(crate::i18n::tr("未打开图片").to_string());
+            cx.notify();
+            return;
+        };
+        let (program, args) = crate::clipboard::reveal_command(&path);
+        self.edit_message = Some(
+            match std::process::Command::new(program).args(args).spawn() {
+                Ok(_) => crate::i18n::tr("在文件管理器中显示").to_string(),
+                Err(err) => crate::fmt!("无法在文件管理器中显示：{err}", err = err),
+            },
+        );
+        cx.notify();
     }
 
     /// Canvas-local logical zoom anchor from the last pointer position, falling back
@@ -10281,6 +10628,17 @@ impl ShellView {
             .overflow_hidden()
             .bg(rgb(self.palette.bg_canvas))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let path = this
+                        .state
+                        .info
+                        .as_ref()
+                        .map(|info| PathBuf::from(&info.path));
+                    this.open_context_menu(ContextMenuTarget::Canvas, event.position, path, cx);
+                }),
+            )
             .on_scroll_wheel(cx.listener(Self::on_canvas_scroll_wheel))
             .child(self.canvas_bounds_probe(cx))
             .child(content);
@@ -11232,6 +11590,18 @@ impl ShellView {
                                 cx.notify();
                             }
                         }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                let path = this.state.strip().and_then(|strip| strip.path(index));
+                                this.open_context_menu(
+                                    ContextMenuTarget::ThumbnailStrip,
+                                    event.position,
+                                    path,
+                                    cx,
+                                );
+                            }),
+                        )
                         .child(thumb);
                     item = if vertical {
                         item.top(px(index as f32 * extent)).left(px(cross_center))
@@ -11364,6 +11734,23 @@ impl ShellView {
             .bg(rgb(self.palette.bg_panel))
             .border_color(rgb(self.palette.border_subtle))
             .p(px(theme::THUMBNAIL_PADDING))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    let path = this.state.selected_thumbnail_path().or_else(|| {
+                        this.state
+                            .info
+                            .as_ref()
+                            .map(|info| PathBuf::from(&info.path))
+                    });
+                    this.open_context_menu(
+                        ContextMenuTarget::ThumbnailStrip,
+                        event.position,
+                        path,
+                        cx,
+                    );
+                }),
+            )
             .child(label)
             .child(body)
             .child(scan_summary_el);
@@ -11912,6 +12299,18 @@ impl Render for ShellView {
             .on_action::<MenuExportCopy>(cx.listener(|this, _, window, cx| {
                 this.dispatch(Command::ExportEdited, window, cx);
             }))
+            .on_action::<MenuCopyImage>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::CopyImage, window, cx);
+            }))
+            .on_action::<MenuCopyPath>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::CopyPath, window, cx);
+            }))
+            .on_action::<MenuCopyColor>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::CopyColor, window, cx);
+            }))
+            .on_action::<MenuRevealInFinder>(cx.listener(|this, _, window, cx| {
+                this.dispatch(Command::OpenContainingFolder, window, cx);
+            }))
             .on_action::<MenuPrint>(cx.listener(|this, _, _, cx| this.print_current(true, cx)))
             .on_action::<MenuPrintActualSize>(
                 cx.listener(|this, _, _, cx| this.print_current(false, cx)),
@@ -12042,7 +12441,10 @@ impl Render for ShellView {
         if strip_visible && !strip_position.is_vertical() {
             root = root.child(self.thumbnail_strip(cx, win_w, win_h));
         }
-        if self.titlebar_overflow_open
+        if self.context_menu.is_some() {
+            self.titlebar_overflow_open = false;
+            root = root.child(self.context_menu_overlay(win_w, win_h, cx));
+        } else if self.titlebar_overflow_open
             && !self.settings_open
             && titlebar_layout(win_w).show_overflow_button
         {
