@@ -3925,7 +3925,7 @@ title = "GUI interface language layer: extract hardcoded zh strings, ship EN/ZH"
 milestone = "M2"
 area = "app"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "user@cubebox-"
 claimed_at = "2027-01-01"
 source = "Human-use review 2027-01-01; blocking for global promotion (GEO-05 audiences)"
@@ -3935,6 +3935,7 @@ acceptance = [
   "The design-token contrast/unit tests still pass for both locales' longest strings (no truncation or overflow)",
 ]
 verify = ["cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
+commit = "d786523"
 
 [[requirement]]
 id = "UXH-05"
