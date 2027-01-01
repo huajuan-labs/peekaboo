@@ -3945,7 +3945,12 @@ title = "Interactive non-destructive editing workbench: rotate/flip in export st
 milestone = "M2"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "805189e"
+commit = "805189e"
 source = "Human-use review 2027-01-01, corrected after code inspection (crop/mosaic/redact/export already exist); ADR 0005"
 acceptance = [
   "Rotate 90° steps and horizontal/vertical flip are added to EditOp and composable with existing Crop/Adjust/Mosaic/Redact in one serialisable non-destructive stack",
