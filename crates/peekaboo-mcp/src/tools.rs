@@ -717,6 +717,24 @@ pub fn catalogue() -> Vec<ToolSpec> {
             writes: true,
             destructive: false,
         },
+        ToolSpec {
+            name: "watch_events",
+            description: "Non-streaming bounded folder watch (same header-only typed events as `peekaboo watch`, AGENT-08/19): collects up to max_events created/modified/deleted events within timeout_ms and returns them as a JSON array. No daemon or listener; for continuous push use resources/subscribe with --allow-watch-stream.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "dir": { "type": "string", "description": "Existing directory to watch" },
+                    "interval_ms": { "type": "integer", "minimum": 10, "maximum": 60000, "description": "Poll interval in ms (default 200)" },
+                    "max_events": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum events to return (default 20)" },
+                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 600000, "description": "Maximum wall time in ms (default 5000)" },
+                    "once": { "type": "boolean", "description": "Emit created events for all current images and return immediately (default false)" }
+                },
+                "required": ["dir"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
     ]
 }
 
@@ -2772,6 +2790,86 @@ fn call_inner(
                 Err(err) => pack_entry_error(err),
             }
         }
+        "watch_events" => {
+            let dir_str = match arg_str(&args, "dir") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let dir = Path::new(dir_str);
+            if !dir.is_dir() {
+                return ToolResult::structured_error(
+                    "invalid_argument",
+                    format!("watch directory '{dir_str}' does not exist"),
+                );
+            }
+            let bounded =
+                |key: &str, default: u64, min: u64, max: u64| -> Result<u64, ToolResult> {
+                    match args.get(key) {
+                        None | Some(Value::Null) => Ok(default),
+                        Some(v) => match v.as_u64() {
+                            Some(n) if (min..=max).contains(&n) => Ok(n),
+                            _ => Err(ToolResult::error(format!(
+                                "invalid integer argument '{key}' ({min}..={max})"
+                            ))),
+                        },
+                    }
+                };
+            let interval_ms = match bounded("interval_ms", 200, 10, 60_000) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let max_events = match bounded("max_events", 20, 1, 1000) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let timeout_ms = match bounded("timeout_ms", 5000, 1, 600_000) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let once = match arg_bool(&args, "once") {
+                Ok(v) => v,
+                Err(e) => return ToolResult::error(e),
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+            let mut state = if once {
+                peekaboo_core::watch::WatchState::new()
+            } else {
+                match peekaboo_core::watch::baseline(dir) {
+                    Ok(state) => state,
+                    Err(e) => {
+                        return ToolResult::structured_error("invalid_argument", e.to_string());
+                    }
+                }
+            };
+            let mut events = Vec::new();
+            loop {
+                for event in peekaboo_core::watch::poll(dir, &mut state, once) {
+                    events.push(event);
+                    if events.len() as u64 >= max_events {
+                        return ToolResult::json(with_schema_version(json!({
+                            "dir": dir_str,
+                            "events": events,
+                            "emitted": events.len(),
+                            "timeout": false,
+                        })));
+                    }
+                }
+                let now = std::time::Instant::now();
+                if once || now >= deadline {
+                    break;
+                }
+                std::thread::sleep(
+                    std::time::Duration::from_millis(interval_ms)
+                        .min(deadline.saturating_duration_since(now)),
+                );
+            }
+            ToolResult::json(with_schema_version(json!({
+                "dir": dir_str,
+                "events": events,
+                "emitted": events.len(),
+                "timeout": !once,
+            })))
+        }
         _ => ToolResult::error(format!("unknown tool '{name}'")),
     }
 }
@@ -2798,7 +2896,7 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 35);
+        assert_eq!(specs.len(), 36);
         assert_eq!(specs.iter().filter(|s| s.writes).count(), 12);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
@@ -2826,7 +2924,8 @@ mod tests {
                 "measure_diff",
                 "plan_edits",
                 "pack_list",
-                "pack_status"
+                "pack_status",
+                "watch_events"
             ]
         );
         let write_names: Vec<_> = specs.iter().filter(|s| s.writes).map(|s| s.name).collect();
@@ -2849,7 +2948,7 @@ mod tests {
         );
         let list = tools_list_with_omitted(&[]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 35);
+        assert_eq!(tools.len(), 36);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -2885,13 +2984,13 @@ mod tests {
         // A quarantined sidecar pack (M4-06) is not advertised to agents.
         let list = tools_list_with_omitted(&["ocr"]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 34);
+        assert_eq!(tools.len(), 35);
         assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
 
         // Read-only tools still list ocr when no quarantine is active.
         let healthy = tools_list_with_omitted(&[]);
         let tools = healthy["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 35);
+        assert_eq!(tools.len(), 36);
         assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
 
         // AGENT-17: the AI edit packs follow the same quarantine omission rule.
@@ -2902,7 +3001,7 @@ mod tests {
             "remove_background",
         ]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 31);
+        assert_eq!(tools.len(), 32);
         for name in [
             "plan_edits",
             "retouch_image",

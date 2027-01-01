@@ -34,6 +34,7 @@ pub mod strip;
 pub mod thumb;
 pub mod view_state;
 pub mod viewport;
+pub mod watch;
 
 #[cfg(test)]
 pub(crate) mod test_support;

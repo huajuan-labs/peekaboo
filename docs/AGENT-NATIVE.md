@@ -16,7 +16,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 | Surface | Status |
 | --- | --- |
 | CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `inspect`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / hashes / groups / collections), `cache`, `measure`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 23 read-only + 12 opt-in write tools; see below |
+| MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 24 read-only + 12 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | M1/M3 — macOS, Windows and Linux (x11/wayland, M1-17) GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows, tile-based histogram sidebar, inspection toolkit (VIEW-02), measurement tools (VIEW-06) and A/B split/side-by-side comparison (VIEW-03; `peekaboo view --compare`) |
 
 ## MCP tools (M2)
@@ -65,6 +65,7 @@ base64 `data`) in `content[1]`, bounded by `--image-max-edge` (default 512 px) a
 | `pack_install` | **no** | AGENT-18: install a manifest-declared pack from an explicit local executable (`from_local`) or via `allow_download: true` (also requires host `--allow-download`); verifies SHA-256 before installing; requires `--allow-writes` |
 | `pack_run` | **no** | AGENT-18: run one manifest-declared pack one-shot with a JSON `request` object, enforcing SHA-256, `timeout_secs`, process-group cleanup and M4-06 crash quarantine; requires `--allow-writes` |
 | `pack_reset` | **no** | AGENT-18: clear the M4-06 crash-quarantine record for `name`, immediately reflected in `tools/list`, so an agent can self-heal and retry without CLI access; requires `--allow-writes` |
+| `watch_events` | yes | AGENT-19: non-streaming bounded folder watch (same header-only typed `created`/`modified`/`deleted` events as `peekaboo watch`, `event_id`, `timestamp`, `timestamp_ms`, `schema_version: 1`); `dir` required, `interval_ms` 10..=60000 (default 200), `max_events` 1..=1000 (default 20), `timeout_ms` 1..=600000 (default 5000), `once` optional; no daemon or listener |
 
 The four AGENT-17 AI edit tools share one sidecar contract: discovery is purely local
 (`PEEKABOO_AGENT_BIN` / `PEEKABOO_RETOUCH_BIN` / `PEEKABOO_UPSCALE_BIN` / `PEEKABOO_BGREMOVE_BIN`,
@@ -194,3 +195,18 @@ Because image/EXIF/histogram work starts asynchronously after the window exists 
 ## Why this matters for the product
 
 The same contract keeps the viewer honest for humans: if an agent can do it through JSON, a script can too, and nothing depends on a UI automation stack. It also keeps the core small — protocol and AI code live outside the binary that opens your images.
+
+### Streaming folder watch over MCP (AGENT-19)
+
+MCP hosts that support subscriptions can stream the same header-only typed events as
+`peekaboo watch` over the existing stdio connection — no daemon, network listener or child
+process. Start `peekaboo-mcp --allow-watch-stream` (streaming is off by default):
+
+1. `resources/list` advertises the `peekaboo://watch?dir={dir}&interval_ms=…&max_events=…&timeout_ms=…` resource template.
+2. `resources/subscribe` with that URI returns an acknowledgement (`existing` baseline count) and registers a bounded subscription (`interval_ms` 10..=60000, `max_events` 1..=1000, `timeout_ms` 1..=600000).
+3. The server pushes `notifications/resources/updated` (no `id`) with `params.event` carrying the exact `peekaboo watch` event payload, followed by a `done: true` notification with `reason: "max_events"` or `"timeout"` when the subscription ends. `resources/unsubscribe` cancels early.
+
+Standard request/response clients are unaffected: `resources/subscribe` without
+`--allow-watch-stream` returns a structured JSON-RPC error `-32000 streaming_disabled`
+pointing at the read-only `watch_events` tool, which returns the same bounded events as a
+JSON array in one response.

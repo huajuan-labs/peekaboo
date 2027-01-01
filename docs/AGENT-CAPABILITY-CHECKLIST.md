@@ -60,7 +60,7 @@ Peekaboo 的现有设计几乎完整覆盖了「看图/定位」的程序化侧�
 | 程序化校验 | 改完无法证明改对 | `compare_images`、`measure_diff`、`histogram`、`measure_stats`、Image Info Schema v1 一致性测试 | ✅ 已覆盖 | — |
 | 编辑前视觉确认 | 自然语言→像素定位偏差不该直接落盘 | MCP `batch` 无 dry-run（权限由宿主授予），CLI 有 dry-run | ⚠️ 部分覆盖 | AGENT-03 |
 | 编辑后视觉回看 | 改完模型看不到结果，闭环断在第三步 | 无 image content 回传，需落盘再读 | ❌ 关键缺口 | **AGENT-01 (P0)** |
-| 目录变更感知 | 等待外部工具产出新图的截图管道 | `watch` 发出 `event_type: created/modified/deleted`、`event_id`、`timestamp`，保持 `event: "image"` 向后兼容 | ✅ 已覆盖 | ~~AGENT-08~~ |
+| 目录变更感知 | 等待外部工具产出新图的截图管道 | `watch` 发出 `event_type: created/modified/deleted`、`event_id`、`timestamp`，保持 `event: "image"` 向后兼容；MCP 增加 `watch_events` 与 `resources/subscribe` 流式订阅（AGENT-19） | ✅ 已覆盖 | ~~AGENT-08~~ / ~~AGENT-19~~ |
 | 长任务进度 | 大批量处理无中间反馈 | 协议 `2024-11-05`、仅 tools，无 resources/prompts/progress | ⚠️ P2 | **AGENT-10 (P2)** |
 
 ---
@@ -299,6 +299,6 @@ verify = ["cargo test -p peekaboo-packs", "cargo test -p peekaboo-mcp", "python3
 |----|-------|------|------|
 | **AGENT-17** ✅ 已实现 | **P0** | GUI AI 编辑协议未暴露 | 已落地（2027-01-01）：新增共享离线协议驱动 crate `peekaboo-sidecar`；MCP 工具 `plan_edits`（只读）/ `retouch_image` / `upscale_image` / `remove_background`，CLI 子命令 `plan` / `retouch` / `upscale` / `bgremove`；沿用 GUI 校验极限（1–16 ops、bounded rects、prompt ≤ 200、timeout 120/180 s）、结构化错误（`pack_missing` / `pack_quarantined` / `pack_error` / `timeout` / `invalid_plan` / `invalid_output`）、`--allow-writes` 门控、仅写新 PNG、与 OCR 相同的 crash-loop 隔离与 `tools/list` 省略 |
 | **AGENT-18** | **P1** | MCP 缺 pack 生命周期工具 | ✅ `pack_list/status/install/run/reset` 已落地（SHA-256 校验、M4-06 隔离、tools/list 同步、自愈重试） |
-| **AGENT-19** | **P1** | MCP 缺流式 watch | 以 resources 订阅 / SSE / notifications 暴露 `watch` 的截图→agent 管道 |
+| **AGENT-19** | **P1** | MCP 缺流式 watch | ✅ `resources/subscribe` + `notifications/resources/updated` 流式推送（需 `--allow-watch-stream`），并保留 `watch_events` 非流式工具与清晰错误提示 |
 | **AGENT-20** | **P2** | MCP 缺索引/缓存管理 parity | `index_refresh/stats`、`cache_stats/purge`、`measure_diff` PNG 导出 |
 | **AGENT-21** | **P2** | MCP 协议与测试补齐 | progress / `tools/list_changed` 通知 + `crates/peekaboo-mcp/tests/` 集成测试 |

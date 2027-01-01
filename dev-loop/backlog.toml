@@ -3740,7 +3740,11 @@ title = "Streaming watch capability over MCP"
 milestone = "M2"
 area = "mcp"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "34a9176"
 source = "docs/AGENT-CAPABILITY-CHECKLIST.md §5; docs/CLI.md §watch"
 acceptance = [
   "An MCP host can subscribe to folder watch events through a supported streaming mechanism (resources with subscribe / SSE / notifications) without breaking stdio request/response clients",

@@ -3,7 +3,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::error::Error;
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 mod ai_edit;
 mod assoc;
@@ -789,24 +789,6 @@ enum CollectionsCommand {
         #[arg(long)]
         pretty: bool,
     },
-}
-
-pub(crate) fn collect_images(dir: &Path) -> Result<Vec<peekaboo_core::ImageInfo>, Box<dyn Error>> {
-    let entries = std::fs::read_dir(dir)?;
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|p| p.is_file())
-        .filter(|p| {
-            !p.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(peekaboo_core::batch::is_staging_name)
-        })
-        .collect();
-    paths.sort_by(|a, b| peekaboo_core::natural_path_compare(a, b));
-    Ok(paths
-        .iter()
-        .filter_map(|p| peekaboo_core::inspect(p).ok())
-        .collect())
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {

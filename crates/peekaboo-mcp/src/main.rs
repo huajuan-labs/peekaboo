@@ -4,6 +4,10 @@
 //! threads, no background processes, no network; long operations fail fast.
 
 use std::io::{self, BufRead, Write};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+mod watch;
 
 use peekaboo_mcp::ocr::Sidecars;
 use peekaboo_mcp::protocol::{
@@ -16,7 +20,12 @@ use serde_json::{Value, json};
 const SERVER_NAME: &str = "peekaboo-mcp";
 
 /// Handle one parsed JSON-RPC request. Returns `None` for notifications (no `id`).
-fn dispatch(request: Request, permissions: &Permissions, sidecars: &Sidecars) -> Option<Response> {
+fn dispatch(
+    request: Request,
+    permissions: &Permissions,
+    sidecars: &Sidecars,
+    watch_manager: &mut watch::WatchManager,
+) -> Option<Response> {
     let id = request.id.clone().unwrap_or(Value::Null);
     if request.jsonrpc != JSONRPC_VERSION {
         return Some(Response::err(
@@ -51,6 +60,32 @@ fn dispatch(request: Request, permissions: &Permissions, sidecars: &Sidecars) ->
         "notifications/initialized" | "notifications/cancelled" => return None,
         "ping" => Response::ok(id.clone(), json!({})),
         "tools/list" => Response::ok(id.clone(), tools_list_for_permissions(permissions)),
+        "resources/list" => Response::ok(id.clone(), watch::resources_list()),
+        "resources/subscribe" => match params.get("uri").and_then(Value::as_str) {
+            Some(uri) => match watch_manager.subscribe(uri) {
+                Ok(payload) => Response::ok(id.clone(), payload),
+                Err((code, message)) => Response::err(id.clone(), code, message),
+            },
+            None => Response::err(
+                id.clone(),
+                INVALID_PARAMS,
+                "missing 'uri' in resources/subscribe",
+            ),
+        },
+        "resources/unsubscribe" => match params.get("uri").and_then(Value::as_str) {
+            Some(uri) => {
+                let unsubscribed = watch_manager.unsubscribe(uri);
+                Response::ok(
+                    id.clone(),
+                    json!({ "unsubscribed": unsubscribed, "uri": uri }),
+                )
+            }
+            None => Response::err(
+                id.clone(),
+                INVALID_PARAMS,
+                "missing 'uri' in resources/unsubscribe",
+            ),
+        },
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str);
             match name {
@@ -76,7 +111,12 @@ fn dispatch(request: Request, permissions: &Permissions, sidecars: &Sidecars) ->
 }
 
 /// Handle one raw line: parse, dispatch, serialize. Never panics on malformed input.
-fn handle_line(line: &str, permissions: &Permissions, sidecars: &Sidecars) -> Option<String> {
+fn handle_line(
+    line: &str,
+    permissions: &Permissions,
+    sidecars: &Sidecars,
+    watch_manager: &mut watch::WatchManager,
+) -> Option<String> {
     let parsed: Request = match serde_json::from_str(line) {
         Ok(req) => req,
         Err(e) => {
@@ -86,29 +126,78 @@ fn handle_line(line: &str, permissions: &Permissions, sidecars: &Sidecars) -> Op
             );
         }
     };
-    dispatch(parsed, permissions, sidecars).map(|r| serde_json::to_string(&r).unwrap())
+    dispatch(parsed, permissions, sidecars, watch_manager)
+        .map(|r| serde_json::to_string(&r).unwrap())
 }
 
-fn serve(permissions: &Permissions, sidecars: &Sidecars) -> io::Result<()> {
-    let stdin = io::stdin();
+fn handle_line_to<W: Write>(
+    line: &str,
+    permissions: &Permissions,
+    sidecars: &Sidecars,
+    manager: &mut watch::WatchManager,
+    out: &mut W,
+) -> io::Result<()> {
+    if line.trim().is_empty() {
+        return Ok(());
+    }
+    if let Some(response) = handle_line(line, permissions, sidecars, manager) {
+        writeln!(out, "{response}")?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+fn serve(permissions: &Permissions, sidecars: &Sidecars, watch_enabled: bool) -> io::Result<()> {
+    // A single stdin reader thread feeds the main loop; all stdout writes
+    // (JSON-RPC responses and watch notifications) happen on the main thread,
+    // so lines never interleave. No daemon, no network listener, no children.
+    let (tx, rx) = mpsc::channel::<String>();
+    let reader = std::thread::spawn(move || {
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            match line {
+                Ok(line) => {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let mut manager = watch::WatchManager::new(watch_enabled);
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    loop {
+        let wait = match manager.next_tick(Instant::now()) {
+            Some(when) => when.saturating_duration_since(Instant::now()),
+            None => Duration::from_secs(3600),
+        };
+        match rx.recv_timeout(wait) {
+            Ok(line) => {
+                handle_line_to(&line, permissions, sidecars, &mut manager, &mut out)?;
+                while let Ok(line) = rx.try_recv() {
+                    handle_line_to(&line, permissions, sidecars, &mut manager, &mut out)?;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
         }
-        if let Some(response) = handle_line(&line, permissions, sidecars) {
-            writeln!(out, "{response}")?;
+        for note in manager.poll_due(Instant::now()) {
+            writeln!(out, "{}", serde_json::to_string(&note).unwrap())?;
             out.flush()?;
         }
+        if matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)) {
+            break;
+        }
     }
+    let _ = reader.join();
     Ok(())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut allow_writes = false;
     let mut allow_download = false;
+    let mut allow_watch_stream = false;
     let mut max_download_bytes = peekaboo_url::DEFAULT_MAX_DOWNLOAD_BYTES;
     let mut limits = ImageContentLimits::default();
     let mut allowed_tools: Vec<String> = Vec::new();
@@ -134,6 +223,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--allow-writes" => allow_writes = true,
             "--allow-download" => allow_download = true,
+            "--allow-watch-stream" => allow_watch_stream = true,
             "--max-download-bytes" => {
                 let value = args.next().ok_or("--max-download-bytes requires a value")?;
                 max_download_bytes = value.parse::<u64>().map_err(|_| {
@@ -163,7 +253,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             other => {
                 eprintln!(
-                    "peekaboo-mcp: unknown argument '{other}' (expected --allow-writes, --allow-tool, --scope, --allow-download, --max-download-bytes, --image-max-edge, --image-max-bytes)"
+                    "peekaboo-mcp: unknown argument '{other}' (expected --allow-writes, --allow-tool, --scope, --allow-download, --allow-watch-stream, --max-download-bytes, --image-max-edge, --image-max-bytes)"
                 );
                 std::process::exit(2);
             }
@@ -182,7 +272,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             peekaboo_url::DEFAULT_TIMEOUT,
         ));
     }
-    serve(&permissions, &Sidecars::from_env())?;
+    serve(&permissions, &Sidecars::from_env(), allow_watch_stream)?;
     Ok(())
 }
 
@@ -227,7 +317,13 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
         )
         .unwrap();
-        let resp = dispatch(req, &perms(), &Sidecars::default()).unwrap();
+        let resp = dispatch(
+            req,
+            &perms(),
+            &Sidecars::default(),
+            &mut watch::WatchManager::new(false),
+        )
+        .unwrap();
         assert_eq!(resp.id, json!(1));
         assert_eq!(
             resp.result.as_ref().unwrap()["protocolVersion"],
@@ -242,7 +338,15 @@ mod tests {
         let note: Request =
             serde_json::from_str(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
                 .unwrap();
-        assert!(dispatch(note, &perms(), &Sidecars::default()).is_none());
+        assert!(
+            dispatch(
+                note,
+                &perms(),
+                &Sidecars::default(),
+                &mut watch::WatchManager::new(false)
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -252,15 +356,17 @@ mod tests {
                 r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
                 &perms(),
                 &Sidecars::default(),
+                &mut watch::WatchManager::new(false),
             )
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
-            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 23);
+            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 24);
 
             let call = handle_line(
                 r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget","arguments":{"profile":"roomy"}}}"#,
                 &perms(),
                 &Sidecars::default(),
+                &mut watch::WatchManager::new(false),
             )
             .unwrap();
             let v: Value = serde_json::from_str(&call).unwrap();
@@ -288,17 +394,19 @@ mod tests {
                 r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
                 &perms(),
                 &Sidecars::default(),
+                &mut watch::WatchManager::new(false),
             )
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
             let tools = v["result"]["tools"].as_array().unwrap();
-            assert_eq!(tools.len(), 22);
+            assert_eq!(tools.len(), 23);
             assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{v}");
 
             let call = handle_line(
                 r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ocr","arguments":{"path":"photo.png"}}}"#,
                 &perms(),
                 &Sidecars::default(),
+                &mut watch::WatchManager::new(false),
             )
             .unwrap();
             let v: Value = serde_json::from_str(&call).unwrap();
@@ -317,7 +425,13 @@ mod tests {
 
     #[test]
     fn malformed_and_unknown_requests_return_json_rpc_errors() {
-        let bad = handle_line("not json", &perms(), &Sidecars::default()).unwrap();
+        let bad = handle_line(
+            "not json",
+            &perms(),
+            &Sidecars::default(),
+            &mut watch::WatchManager::new(false),
+        )
+        .unwrap();
         let v: Value = serde_json::from_str(&bad).unwrap();
         assert_eq!(v["error"]["code"], PARSE_ERROR);
 
@@ -325,6 +439,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":9,"method":"nope"}"#,
             &perms(),
             &Sidecars::default(),
+            &mut watch::WatchManager::new(false),
         )
         .unwrap();
         let v: Value = serde_json::from_str(&unknown).unwrap();
@@ -334,6 +449,7 @@ mod tests {
             r#"{"jsonrpc":"1.0","id":9,"method":"ping"}"#,
             &perms(),
             &Sidecars::default(),
+            &mut watch::WatchManager::new(false),
         )
         .unwrap();
         let v: Value = serde_json::from_str(&bad_version).unwrap();
@@ -343,6 +459,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":9,"method":"tools/call"}"#,
             &perms(),
             &Sidecars::default(),
+            &mut watch::WatchManager::new(false),
         )
         .unwrap();
         let v: Value = serde_json::from_str(&missing_name).unwrap();
