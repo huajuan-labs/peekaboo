@@ -3480,6 +3480,7 @@ claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
 verified_head = "441652f"
 done_at = "2027-01-01"
+commit = "79267ab"
 source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (编辑)"
 acceptance = [
   "An annotate batch operation supports rectangle, arrow, text and blur/mosaic primitives in source-pixel coordinates",
