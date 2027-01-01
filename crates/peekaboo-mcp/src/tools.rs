@@ -58,6 +58,11 @@ impl Permissions {
         self
     }
 
+    /// Whether the host enabled `--allow-download` for pack downloads.
+    pub fn download_allowed(&self) -> bool {
+        self.download_policy.allow_download()
+    }
+
     /// Restricts enabled write tools to `names` (AGENT-03); read-only tools are unaffected.
     pub fn with_write_tools(mut self, names: Vec<String>) -> Self {
         self.allowed_write_tools = Some(names);
@@ -637,6 +642,81 @@ pub fn catalogue() -> Vec<ToolSpec> {
             writes: true,
             destructive: false,
         },
+        ToolSpec {
+            name: "pack_list",
+            description: "List declared packs with installed/available/quarantine state, SHA-256 manifest pins and model weight governance (AGENT-18). Read-only; same store as CLI `peekaboo pack list`.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "root": { "type": "string", "description": "Optional pack store root (default: platform packs directory)" }
+                },
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "pack_status",
+            description: "Query one pack's status (or all packs when name is omitted), including the exact quarantine reason and install/digest state. Read-only; use pack_reset to clear a quarantine after fixing the backend.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Pack name to inspect (omit to list all)" },
+                    "root": { "type": "string", "description": "Optional pack store root (default: platform packs directory)" }
+                },
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "pack_install",
+            description: "Install a manifest-declared pack after SHA-256 verification, either from an explicit local executable (`from_local`) or by opting into HTTPS download (`allow_download: true`, additionally requires the host --allow-download flag). Requires --allow-writes; never auto-downloads.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Declared pack name in packs.json" },
+                    "from_local": { "type": "string", "description": "Path to a locally built executable to verify and install" },
+                    "allow_download": { "type": "boolean", "description": "Explicit opt-in to download the manifest's https URL (default false)" },
+                    "root": { "type": "string", "description": "Optional pack store root (default: platform packs directory)" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            writes: true,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "pack_run",
+            description: "Run a manifest-declared pack one-shot with a JSON request object, enforcing SHA-256, timeout_secs, M4-06 crash quarantine and process-group cleanup. Requires --allow-writes (and --allow-tool for scoped tool access).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Declared pack name in packs.json" },
+                    "request": { "type": "object", "description": "Single JSON request object passed as one stdin line to the pack" },
+                    "root": { "type": "string", "description": "Optional pack store root (default: platform packs directory)" }
+                },
+                "required": ["name", "request"],
+                "additionalProperties": false
+            }),
+            writes: true,
+            destructive: true,
+        },
+        ToolSpec {
+            name: "pack_reset",
+            description: "Clear the M4-06 crash-quarantine record for a pack so it can be retried (does not modify pack binaries or the manifest). Reflected immediately in tools/list. Requires --allow-writes.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Pack name whose quarantine record should be cleared" },
+                    "root": { "type": "string", "description": "Optional pack store root (default: platform packs directory)" }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+            writes: true,
+            destructive: false,
+        },
     ]
 }
 
@@ -908,6 +988,49 @@ fn core_error(err: &(dyn std::error::Error + 'static)) -> ToolResult {
     } else {
         ToolResult::error(err.to_string())
     }
+}
+
+fn pack_root_arg(args: &Value) -> Result<PathBuf, ToolResult> {
+    if let Some(text) = args
+        .get("root")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(PathBuf::from(text));
+    }
+    peekaboo_sidecar::packs_root().ok_or_else(|| {
+        ToolResult::structured_error(
+            "pack_error",
+            "cannot determine pack store root; pass 'root' or set PEEKABOO_PACKS_DIR",
+        )
+    })
+}
+
+fn pack_entry_error(err: peekaboo_sidecar::packstore::EntryError) -> ToolResult {
+    ToolResult::structured_error(err.code, err.message)
+}
+
+fn pack_status_value(root: &Path, name: &str) -> Result<Value, ToolResult> {
+    let packs = peekaboo_sidecar::packstore::list_packs(root)
+        .map_err(|e| ToolResult::structured_error("invalid_argument", e))?;
+    let mut entry = packs
+        .into_iter()
+        .find(|pack| pack["name"] == name)
+        .ok_or_else(|| {
+            ToolResult::structured_error(
+                "pack_not_found",
+                format!("pack '{name}' is not declared in packs.json"),
+            )
+        })?;
+    let quarantined = entry["quarantined"].as_bool().unwrap_or(false);
+    let reason = entry["reason"].clone();
+    if let Some(object) = entry.as_object_mut() {
+        object.insert(
+            "quarantine_reason".to_string(),
+            if quarantined { reason } else { Value::Null },
+        );
+    }
+    Ok(entry)
 }
 
 fn with_schema_version(mut value: Value) -> Value {
@@ -2490,6 +2613,165 @@ fn call_inner(
                 Err(e) => core_error(e.as_ref()),
             }
         }
+        "pack_list" => {
+            let root = match pack_root_arg(&args) {
+                Ok(root) => root,
+                Err(e) => return e,
+            };
+            match peekaboo_sidecar::packstore::list_packs(&root) {
+                Ok(packs) => ToolResult::json(with_schema_version(json!({ "packs": packs }))),
+                Err(e) => ToolResult::structured_error("invalid_argument", e),
+            }
+        }
+        "pack_status" => {
+            let root = match pack_root_arg(&args) {
+                Ok(root) => root,
+                Err(e) => return e,
+            };
+            if let Ok(name) = arg_str(&args, "name") {
+                return match pack_status_value(&root, name) {
+                    Ok(entry) => ToolResult::json(with_schema_version(entry)),
+                    Err(e) => e,
+                };
+            }
+            let packs = match peekaboo_sidecar::packstore::list_packs(&root) {
+                Ok(packs) => packs,
+                Err(e) => return ToolResult::structured_error("invalid_argument", e),
+            };
+            let packs: Vec<Value> = packs
+                .into_iter()
+                .map(|mut pack| {
+                    let quarantined = pack["quarantined"].as_bool().unwrap_or(false);
+                    let reason = pack["reason"].clone();
+                    if let Some(object) = pack.as_object_mut() {
+                        object.insert(
+                            "quarantine_reason".to_string(),
+                            if quarantined { reason } else { Value::Null },
+                        );
+                    }
+                    pack
+                })
+                .collect();
+            ToolResult::json(with_schema_version(json!({ "packs": packs })))
+        }
+        "pack_install" => {
+            let root = match pack_root_arg(&args) {
+                Ok(root) => root,
+                Err(e) => return e,
+            };
+            if let Err(e) =
+                check_write_scope(permissions, &json!({ "dir": root.display().to_string() }))
+            {
+                return e;
+            }
+            let name = match arg_str(&args, "name") {
+                Ok(name) => name,
+                Err(e) => return ToolResult::error(e),
+            };
+            let allow_download = match arg_bool(&args, "allow_download") {
+                Ok(b) => b,
+                Err(e) => return ToolResult::error(e),
+            };
+            let from_local = match args.get("from_local") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) if !text.is_empty() => Some(text.as_str()),
+                Some(_) => return ToolResult::error("invalid string argument 'from_local'"),
+            };
+            let result = match (from_local, allow_download) {
+                (Some(source), false) => {
+                    if let Err(e) = check_write_scope(permissions, &json!({ "path": source })) {
+                        return e;
+                    }
+                    peekaboo_sidecar::packstore::install_local(&root, name, Path::new(source))
+                }
+                (None, true) => {
+                    if !permissions.download_allowed() {
+                        return ToolResult::structured_error(
+                            "write_denied",
+                            "pack downloads require the host --allow-download flag in addition to 'allow_download: true'",
+                        );
+                    }
+                    peekaboo_sidecar::packstore::install_download(&root, name)
+                }
+                (Some(_), true) => {
+                    return ToolResult::structured_error(
+                        "invalid_argument",
+                        "pass either 'from_local' or 'allow_download: true', not both",
+                    );
+                }
+                (None, false) => {
+                    return ToolResult::structured_error(
+                        "invalid_argument",
+                        "pack_install requires 'from_local' or explicit 'allow_download: true'",
+                    );
+                }
+            };
+            match result {
+                Ok(installed) => ToolResult::json(with_schema_version(installed)),
+                Err(err) => pack_entry_error(err),
+            }
+        }
+        "pack_run" => {
+            let root = match pack_root_arg(&args) {
+                Ok(root) => root,
+                Err(e) => return e,
+            };
+            if let Err(e) =
+                check_write_scope(permissions, &json!({ "dir": root.display().to_string() }))
+            {
+                return e;
+            }
+            let name = match arg_str(&args, "name") {
+                Ok(name) => name,
+                Err(e) => return ToolResult::error(e),
+            };
+            let request = match args.get("request") {
+                Some(Value::Object(_)) => args.get("request").unwrap(),
+                _ => return ToolResult::error("missing or invalid object argument 'request'"),
+            };
+            // The pack's declared output path (if any) must stay inside --scope.
+            for key in ["out", "output"] {
+                if let Some(text) = request.get(key).and_then(Value::as_str)
+                    && let Err(e) = check_write_scope(permissions, &json!({ "out": text }))
+                {
+                    return e;
+                }
+            }
+            match peekaboo_sidecar::packstore::run_pack(&root, name, request) {
+                Ok((version, reply)) => ToolResult::json(with_schema_version(json!({
+                    "pack": name,
+                    "version": version,
+                    "reply": reply,
+                }))),
+                Err(err) => pack_entry_error(err),
+            }
+        }
+        "pack_reset" => {
+            let root = match pack_root_arg(&args) {
+                Ok(root) => root,
+                Err(e) => return e,
+            };
+            if let Err(e) =
+                check_write_scope(permissions, &json!({ "dir": root.display().to_string() }))
+            {
+                return e;
+            }
+            let name = match arg_str(&args, "name") {
+                Ok(name) => name,
+                Err(e) => return ToolResult::error(e),
+            };
+            match peekaboo_sidecar::packstore::reset_quarantine(&root, name) {
+                Ok(reset) => match pack_status_value(&root, name) {
+                    Ok(entry) => ToolResult::json(with_schema_version(json!({
+                        "pack": name,
+                        "quarantine_reset": reset,
+                        "status": entry,
+                    }))),
+                    Err(e) => e,
+                },
+                Err(err) => pack_entry_error(err),
+            }
+        }
         _ => ToolResult::error(format!("unknown tool '{name}'")),
     }
 }
@@ -2516,8 +2798,8 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 30);
-        assert_eq!(specs.iter().filter(|s| s.writes).count(), 9);
+        assert_eq!(specs.len(), 35);
+        assert_eq!(specs.iter().filter(|s| s.writes).count(), 12);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
             read_only,
@@ -2542,7 +2824,9 @@ mod tests {
                 "measure_palette",
                 "measure_stats",
                 "measure_diff",
-                "plan_edits"
+                "plan_edits",
+                "pack_list",
+                "pack_status"
             ]
         );
         let write_names: Vec<_> = specs.iter().filter(|s| s.writes).map(|s| s.name).collect();
@@ -2557,12 +2841,15 @@ mod tests {
                 "collection_export",
                 "retouch_image",
                 "upscale_image",
-                "remove_background"
+                "remove_background",
+                "pack_install",
+                "pack_run",
+                "pack_reset"
             ]
         );
         let list = tools_list_with_omitted(&[]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 35);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -2577,10 +2864,13 @@ mod tests {
                     | "retouch_image"
                     | "upscale_image"
                     | "remove_background"
+                    | "pack_install"
+                    | "pack_run"
+                    | "pack_reset"
             );
             let destructive = matches!(
                 name,
-                "thumbnail" | "convert" | "rename" | "batch" | "collection_export"
+                "thumbnail" | "convert" | "rename" | "batch" | "collection_export" | "pack_run"
             );
             assert_eq!(tool["annotations"]["readOnlyHint"], !is_write, "{tool}");
             assert_eq!(
@@ -2595,13 +2885,13 @@ mod tests {
         // A quarantined sidecar pack (M4-06) is not advertised to agents.
         let list = tools_list_with_omitted(&["ocr"]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 29);
+        assert_eq!(tools.len(), 34);
         assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
 
         // Read-only tools still list ocr when no quarantine is active.
         let healthy = tools_list_with_omitted(&[]);
         let tools = healthy["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 30);
+        assert_eq!(tools.len(), 35);
         assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
 
         // AGENT-17: the AI edit packs follow the same quarantine omission rule.
@@ -2612,7 +2902,7 @@ mod tests {
             "remove_background",
         ]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 31);
         for name in [
             "plan_edits",
             "retouch_image",

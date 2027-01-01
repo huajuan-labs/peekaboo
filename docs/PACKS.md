@@ -173,6 +173,22 @@ reported consistently: CLI `peekaboo pack status bgremove`, MCP `sidecar_status`
 GUI sidebar all resolve the same detection order (env → newest pack → `PATH`) and the same
 quarantine file. See [REMBG.md](REMBG.md) for weight provisioning, contracts and errors.
 
+## MCP pack lifecycle tools (AGENT-18)
+
+Agents can self-service the entire pack lifecycle without CLI access: `pack_list` /
+`pack_status` (read-only, including `quarantine_reason`), `pack_install` (`from_local` or
+explicit `allow_download: true` **plus** host `--allow-download`), `pack_run` and `pack_reset`.
+All three write tools are omitted from `tools/list` and refused with `write_denied` unless the
+host enables `--allow-writes` / `--allow-tool`; `--scope` constrains pack store roots, local
+install sources and declared output paths. The implementation lives in `peekaboo-sidecar::packstore`
+because `peekaboo-mcp` cannot depend on `peekaboo-packs` (M4-04): it reads the same
+`packs.json` schema, verifies the same SHA-256 pins, enforces `timeout_secs` with process-group
+cleanup, and writes/reads the same `<packs-root>/quarantine/<pack>.json` records as M4-06. When a
+pack is quarantined, `pack_run` returns `pack_quarantined`, its MCP tools disappear from
+`tools/list`, `pack_status` exposes the exact reason, and `pack_reset` clears the record so
+`tools/list` and subsequent calls recover immediately. See
+`crates/peekaboo-mcp/tests/pack_lifecycle.rs` for a real stdio end-to-end test.
+
 ## Sidecar protocol
 
 A sidecar reads one JSON object per line on stdin and writes one JSON object per line

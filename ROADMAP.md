@@ -170,7 +170,8 @@ Deterministic-core + open-source-sidecar direction recorded in [ADR 0004](docs/a
 ## GUI parity and MCP surface completeness (2027-01-01)
 
 - [x] P0: `AGENT-17` expose existing GUI local AI edit protocols (`retouch` / `agent plan` / `upscale` / `bgremove`) to CLI and MCP — shipped as MCP tools `plan_edits` (read-only) / `retouch_image` / `upscale_image` / `remove_background` and CLI subcommands `plan` / `retouch` / `upscale` / `bgremove` over a shared offline `peekaboo-sidecar` protocol driver with GUI-parity validation, structured errors, `--allow-writes` gating, output-to-new-PNG-only and OCR-style crash-loop quarantine
-- [ ] P1: `AGENT-18` MCP pack lifecycle tools, `AGENT-19` streaming watch over MCP
+- [x] P1: `AGENT-18` MCP pack lifecycle tools
+- [ ] P1: `AGENT-19` streaming watch over MCP
 - [ ] P2: `AGENT-20` MCP index/cache/measure-diff export parity, `AGENT-21` MCP protocol currency and integration tests
 
 ## Generative engine optimization (2027-01-01)

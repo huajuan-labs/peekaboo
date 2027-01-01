@@ -3720,7 +3720,11 @@ title = "MCP pack lifecycle tools for agent self-service"
 milestone = "M2"
 area = "mcp"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "52e4a65"
 source = "docs/AGENT-CAPABILITY-CHECKLIST.md §5; PACKS.md"
 acceptance = [
   "MCP exposes pack_list, pack_status, pack_install (explicit local path or --allow-download), pack_run and pack_reset behind appropriate write opt-in",

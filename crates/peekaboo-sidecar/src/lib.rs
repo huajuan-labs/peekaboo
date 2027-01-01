@@ -21,6 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+pub mod packstore;
+
 /// One local AI sidecar protocol (pack name, executable and discovery env var).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SidecarSpec {

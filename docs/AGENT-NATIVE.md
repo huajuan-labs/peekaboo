@@ -16,7 +16,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 | Surface | Status |
 | --- | --- |
 | CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `inspect`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / hashes / groups / collections), `cache`, `measure`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 21 read-only + 9 opt-in write tools; see below |
+| MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 23 read-only + 12 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | M1/M3 — macOS, Windows and Linux (x11/wayland, M1-17) GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows, tile-based histogram sidebar, inspection toolkit (VIEW-02), measurement tools (VIEW-06) and A/B split/side-by-side comparison (VIEW-03; `peekaboo view --compare`) |
 
 ## MCP tools (M2)
@@ -60,6 +60,11 @@ base64 `data`) in `content[1]`, bounded by `--image-max-edge` (default 512 px) a
 | `retouch_image` | **no** | AGENT-17: run the optional local AI retouch backend ([RETOUCH.md](RETOUCH.md) line-JSON protocol) for `mode` = `erase` / `inpaint` / `text_edit` with `prompt` (≤ 200 chars), optional `rect` and `mask`; writes a **new** PNG only (default `<stem>-retouch.png`, existing files refused, the source is never overwritten), gated by `--allow-writes`, quarantined and omitted from `tools/list` like `ocr`; `return_image: true` appends a bounded base64 PNG block for visual verification |
 | `upscale_image` | **no** | AGENT-17: run the optional local enhance backend ([UPSCALE.md](UPSCALE.md) line-JSON protocol) for `mode` = `denoise` / `upscale` (1..=4x) / `deblur`; writes a **new** PNG only, gated by `--allow-writes`, quarantined like `ocr`, `return_image` supported |
 | `remove_background` | **no** | AGENT-17: run the optional local background-removal backend ([BG-REMOVE.md](BG-REMOVE.md) line-JSON protocol) with `background` = `transparent` (default) / `white` / `black`; writes a **new** PNG only, gated by `--allow-writes`, quarantined like `ocr`, `return_image` supported |
+| `pack_list` | yes | AGENT-18: list declared packs with installed / available / quarantined state, SHA-256 manifest pins and weight governance (`model_id`, `weight_license`, `commercial_use`); same store as `peekaboo pack list` |
+| `pack_status` | yes | AGENT-18: inspect one pack (or all), including `quarantine_reason`, install and digest state — the read-only query an agent uses after receiving `pack_quarantined` |
+| `pack_install` | **no** | AGENT-18: install a manifest-declared pack from an explicit local executable (`from_local`) or via `allow_download: true` (also requires host `--allow-download`); verifies SHA-256 before installing; requires `--allow-writes` |
+| `pack_run` | **no** | AGENT-18: run one manifest-declared pack one-shot with a JSON `request` object, enforcing SHA-256, `timeout_secs`, process-group cleanup and M4-06 crash quarantine; requires `--allow-writes` |
+| `pack_reset` | **no** | AGENT-18: clear the M4-06 crash-quarantine record for `name`, immediately reflected in `tools/list`, so an agent can self-heal and retry without CLI access; requires `--allow-writes` |
 
 The four AGENT-17 AI edit tools share one sidecar contract: discovery is purely local
 (`PEEKABOO_AGENT_BIN` / `PEEKABOO_RETOUCH_BIN` / `PEEKABOO_UPSCALE_BIN` / `PEEKABOO_BGREMOVE_BIN`,

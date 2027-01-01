@@ -3903,6 +3903,7 @@ dependencies = [
 name = "peekaboo-sidecar"
 version = "0.3.0"
 dependencies = [
+ "libc",
  "peekaboo-core",
  "serde_json",
 ]

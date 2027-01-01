@@ -9,3 +9,4 @@ description = "Shared offline line-JSON sidecar protocol driver for the GUI AI e
 [dependencies]
 peekaboo-core.workspace = true
 serde_json.workspace = true
+libc = "0.2"
