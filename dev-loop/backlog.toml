@@ -3437,6 +3437,7 @@ claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
 verified_head = "28f62df"
 done_at = "2027-01-01"
+commit = "1d644ba"
 notes = "AGENT-03: --allow-tool and --scope on MCP (tools/list filtered, traversal/out-of-scope refused with write_denied) and --scope on CLI write targets"
 source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (编辑); docs/AGENT-NATIVE.md §Protocol rules"
 acceptance = [
