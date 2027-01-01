@@ -28,11 +28,12 @@ impl Default for ImageContentLimits {
     }
 }
 
-/// Host-granted write permission and image-content bounds. Disabled by default; no hidden
-/// background activity.
+/// Host-granted write permission, image-content bounds and opt-in URL download policy.
+/// Disabled by default; no hidden background activity.
 pub struct Permissions {
     allow_writes: AtomicBool,
     image_limits: ImageContentLimits,
+    download_policy: peekaboo_url::DownloadPolicy,
 }
 
 impl Permissions {
@@ -44,7 +45,13 @@ impl Permissions {
         Self {
             allow_writes: AtomicBool::new(allow_writes),
             image_limits,
+            download_policy: peekaboo_url::DownloadPolicy::default(),
         }
+    }
+
+    pub fn with_download_policy(mut self, download_policy: peekaboo_url::DownloadPolicy) -> Self {
+        self.download_policy = download_policy;
+        self
     }
 
     pub fn allow_writes(&self) -> bool {
@@ -53,6 +60,10 @@ impl Permissions {
 
     pub fn image_limits(&self) -> ImageContentLimits {
         self.image_limits
+    }
+
+    pub fn download_policy(&self) -> peekaboo_url::DownloadPolicy {
+        self.download_policy
     }
 }
 
@@ -749,11 +760,30 @@ pub fn call(
     permissions: &Permissions,
     sidecars: &Sidecars,
 ) -> ToolResult {
-    let routed = match peekaboo_codecs::prepare_mcp_args(arguments) {
+    let mut downloads: Vec<peekaboo_url::TempDownload> = Vec::new();
+    let mut resolved_args = arguments.cloned();
+    if let Some(obj) = resolved_args.as_mut().and_then(Value::as_object_mut) {
+        for key in ["path", "a", "b", "from"] {
+            if let Some(value) = obj.get_mut(key)
+                && let Some(url) = value.as_str()
+            {
+                match peekaboo_url::resolve_arg(url, &permissions.download_policy()) {
+                    Ok(Some(temp)) => {
+                        *value = json!(temp.path().display().to_string());
+                        downloads.push(temp);
+                    }
+                    Ok(None) => {}
+                    Err(err) => return ToolResult::structured_error(err.code(), err.to_string()),
+                }
+            }
+        }
+    }
+    let routed = match peekaboo_codecs::prepare_mcp_args(resolved_args.as_ref()) {
         Ok(routed) => routed,
         Err(err) => return ToolResult::error(err.to_string()),
     };
     let mut result = call_inner(name, routed.as_ref(), permissions, sidecars);
+    drop(downloads);
     for content in &mut result.content {
         if let Ok(mut value) = serde_json::from_str::<Value>(&content.text) {
             peekaboo_codecs::restore_value(&mut value);
@@ -2785,5 +2815,22 @@ mod tests {
         );
         assert!(denied.is_error);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn url_argument_returns_structured_unsupported_input_without_download() {
+        let result = read_only_call(
+            "image_info",
+            Some(&json!({"path": "https://example.com/a.png"})),
+        );
+        assert!(result.is_error);
+        let payload: Value = serde_json::from_str(&result.content[0].text).unwrap();
+        assert_eq!(payload["error"]["code"], "unsupported_input");
+        assert!(
+            payload["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("--allow-download")
+        );
     }
 }

@@ -95,6 +95,9 @@ fn classify(err: &(dyn Error + 'static)) -> (&'static str, String, Option<&'stat
     if let Some(codec) = err.downcast_ref::<peekaboo_codecs::CodecHostError>() {
         return (codec.code(), codec.to_string(), None);
     }
+    if let Some(url) = err.downcast_ref::<peekaboo_url::UrlInputError>() {
+        return (url.code(), url.to_string(), None);
+    }
     if let Some(measure) = err.downcast_ref::<peekaboo_core::MeasureError>() {
         return (measure.code(), measure.to_string(), None);
     }
@@ -1252,9 +1255,86 @@ fn print_error(err: &(dyn Error + 'static)) {
     );
 }
 
+/// Downloaded temporary inputs stay alive for the lifetime of the CLI process.
+static DOWNLOADS: std::sync::Mutex<Vec<peekaboo_url::TempDownload>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Consumes host-level `--allow-download` / `--max-download-bytes` and rewrites http(s) URL
+/// arguments into bounded temporary files before any tool operates on them (AGENT-02).
+fn resolve_url_args(
+    raw: &[std::ffi::OsString],
+) -> Result<Vec<std::ffi::OsString>, peekaboo_url::UrlInputError> {
+    use peekaboo_url::{DownloadPolicy, resolve_arg};
+    let mut allow = false;
+    let mut max_bytes = peekaboo_url::DEFAULT_MAX_DOWNLOAD_BYTES;
+    let mut out = Vec::with_capacity(raw.len());
+    // `peekaboo pack run ... --allow-download` already uses this flag for sidecar packs;
+    // leave it intact for pack subcommands so URL input does not hijack pack semantics.
+    let is_pack_command = raw
+        .iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy())
+        .find(|text| !text.starts_with('-'))
+        .map(|text| text == "pack")
+        .unwrap_or(false);
+    let mut iter = raw.iter();
+    while let Some(arg) = iter.next() {
+        let text = arg.to_string_lossy();
+        if text == "--allow-download" && !is_pack_command {
+            allow = true;
+            continue;
+        }
+        if text == "--max-download-bytes" {
+            let value = iter
+                .next()
+                .ok_or_else(|| {
+                    peekaboo_url::UrlInputError::Invalid(
+                        "--max-download-bytes requires a positive integer".into(),
+                    )
+                })?
+                .to_string_lossy();
+            max_bytes = value.parse::<u64>().map_err(|_| {
+                peekaboo_url::UrlInputError::Invalid(format!(
+                    "invalid --max-download-bytes '{value}'"
+                ))
+            })?;
+            continue;
+        }
+        if let Some(value) = text.strip_prefix("--max-download-bytes=") {
+            max_bytes = value.parse::<u64>().map_err(|_| {
+                peekaboo_url::UrlInputError::Invalid(format!(
+                    "invalid --max-download-bytes '{value}'"
+                ))
+            })?;
+            continue;
+        }
+        let policy = if allow {
+            DownloadPolicy::opt_in(max_bytes, peekaboo_url::DEFAULT_TIMEOUT)
+        } else {
+            DownloadPolicy::default()
+        };
+        match resolve_arg(&text, &policy)? {
+            Some(temp) => {
+                let path = temp.path().to_path_buf();
+                DOWNLOADS.lock().unwrap().push(temp);
+                out.push(std::ffi::OsString::from(path));
+            }
+            None => out.push(arg.clone()),
+        }
+    }
+    Ok(out)
+}
+
 fn main() {
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let args = match peekaboo_codecs::prepare_cli_args(&raw) {
+    let resolved = match resolve_url_args(&raw) {
+        Ok(args) => args,
+        Err(err) => {
+            print_error(&err);
+            std::process::exit(1);
+        }
+    };
+    let args = match peekaboo_codecs::prepare_cli_args(&resolved) {
         Ok(args) => args,
         Err(err) => {
             print_error(&err);
@@ -1314,5 +1394,26 @@ mod tests {
         let (code, msg, _) = classify(&*quota_err);
         assert_eq!(code, "limit_error");
         assert!(msg.contains("profile total"), "{msg}");
+    }
+
+    #[test]
+    fn url_argument_requires_explicit_allow_download() {
+        let os = |s: &str| std::ffi::OsString::from(s);
+        let args = [os("peekaboo"), os("info"), os("https://example.com/a.png")];
+        let err = resolve_url_args(&args).unwrap_err();
+        assert_eq!(err.code(), "unsupported_input");
+        assert!(err.to_string().contains("--allow-download"));
+        // Local paths pass through untouched with the host flags stripped.
+        let local = [
+            os("peekaboo"),
+            os("--allow-download"),
+            os("--max-download-bytes=1024"),
+            os("info"),
+            os("/tmp/a.png"),
+        ];
+        assert_eq!(
+            resolve_url_args(&local).unwrap(),
+            vec![os("peekaboo"), os("info"), os("/tmp/a.png")]
+        );
     }
 }

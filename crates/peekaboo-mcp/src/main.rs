@@ -108,6 +108,8 @@ fn serve(permissions: &Permissions, sidecars: &Sidecars) -> io::Result<()> {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut allow_writes = false;
+    let mut allow_download = false;
+    let mut max_download_bytes = peekaboo_url::DEFAULT_MAX_DOWNLOAD_BYTES;
     let mut limits = ImageContentLimits::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -117,6 +119,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--allow-writes" => allow_writes = true,
+            "--allow-download" => allow_download = true,
+            "--max-download-bytes" => {
+                let value = args.next().ok_or("--max-download-bytes requires a value")?;
+                max_download_bytes = value.parse::<u64>().map_err(|_| {
+                    format!("invalid --max-download-bytes '{value}' (expected a positive integer)")
+                })?;
+                if max_download_bytes == 0 {
+                    return Err("--max-download-bytes must be >= 1".into());
+                }
+            }
             "--image-max-edge" => {
                 let value = args.next().ok_or("--image-max-edge requires a value")?;
                 limits.max_edge = value.parse::<u32>().map_err(|_| {
@@ -137,16 +149,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             other => {
                 eprintln!(
-                    "peekaboo-mcp: unknown argument '{other}' (expected --allow-writes, --image-max-edge, --image-max-bytes)"
+                    "peekaboo-mcp: unknown argument '{other}' (expected --allow-writes, --allow-download, --max-download-bytes, --image-max-edge, --image-max-bytes)"
                 );
                 std::process::exit(2);
             }
         }
     }
-    serve(
-        &Permissions::with_limits(allow_writes, limits),
-        &Sidecars::from_env(),
-    )?;
+    let mut permissions = Permissions::with_limits(allow_writes, limits);
+    if allow_download {
+        permissions = permissions.with_download_policy(peekaboo_url::DownloadPolicy::opt_in(
+            max_download_bytes,
+            peekaboo_url::DEFAULT_TIMEOUT,
+        ));
+    }
+    serve(&permissions, &Sidecars::from_env())?;
     Ok(())
 }
 

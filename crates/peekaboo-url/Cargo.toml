@@ -1,0 +1,10 @@
+[package]
+name = "peekaboo-url"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Explicit opt-in HTTP(S) URL input for Peekaboo host adapters"
+
+[dependencies]
+ureq = "2.12"

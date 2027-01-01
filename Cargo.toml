@@ -42,6 +42,7 @@ png = "0.18"
 memmap2 = "0.9"
 peekaboo-core = { path = "crates/peekaboo-core" }
 peekaboo-codecs = { path = "crates/peekaboo-codecs" }
+peekaboo-url = { path = "crates/peekaboo-url" }
 peekaboo-packs = { path = "crates/peekaboo-packs" }
 
 [profile.release]

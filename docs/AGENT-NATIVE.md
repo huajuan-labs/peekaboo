@@ -8,7 +8,7 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 2. **Read-only by default.** Any write operation requires an explicit opt-in (`--allow-writes` on the CLI and MCP server), never overwrites the input file, and a denied write returns a structured error rather than a silent no-op.
 3. **No pixel decode unless asked.** Metadata commands read headers only, so an agent can inspect thousands of files cheaply.
 4. **GUI parity.** Every capability added to the GUI must have a CLI/JSON equivalent.
-5. **No network in the core.** No telemetry, no update checks, no background service.
+5. **No network in the core.** No telemetry, no update checks, no background service. `peekaboo-core` stays network-free; a host may explicitly opt in to URL input with `--allow-download` on the CLI or MCP server (bounded temporary download, AGENT-02), or download first and pass a local path.
 6. **AI features are sidecars.** OCR, upscaling and similar packs are separate processes, never linked into the core binary; bundled packs are installed explicitly from local builds with no automatic download or update check, and a manifest `url` pack is fetched only with explicit `--allow-download`. Sidecars are killed after idle. See [PACKS.md](PACKS.md) for the M4-04 lifecycle (SHA-256 verification, `--allow-writes` / `--allow-download`, no telemetry or update checks).
 
 ## Surfaces

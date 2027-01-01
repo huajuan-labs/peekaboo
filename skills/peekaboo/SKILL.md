@@ -49,7 +49,8 @@ Peekaboo exposes the same capabilities through two machine-readable surfaces: a 
    exit code 1 in the CLI) — never a silent no-op.
 2. **Never overwrite the input file.** `thumb`, `convert` and `rename` all refuse to clobber the
    source, even when the output path points at it directly or via a symlink.
-3. **No pixel decode unless asked.** `info` and `image_info` read headers only; `list_images`
+3. **Local inputs by default.** Pass local paths; `peekaboo-core` never uses the network. If the host has an image URL, download it locally first and pass the path. A host that explicitly authorises URL fetching may pass `--allow-download` (`--max-download-bytes` bounds the temporary file); without it a URL fails with structured `unsupported_input` and no network call.
+4. **No pixel decode unless asked.** `info` and `image_info` read headers only; `list_images`
    skips unreadable entries. Decoding honours `DecodeLimits` (max dimension 32,768 px, buffer cap
    from the memory profile), so crafted headers and decompression bombs fail cleanly.
 4. **stdout is JSON, stderr is structured error JSON.** On failure stdout stays empty and stderr

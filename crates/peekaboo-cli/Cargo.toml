@@ -18,6 +18,7 @@ clap.workspace = true
 image.workspace = true
 peekaboo-core.workspace = true
 peekaboo-codecs.workspace = true
+peekaboo-url.workspace = true
 peekaboo-packs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
