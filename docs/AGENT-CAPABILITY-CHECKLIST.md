@@ -26,9 +26,9 @@ Peekaboo 的现有设计几乎完整覆盖了「看图/定位」的程序化侧�
 | 结构化元数据 | ICC/P3/HDR、透明通道、位深、EXIF 方向看图像素看不出来 | `info` / `exif` / `formats` 全部 header-only，Image Info Schema v1 统一 CLI/MCP/索引/GUI | ✅ 已覆盖 | — |
 | 大图低开销 | 50–100MP 解码可能 OOM/超时 | 有界 tile 缓存、streaming 解码、lean/default/roomy 预算，v0.3.0 50MP 240MB | ✅ 已覆盖 | — |
 | 程序化真值 | 模型目测颜色、数量、文字易幻觉 | `pick_color`、`inspect` 像素网格、`histogram`、`measure_palette/stats` | ✅ 已覆盖 | — |
-| 缩略图/区域视觉回传 | 整图塞上下文 token 膨胀；缩略糊掉小字；缺 zoom→crop→重看的主动视觉循环 | `thumbnail` 仅写 PNG 文件；MCP 工具全部只返回 JSON text，无 `image content` | ❌ 关键缺口 | **AGENT-01 (P0)** |
+| 缩略图/区域视觉回传 | 整图塞上下文 token 膨胀；缩略糊掉小字；缺 zoom→crop→重看的主动视觉循环 | `view_image`（只读，无需 `--allow-writes`、不落盘）直接返回 MCP `image` 块 + JSON 元数据，支持 `region`、`max_edge`/`max_bytes` 上限与 `jpeg`/`png`；`thumbnail`/`convert` 支持 `return_image`（2027-01-01 落地） | ✅ 已覆盖 | — |
 | 远程图像输入 | agent 常拿到 URL，core 无网络 | 仅本地路径；by design 无网络/无遥测 | ⚠️ 需宿主绕行 | **AGENT-02 (P0)** |
-| 多图对比 | 并排看容易漏细节 | `compare_images` 有 `changed_bbox` + `measure_diff`；缺视觉并排回传 | ⚠️ 部分覆盖 | AGENT-01 |
+| 多图对比 | 并排看容易漏细节 | `compare_images` 有 `changed_bbox` + `measure_diff`；`view_image` 可分别查看 A/B 并局部放大，并排合成图回传未内建 | ⚠️ 部分覆盖 | 后续视觉对比增强（未单列） |
 | 动图多帧 | 多帧 GIF/WebP 无法逐帧查看 | `info` 报告 `frames {count, loop}`，无逐帧导出 | ⚠️ P2 | AGENT-09 |
 
 ### ② 定位（Grounding）
@@ -59,7 +59,7 @@ Peekaboo 的现有设计几乎完整覆盖了「看图/定位」的程序化侧�
 |--------|-----------------|--------------|------|---------|
 | 程序化校验 | 改完无法证明改对 | `compare_images`、`measure_diff`、`histogram`、`measure_stats`、Image Info Schema v1 一致性测试 | ✅ 已覆盖 | — |
 | 编辑前视觉确认 | 自然语言→像素定位偏差不该直接落盘 | MCP `batch` 无 dry-run（权限由宿主授予），CLI 有 dry-run | ⚠️ 部分覆盖 | AGENT-03 |
-| 编辑后视觉回看 | 改完模型看不到结果，闭环断在第三步 | 无 image content 回传，需落盘再读 | ❌ 关键缺口 | **AGENT-01 (P0)** |
+| 编辑后视觉回看 | 改完模型看不到结果，闭环断在第三步 | `thumbnail`/`convert` 传 `return_image: true`（需 `--allow-writes`）在同一响应返回结果图像 `image` 块；`view_image` 亦可回看任意输出路径 | ✅ 已覆盖 | — |
 | 目录变更感知 | 等待外部工具产出新图的截图管道 | `watch` 仅发出"新文件"事件 | ⚠️ 事件类型窄 | **AGENT-08 (P1)** |
 | 长任务进度 | 大批量处理无中间反馈 | 协议 `2024-11-05`、仅 tools，无 resources/prompts/progress | ⚠️ P2 | **AGENT-10 (P2)** |
 
@@ -69,7 +69,7 @@ Peekaboo 的现有设计几乎完整覆盖了「看图/定位」的程序化侧�
 
 | ID | 优先级 | 四段归属 | 缺口 | 现状 | agent 影响 | 建议做法 |
 |----|-------|---------|------|------|-----------|---------|
-| **AGENT-01** | **P0** | 看图 / 验证 | 视觉回传 | MCP 全部只返回 JSON text，`thumbnail` 只落盘 | 多模态 agent 无法直接看图或回看编辑结果；无文件系统宿主被硬阻断 | 支持 MCP `image content`（base64）返回缩略图/区域裁剪/编辑前后对比，并受写权限与大小上限约束 |
+| **AGENT-01** | **P0** | 看图 / 验证 | 视觉回传 | ✅ 已实现（2027-01-01）：只读 `view_image` 返回 `image` 块（支持 `region`/`max_edge`/`max_bytes`），`thumbnail`/`convert` 支持 `return_image`（仍需 `--allow-writes`） | 多模态 agent 可直接看图与回看编辑结果 | 已落地；并排视觉对比合成图留作后续增强 |
 | **AGENT-02** | **P0** | 看图 | URL 输入 | 只吃本地路径，core 无网络（by design） | agent 拿到的常是 URL，只能靠宿主绕行 | 新增显式 `--allow-download` 的 fetch 入口；或在 SKILL.md 明确约定由宿主下载后传路径 |
 | **AGENT-03** | **P0** | 编辑 | 写权限粒度 | `--allow-writes` 服务级全局开关 | 宿主无法做最小授权 | 按工具/按目录 scope（如 `--scope <DIR>`），配合 MCP annotations 动态暴露工具集 |
 | **AGENT-04** | **P1** | 编辑 | crop / rotate / flip | batch 仅 convert/rename/resize/copy/watermark | 裁剪、纠正是最高频图片操作 | 复用已有 `region` 参数，作为 batch 计划的新操作类型加入 |

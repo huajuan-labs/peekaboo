@@ -194,7 +194,7 @@ mod tests {
             )
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
-            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 22);
+            assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 23);
 
             let call = handle_line(
                 r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"budget","arguments":{"profile":"roomy"}}}"#,
@@ -231,7 +231,7 @@ mod tests {
             .unwrap();
             let v: Value = serde_json::from_str(&list).unwrap();
             let tools = v["result"]["tools"].as_array().unwrap();
-            assert_eq!(tools.len(), 21);
+            assert_eq!(tools.len(), 22);
             assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{v}");
 
             let call = handle_line(
@@ -252,6 +252,39 @@ mod tests {
                     .contains("peekaboo pack reset ocr")
             );
         });
+    }
+
+    #[test]
+    fn view_image_over_stdio_returns_json_and_image_blocks() {
+        let dir =
+            std::env::temp_dir().join(format!("peekaboo-mcp-stdio-view-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("in.png");
+        image::RgbaImage::from_pixel(64, 48, image::Rgba([200, 30, 40, 255]))
+            .save(&png)
+            .unwrap();
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "view_image",
+                "arguments": {"path": png.to_string_lossy(), "max_edge": 32, "format": "png"}
+            }
+        })
+        .to_string();
+        let line = handle_line(&req, &perms(), &Sidecars::default()).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["result"]["is_error"], false);
+        assert_eq!(v["result"]["content"][0]["type"], "text");
+        assert_eq!(v["result"]["content"][1]["type"], "image");
+        assert_eq!(v["result"]["content"][1]["mimeType"], "image/png");
+        assert!(v["result"]["content"][1]["data"].as_str().unwrap().len() > 20);
+        let meta: Value =
+            serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["width"], 32);
+        assert_eq!(meta["height"], 24);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

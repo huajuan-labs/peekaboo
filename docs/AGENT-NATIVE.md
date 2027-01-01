@@ -16,14 +16,17 @@ Peekaboo is built so that an AI agent can do everything a human can, without scr
 | Surface | Status |
 | --- | --- |
 | CLI (`peekaboo`) | M0/M1/M2/M3/M4 — `info`, `formats`, `list`, `compare`, `pick-color`, `inspect`, `exif`, `histogram`, `scan`, `watch`, `batch`, `thumb`, `budget`, `pack`, `ocr`, `assoc`, `prepare`, `view`, `index` (refresh / stats / groups / collections), `cache`, `measure`; see [CLI.md](CLI.md) |
-| MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 16 read-only + 6 opt-in write tools; see below |
+| MCP server (`peekaboo-mcp`, stdio) | M2/M3 — 17 read-only + 6 opt-in write tools; see below |
 | GUI (`peekaboo-gui`) | M1/M3 — macOS, Windows and Linux (x11/wayland, M1-17) GPUI shells with shortcuts, gestures, thumbnail strip, EXIF rows, tile-based histogram sidebar, inspection toolkit (VIEW-02), measurement tools (VIEW-06) and A/B split/side-by-side comparison (VIEW-03; `peekaboo view --compare`) |
 
 ## MCP tools (M2)
 
 `peekaboo-mcp` speaks newline-delimited JSON-RPC 2.0 over stdio (`initialize` → `tools/list` →
 `tools/call`, protocol version `2024-11-05`), no threads, no network, no background processes.
-Every tool result is JSON text in `content[0].text` with `is_error` for failures. Implemented:
+Every tool result carries JSON metadata in `content[0].text` with `is_error` for failures; tools
+that return visual previews (`view_image` and write tools with `return_image: true`) append one
+or more standard MCP `image` blocks (`{"type":"image","data":"<base64>","mimeType":"image/..."}`,
+no `text` field). Implemented (23 tools):
 
 | Tool | Read-only | Notes |
 | --- | --- | --- |
@@ -37,8 +40,9 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `exif` | yes | EXIF entries from JPEG APP1 header without pixel decode; empty `entries` when absent/non-JPEG (`core::read_exif`) |
 | `histogram` | yes | 256-bin RGB + luma histogram; exact census by default (`stride: 1`, `approximate: false`), optional `region`/`buckets`/`stride`/`profile`/`color_space`/`rendering_intent` (`core::histogram_file_region_with_color_space_and_intent`) |
 | `ocr` | yes | optional `peekaboo-ocr` sidecar (macOS Vision / Windows.Media.Ocr pack); fails clearly when it is not installed, and is omitted from `tools/list` and refused with `pack_quarantined` while crash-loop quarantine is active |
-| `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; disabled unless the host passes `--allow-writes` |
-| `convert` | **no** | convert to png/jpeg; disabled unless the host passes `--allow-writes` |
+| `view_image` | yes | inline MCP `image` block + JSON metadata (`width`/`height`/`region`/`mime_type`/`bytes`/`max_edge`/`max_bytes`, `schema_version: 1`) from the bounded thumbnail pipeline (`core::thumbnail_rgba_region_with_profile`, reduced-IDCT JPEG / streaming PNG under `QuotaManager`), never writes files; optional `region` (`{x,y,w,h}` source pixels) for zoom→crop→re-look, `max_edge` (16..=4096, default 1024, never upscales), `max_bytes` (1024..=8388608, default 524288; shrinks along JPEG quality `[85,75,60,45,30]` then scale ladder, returns structured `image_too_large` if even minimum scale exceeds it), `format` (`jpeg` default with white-composited alpha, or `png` for alpha/lossless text), `quality` (1..=100, default 85) and `profile` (AGENT-01) |
+| `thumbnail` | **no** | scaled JPEG decode; optional `region` crops the source ROI, `profile` optional; optional `return_image: true` appends an `image` content block of the written PNG (`max_edge`/`max_bytes`/`format`/`quality` bound the inline preview only, not the written file); disabled unless the host passes `--allow-writes` |
+| `convert` | **no** | convert to png/jpeg; optional `return_image: true` (with `max_edge`/`max_bytes`/`format`/`quality`) appends an `image` content block of the converted result; disabled unless the host passes `--allow-writes` |
 | `rename` | **no** | rename without clobbering; disabled unless the host passes `--allow-writes` |
 | `batch` | **no** | runs a `convert`/`rename`/`resize`/`copy`/`watermark` plan (`plan` is a plan JSON file path or an inline `{operations: [...]}` object; `profile` optional); shares validation/execution with CLI `batch` via `core::batch`; disabled unless `--allow-writes` |
 | `browse_groups` | yes | group live index records (IDX-04) by `directory` (default) or `capture-date` / `format` / `resolution` / `camera` / `tags`, with per-group counts, bytes and overlay facets; `index` optional |
@@ -51,7 +55,13 @@ Every tool result is JSON text in `content[0].text` with `is_error` for failures
 | `collection_export` | **no** | copy every member of a collection into `to` through the batch write path (`copy` ops, byte-identical, colliding names suffixed `-2`, `-3`, destination folder created on write, existing files refused unless `force: true`); disabled unless `--allow-writes` |
 
 All write tools are off by default; a denied write returns a structured `is_error: true` tool
-result, never a silent no-op.
+result, never a silent no-op — including `return_image: true` requests, which cannot bypass
+`--allow-writes`. `view_image` is read-only and never requires `--allow-writes`; prefer it over
+`thumbnail` when the agent only needs to *see* an image and no file should be written. If a write
+succeeds but its optional inline preview cannot fit `max_bytes`, the result stays `is_error: false`
+with `image_error` in the JSON metadata and no `image` block (the written file is never rolled back
+or misreported). Write-tool `return_image` and `view_image` arguments are validated before any
+file is written.
 
 ### Image Info Schema v1
 
@@ -78,8 +88,8 @@ renaming fields bumps the major version (`2.0`) and is listed in [CHANGELOG.md](
 Field names are stable within a major version. Legacy flat `ImageInfo` payloads in `compare`,
 `watch` and `prepare` are unchanged.
 
-**Region (ROI) parameter (VIEW-04).** `compare_images`, `pick_color`, `histogram` and `thumbnail`
-accept the same optional `region` argument: an object `{"x": int, "y": int, "w": int, "h": int}`
+**Region (ROI) parameter (VIEW-04).** `compare_images`, `pick_color`, `histogram`, `thumbnail` and
+`view_image` accept the same optional `region` argument: an object `{"x": int, "y": int, "w": int, "h": int}`
 in display-oriented source pixels after EXIF orientation normalisation (`w,h ≥ 1`; the CLI
 spelling `"X,Y,W,H"` is also accepted). Omitting it uses the whole image. A non-positive,
 malformed or out-of-bounds region returns `is_error: true` with structured JSON
@@ -89,8 +99,9 @@ clamped. Every result reports the `region` actually used and carries `schema_ver
 
 Every `tools/list` entry carries MCP `annotations` (`readOnlyHint` = true for read-only tools,
 false for write tools; `destructiveHint` = true for write tools that can overwrite or move
-files, false otherwise). Every MCP tool result returns JSON with `schema_version: 1`
-(`batch` failures return `is_error: true` with a JSON body carrying `error` and per-item
+files, false otherwise). Every MCP tool result returns a JSON text block with `schema_version: 1`
+(any `image` content blocks carry raw base64 in `data` and their format in `mimeType`, never the
+image bytes inside JSON; `batch` failures return `is_error: true` with a JSON body carrying `error` and per-item
 `results`; region validation failures return `is_error: true` with `error.code =
 "invalid_argument"`). Unlike CLI `batch`, MCP `batch` has no dry-run mode without
 `--allow-writes`: permission comes from the host, never from tool arguments.
