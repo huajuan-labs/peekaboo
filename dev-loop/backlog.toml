@@ -3640,7 +3640,7 @@ title = "IOPaint-based open-source sidecar pack for erase, inpaint and outpaint"
 milestone = "M2"
 area = "infra"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "user@cubebox-"
 claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
@@ -3652,6 +3652,7 @@ acceptance = [
   "Model weight licence and commercial-use scope are recorded in the pack manifest; three crashes quarantine the pack via M4-06",
 ]
 verify = ["cargo test -p peekaboo-packs", "python3 dev-loop/dev_loop.py lint"]
+commit = "87d97e6"
 
 [[requirement]]
 id = "AGENT-15"
