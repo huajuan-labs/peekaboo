@@ -43,10 +43,37 @@ jobs:
         run: |
           APP=dist/Peekaboo.app/Contents
           cp packaging/macos/Peekaboo.icns "$APP/Resources/Peekaboo.icns"
-      - name: Ad-hoc sign and package
+      - name: Developer ID sign and notarize (release default when secrets exist)
+        # UXH-01: with the four signing secrets configured the published app is
+        # Developer ID signed, notarized and stapled, so Gatekeeper opens it
+        # without the right-click → Open workaround. Without secrets the job
+        # falls through to the ad-hoc fallback below.
+        env:
+          DEVELOPER_ID: ${{ secrets.MACOS_DEVELOPER_ID }}
+          APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.MACOS_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.MACOS_APP_PASSWORD }}
         run: |
-          codesign --force --deep --sign - dist/Peekaboo.app
-          codesign --verify --deep --strict dist/Peekaboo.app
+          if [ -z "$DEVELOPER_ID" ]; then
+            echo "No Developer ID secret configured; falling back to ad-hoc signing"
+            exit 0
+          fi
+          if [ -z "$APPLE_ID" ] || [ -z "$APPLE_TEAM_ID" ] || [ -z "$APPLE_APP_PASSWORD" ]; then
+            echo "MACOS_APPLE_ID / MACOS_TEAM_ID / MACOS_APP_PASSWORD must all be set for notarization" >&2
+            exit 1
+          fi
+          xcrun notarytool store-credentials "PEEKABOO_NOTARY" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+          DEVELOPER_ID="$DEVELOPER_ID" NOTARY_PROFILE=PEEKABOO_NOTARY \
+            bash packaging/macos/notarize.sh dist/Peekaboo.app dist/Peekaboo-macos-universal.zip
+      - name: Ad-hoc sign fallback and package
+        run: |
+          if codesign -dv dist/Peekaboo.app 2>&1 | grep -q "Developer ID Application"; then
+            echo "App is Developer ID signed and stapled; keeping the notarized signature"
+          else
+            codesign --force --deep --sign - dist/Peekaboo.app
+            codesign --verify --deep --strict dist/Peekaboo.app
+          fi
           ditto -c -k --keepParent dist/Peekaboo.app dist/Peekaboo-macos-universal.zip
           # Styled drag-to-Applications DMG (background, fixed window bounds and
           # icon layout, Applications symlink, UDZO). Same script as local builds.
@@ -142,6 +169,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release binaries
         run: cargo build --release --workspace
+      - name: Authenticode sign (release default when secrets exist)
+        # UXH-01: with WINDOWS_SIGNING_PFX / WINDOWS_SIGNING_PASSWORD configured,
+        # every published executable is Authenticode signed so SmartScreen no
+        # longer warns on first run. Without secrets the job ships unsigned.
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PASSWORD }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrEmpty($env:WINDOWS_CERT_PFX)) {
+            Write-Host "No signing certificate secret configured; shipping unsigned (SmartScreen workaround applies)"
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "peekaboo-signing.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $targets = @("target/release/peekaboo.exe", "target/release/peekaboo-mcp.exe")
+          if (Test-Path target/release/peekaboo-gui.exe) { $targets += "target/release/peekaboo-gui.exe" }
+          packaging/windows/sign.ps1 -CertificatePath $pfx -CertificatePassword $env:WINDOWS_CERT_PASSWORD -Targets $targets
+          Remove-Item $pfx -Force
       - name: Package
         shell: pwsh
         run: |

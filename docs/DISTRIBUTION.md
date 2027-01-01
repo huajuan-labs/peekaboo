@@ -6,8 +6,8 @@ Status: the latest public Apache-2.0 release [`v0.3.0`](https://github.com/huaju
 
 | Platform | Artifact | Notes |
 | --- | --- | --- |
-| macOS | `Peekaboo-macos-universal.zip` and `Peekaboo-macos-universal.dmg` (both contain `Peekaboo.app`) | universal arm64 + x86_64; ad-hoc signed; app bundle contains `peekaboo-gui` (bundle executable), `peekaboo`, `peekaboo-mcp`; the styled `.dmg` opens with a custom background, a fixed window, `Peekaboo.app` on the left and an `Applications` symlink on the right for drag-to-install; notarization optional |
-| Windows | `Peekaboo-windows-x86_64.zip` | contains `peekaboo.exe`, `peekaboo-mcp.exe`, `peekaboo-gui.exe` (stub on non-macOS) and `associate.ps1`; unsigned at first, SmartScreen will warn |
+| macOS | `Peekaboo-macos-universal.zip` and `Peekaboo-macos-universal.dmg` (both contain `Peekaboo.app`) | universal arm64 + x86_64; Developer ID signed + notarized + stapled when the signing secrets are configured (UXH-01), ad-hoc signed otherwise; app bundle contains `peekaboo-gui` (bundle executable), `peekaboo`, `peekaboo-mcp`; the styled `.dmg` opens with a custom background, a fixed window, `Peekaboo.app` on the left and an `Applications` symlink on the right for drag-to-install |
+| Windows | `Peekaboo-windows-x86_64.zip` | contains `peekaboo.exe`, `peekaboo-mcp.exe`, `peekaboo-gui.exe` (stub on non-macOS) and `associate.ps1`; Authenticode signed when the signing secrets are configured (UXH-01), unsigned otherwise and SmartScreen will warn |
 | Linux | `Peekaboo-linux-x86_64.tar.gz` and `Peekaboo-linux-x86_64.AppImage` | built in a Debian 10 (glibc 2.28) container; CI verifies the highest `GLIBC_*` symbol version is ≤ 2.28; AppImage bundles `AppRun`, `.desktop` and icon |
 
 Each artifact upload includes a `SHA256SUMS-<platform>.txt` file.
@@ -33,23 +33,30 @@ The automation layers are:
 
 `main` is the single integration branch; no long-lived `release` branch is needed. Cut a release candidate tag (such as `v0.3.0-rc.1`) to validate real downloadable assets before the final `v0.3.0` tag.
 
-## Signing and notarization (optional, later)
+## Signing and notarization (release default, UXH-01)
 
-### Current default: ad-hoc / unsigned first
+### Signing is the release default; ad-hoc / unsigned is the CI fallback
 
-`v0.1.0` ships ad-hoc signed on macOS (`codesign --force --deep --sign -` plus `codesign --verify --deep --strict` in `.github/workflows/release.yml`) and unsigned on Windows. This is intentional: no Apple Developer Program membership or code signing certificate is required to build a release. macOS users open the app once via right-click → Open; Windows users see a SmartScreen warning (see below).
+Since `UXH-01`, `.github/workflows/release.yml` signs release artifacts **whenever the
+signing secrets are configured on the repository**; without them the same workflow keeps
+the historical ad-hoc (macOS) / unsigned (Windows) fallback, so no secret is required to
+cut a release. Check `codesign -dv Peekaboo.app` / `signtool verify /pa peekaboo.exe` or
+the release notes to confirm which path produced a given artifact. Either path regenerates
+`dist/SHA256SUMS-<platform>.txt` from the final bytes — signing changes the archive, so
+`packaging/releases.json`, the Homebrew cask checksum and the Scoop / winget manifests must
+be refreshed together after a signed build (`python3 packaging/validate.py`).
 
-### macOS: Developer ID + notarization (DIST-03)
+### macOS: Developer ID + notarization (DIST-03 → UXH-01)
 
-Once an Apple Developer Program membership ($99/year) and a **Developer ID Application** certificate exist, notarization removes the Gatekeeper warning. The full, repeatable path is scripted in `packaging/macos/notarize.sh` and runs on the CI-built `dist/Peekaboo.app`:
+Configure four repository secrets: `MACOS_DEVELOPER_ID` (e.g.
+`Developer ID Application: Your Name (TEAMID)`), `MACOS_APPLE_ID`, `MACOS_TEAM_ID` and
+`MACOS_APP_PASSWORD` (an app-specific password). The macos job then runs the full
+repeatable path from `packaging/macos/notarize.sh`:
 
-1. Import the Developer ID Application certificate into the macOS keychain, then store notary credentials once:
-   ```bash
-   xcrun notarytool store-credentials "PEEKABOO_NOTARY" \
-     --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
-   ```
-   (`$APPLE_APP_PASSWORD` is an app-specific password, not the account password.)
-2. Sign with the hardened runtime and a secure timestamp:
+1. Import the Developer ID Application certificate into the macOS keychain; CI stores the
+   notary credentials itself via
+   `xcrun notarytool store-credentials "PEEKABOO_NOTARY" ...` from the secrets.
+2. Sign with the hardened runtime and a secure timestamp, verify:
    ```bash
    codesign --force --deep --options runtime --timestamp \
      --sign "Developer ID Application: Your Name (TEAMID)" dist/Peekaboo.app
@@ -76,32 +83,42 @@ Or run all of steps 2–5 in one shot:
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" \
   bash packaging/macos/notarize.sh
 ```
-The `.github/workflows/release.yml` ad-hoc path stays the default; notarization is a manual/opt-in step and no signing secrets are required to cut a release.
+When the secrets are absent the workflow signs ad-hoc (`codesign --force --deep --sign -`)
+instead; macOS users then open the app once via right-click → Open.
 
-### Windows: unsigned first and SmartScreen workaround (DIST-04)
+### Windows: Authenticode signing (DIST-04 → UXH-01)
 
-**Decision.** `v0.1.0` and the pre-1.0 releases ship unsigned from CI. The current audience is developers and technical users who can verify a SHA-256 and dismiss a SmartScreen warning; buying a code signing certificate is deferred until non-technical users become the audience. At that point an **EV** certificate is preferred because it establishes SmartScreen reputation immediately, whereas an OV certificate must accumulate downloads before the warning clears. No certificate or signing secret is required to build a release.
+Configure two repository secrets: `WINDOWS_SIGNING_PFX` (base64 of the `.pfx` code
+signing certificate) and `WINDOWS_SIGNING_PASSWORD`. The windows job decodes the `.pfx`
+into the runner's temporary directory, signs `peekaboo.exe`, `peekaboo-mcp.exe` and
+`peekaboo-gui.exe` with `packaging/windows/sign.ps1` (sha256 digest + RFC 3161 timestamp
+from `timestamp.digicert.com`), verifies every signature with `signtool verify /pa /all`,
+and deletes the temporary `.pfx`. An **EV** certificate is preferred because it
+establishes SmartScreen reputation immediately, whereas an OV certificate must
+accumulate downloads before the warning clears.
 
-**User workaround (documented and accepted for now).** After downloading `Peekaboo-windows-x86_64.zip` from the GitHub Release:
+Local equivalent:
+```powershell
+packaging/windows/sign.ps1 `
+  -CertificatePath peekaboo-signing.pfx `
+  -CertificatePassword $env:CERT_PASSWORD `
+  -Targets @("dist/Peekaboo/peekaboo.exe", "dist/Peekaboo/peekaboo-mcp.exe", "dist/Peekaboo/peekaboo-gui.exe")
+```
+Signing changes the archive bytes — regenerate `dist/SHA256SUMS-windows-x86_64.txt` and update `packaging/releases.json`, the Scoop manifest `hash` and the winget `InstallerSha256` together (validated by `python3 packaging/validate.py`).
+
+**Unsigned fallback (no secrets).** The release ships unsigned and SmartScreen shows
+*"Windows protected your PC"*; the documented workaround for technical users remains:
 
 1. Verify the archive against `SHA256SUMS-windows-x86_64.txt`:
    ```powershell
    Get-FileHash .\Peekaboo-windows-x86_64.zip -Algorithm SHA256
    ```
-2. Extract the zip and run `peekaboo.exe`. When Windows Defender SmartScreen shows *"Windows protected your PC"*, click **More info → Run anyway**.
+2. Extract the zip and run `peekaboo.exe`; click **More info → Run anyway**.
 3. If a download left a Mark-of-the-Web zone identifier and the warning repeats, remove it from the verified files only:
    ```powershell
    Unblock-File -Path .\Peekaboo\peekaboo.exe
    ```
 4. In managed environments, IT can allowlist the verified binaries via AppLocker / Defender Application Control instead of purchasing a certificate.
-
-**Optional future signing path.** Once a `.pfx` certificate is available, sign all three executables before zipping:
-```powershell
-signtool sign /f cert.pfx /p "$env:CERT_PASSWORD" `
-  /tr http://timestamp.digicert.com /td sha256 /fd sha256 `
-  dist/Peekaboo/peekaboo.exe dist/Peekaboo/peekaboo-mcp.exe dist/Peekaboo/peekaboo-gui.exe
-```
-Signing changes the archive bytes — regenerate `dist/SHA256SUMS-windows-x86_64.txt` and update `packaging/releases.json`, the Scoop manifest `hash` and the winget `InstallerSha256` together (validated by `python3 packaging/validate.py`). `.github/workflows/release.yml` stays unsigned by default; signing is a manual/opt-in step.
 
 ## File associations (M1-12)
 

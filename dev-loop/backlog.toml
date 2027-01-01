@@ -3816,7 +3816,12 @@ title = "Ship a signed and notarized release to remove first-run Gatekeeper/Smar
 milestone = "INF"
 area = "dist"
 priority = "P0"
-status = "open"
+status = "done"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "9d477c5"
+done_at = "2027-01-01"
 source = "Human-use review 2027-01-01; tooling already landed by DIST-03"
 acceptance = [
   "macOS release artifacts are Developer ID signed, notarized and stapled via packaging/macos/notarize.sh, and Gatekeeper opens the app without right-click → Open",
