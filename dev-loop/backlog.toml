@@ -3720,7 +3720,7 @@ title = "MCP pack lifecycle tools for agent self-service"
 milestone = "M2"
 area = "mcp"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "user@cubebox-"
 claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
@@ -3732,6 +3732,7 @@ acceptance = [
   "Quarantine, SHA-256 verification and idle shutdown semantics match peekaboo-packs and M4-06; quarantine state changes are reflected in tools/list",
 ]
 verify = ["cargo test -p peekaboo-mcp", "cargo test -p peekaboo-packs", "python3 dev-loop/dev_loop.py lint"]
+commit = "66bc2ac"
 
 [[requirement]]
 id = "AGENT-19"
