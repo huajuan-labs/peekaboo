@@ -8,7 +8,7 @@
 
 [meta]
 schema = 1
-updated = "2026-12-30"
+updated = "2027-01-01"
 legacy_verification = ["M0-01", "M0-02", "M0-03", "M0-04", "M0-05", "M0-06", "M0-07", "M0-08", "M05-01", "M05-02", "M05-03", "M05-04", "M1-05", "M1-08", "M3-04", "M3-05", "M4-02", "M4-03", "M1-18", "M1-20", "M1-21", "M2-14", "INF-06", "M1-24", "M1-25", "M1-26", "M1-27", "M1-28", "M1-29", "M1-30", "M1-31", "M1-32", "M1-33", "M2-15", "M3-08", "INF-07", "INF-08", "VIEW-02", "VIEW-03", "VIEW-04", "VIEW-05", "VIEW-06", "IDX-02", "IDX-03", "IDX-04", "BRW-01", "ASSOC-01", "FMT-02", "EDIT-01", "EDIT-02", "EDIT-03", "EDIT-04", "PLUG-01", "PLUG-02", "PLUG-03", "PLUG-04", "PKG-01", "UX-01", "FMT-03", "PRINT-01", "OPEN-01", "OPEN-02", "OPEN-03", "FMT-04", "UX-05", "BRW-03", "M1-34", "M2-16", "M3-09", "M3-10", "M4-06", "INF-09", "INF-11", "INF-10", "BENCH-04", "BENCH-05"]  # legacy records that predate the INF-13 verification provenance gate
 milestones = ["M0", "M0.5", "M0.5b", "M1", "M2", "M3", "M4", "INF"]
 priorities = ["P0", "P1", "P2"]
@@ -3376,3 +3376,672 @@ acceptance = [
   "Results are recorded in docs/BENCHMARKS.md per platform; no gate numbers are silently changed",
 ]
 verify = ["python benches/check_ceilings.py --self-test", "python dev-loop/dev_loop.py lint"]
+
+# ---------------------------------------------------------------------------
+# Agent capability gaps — multimodal agent perception / grounding / editing / verification
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "AGENT-01"
+title = "MCP image content return for visual perception and edit verification"
+milestone = "M2"
+area = "mcp"
+priority = "P0"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (看图 / 验证); docs/AGENT-NATIVE.md §MCP tools"
+acceptance = [
+  "A read-only tool returns MCP image content blocks in addition to or instead of a file path, bounded by a configurable max edge and byte limit",
+  "Write tools can optionally return an image content block of the result for visual verification when --allow-writes is granted",
+  "No network access and no background process; image content is produced from the existing bounded tile/thumbnail pipeline",
+]
+verify = ["cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-02"
+title = "Explicit opt-in URL input for agent hosts"
+milestone = "M2"
+area = "cli"
+priority = "P0"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (看图); docs/AGENT-NATIVE.md §Principles"
+acceptance = [
+  "A host-level --allow-download flag enables fetching an http(s) URL into a bounded temporary file before any tool operates on it",
+  "Without --allow-download, a URL argument fails with a structured unsupported_input error and makes no network call",
+  "peekaboo-core stays network-free; skills/peekaboo/SKILL.md documents the host-download alternative",
+]
+verify = ["cargo test -p peekaboo-cli", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-03"
+title = "Scoped write permissions for MCP/CLI hosts"
+milestone = "M2"
+area = "mcp"
+priority = "P0"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (编辑); docs/AGENT-NATIVE.md §Protocol rules"
+acceptance = [
+  "The host can restrict writes by allowed tools and by path scope (--scope <DIR>), with path traversal refused",
+  "tools/list reflects the effective permission set so agents cannot see disabled write tools",
+  "Denied writes still return structured is_error JSON, never a silent no-op",
+]
+verify = ["cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-04"
+title = "crop / rotate / flip batch operations"
+milestone = "M2"
+area = "core"
+priority = "P1"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (编辑)"
+acceptance = [
+  "Batch plan accepts typed crop (reusing region semantics), rotate (90/180/270) and flip (h/v) operations with preflight and atomic writes",
+  "EXIF orientation is normalised once; results carry schema_version: 1 and pass the existing parity checks",
+  "Dry-run and journal/resume/receipts work identically to existing operations",
+]
+verify = ["cargo test -p peekaboo-core", "cargo test -p peekaboo-cli", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-05"
+title = "Annotation operation for screenshot explanation"
+milestone = "M2"
+area = "core"
+priority = "P1"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (编辑)"
+acceptance = [
+  "An annotate batch operation supports rectangle, arrow, text and blur/mosaic primitives in source-pixel coordinates",
+  "Primitives scale consistently with source image resolution and respect colour management",
+  "Implemented in core or an explicit sidecar without increasing the GUI binary past its gate",
+]
+verify = ["cargo test -p peekaboo-core", "python benches/check_ceilings.py --self-test", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-06"
+title = "Perceptual hash index for similar-image search and deduplication"
+milestone = "M2"
+area = "mcp"
+priority = "P1"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (定位)"
+acceptance = [
+  "The index stores a bounded perceptual hash (dHash/pHash) computed through the streaming thumbnail path",
+  "New read-only tools find_similar / find_duplicates return ranked paths with distance, scoped to an indexed directory or collection",
+  "Hash computation stays inside the existing memory budget; index schema bumps are documented in CHANGELOG.md",
+]
+verify = ["cargo test -p peekaboo-core", "cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-07"
+title = "strip_metadata option on write paths"
+milestone = "M2"
+area = "core"
+priority = "P1"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (编辑)"
+acceptance = [
+  "convert / resize / batch accept strip_metadata to drop EXIF (including GPS) and other identifying segments",
+  "Optional ICC preservation is explicit; stripping never silently changes pixel dimensions or colour space",
+  "Batch receipts record whether metadata was stripped",
+]
+verify = ["cargo test -p peekaboo-core", "cargo test -p peekaboo-cli", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-08"
+title = "Typed watch events (created / modified / deleted)"
+milestone = "M2"
+area = "cli"
+priority = "P1"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (验证)"
+acceptance = [
+  "peekaboo watch emits event_type (created/modified/deleted) plus a stable event_id and timestamp while keeping header-only metadata",
+  "Existing consumers of the ready + image event stream remain compatible or are versioned via schema_version",
+  "No daemon and no polling storm; bounded by --max-events / --timeout",
+]
+verify = ["cargo test -p peekaboo-cli", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-09"
+title = "WebP/AVIF output targets and animated frame inspection"
+milestone = "M2"
+area = "core"
+priority = "P2"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (看图 / 编辑)"
+acceptance = [
+  "formats reports encode capability distinctly from decode capability per host",
+  "convert/thumb can target WebP (and AVIF where a local codec backend is available) under --allow-writes",
+  "A read-only frames tool exports bounded inspection of individual animated frames",
+]
+verify = ["cargo test -p peekaboo-codecs", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-10"
+title = "MCP progress notifications and resources surface"
+milestone = "M2"
+area = "mcp"
+priority = "P2"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (验证)"
+acceptance = [
+  "Long-running batch/collection_export operations emit progress notifications under a supported MCP protocol version",
+  "Protocol version negotiation stays backward compatible with 2024-11-05 clients",
+  "Structured error and schema_version: 1 guarantees are unchanged",
+]
+verify = ["cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-11"
+title = "Linux OCR through the generic local AI backend bridge"
+milestone = "M2"
+area = "infra"
+priority = "P2"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (定位); ROADMAP.md M4-08"
+acceptance = [
+  "The ocr tool is available on Linux through an explicitly installed local backend with no automatic download",
+  "Crash-loop quarantine and tools/list omission behave identically to the macOS/Windows OCR packs",
+  "When no backend is installed, ocr returns a structured is_error naming the provider",
+]
+verify = ["cargo test -p peekaboo-packs", "cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+
+# ---------------------------------------------------------------------------
+# Agent editing architecture — deterministic core + open-source sidecar packs (ADR 0004)
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "AGENT-12"
+title = "Open-source sidecar contract and pack governance for semantic image editing"
+milestone = "M2"
+area = "docs"
+priority = "P1"
+status = "open"
+source = "docs/adr/0004-agent-image-editing-sidecars.md; docs/AGENT-CAPABILITY-CHECKLIST.md §4"
+acceptance = [
+  "ADR 0004 records the deterministic-core / open-source-sidecar boundary, the rejected cloud and GUI-fork alternatives, and the revisit triggers",
+  "A sidecar JSON contract is specified: {op, path, region|mask, params, profile} -> {output_path, schema_version, diff_summary, confidence, timing_ms}, with no input overwrite and --allow-writes enforcement",
+  "Pack manifests record model identifier, weight licence and commercial-use scope; crash quarantine and tools/list omission from M4-06 apply to all semantic packs",
+]
+verify = ["python3 dev-loop/dev_loop.py lint", "python3 -c \"from pathlib import Path; assert Path('docs/adr/0004-agent-image-editing-sidecars.md').is_file()\""]
+
+[[requirement]]
+id = "AGENT-13"
+title = "Deterministic L2 colour grading and parameterised filter operations in core"
+milestone = "M2"
+area = "core"
+priority = "P2"
+status = "open"
+source = "docs/adr/0004-agent-image-editing-sidecars.md §Decision 1; docs/AGENT-CAPABILITY-CHECKLIST.md §3"
+acceptance = [
+  "Batch plan accepts typed grade ops (brightness, contrast, saturation, exposure, curves, HSL, split toning) and named filter presets with bounded parameters",
+  "Grading runs in the bounded streaming tile path with preflight, dry-run, atomic writes and journal/resume/receipts; optional region scoping reuses region semantics",
+  "Colour management (ICC / rendering intent) and EXIF orientation are preserved; results carry schema_version: 1",
+]
+verify = ["cargo test -p peekaboo-core", "cargo test -p peekaboo-cli", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-14"
+title = "IOPaint-based open-source sidecar pack for erase, inpaint and outpaint"
+milestone = "M2"
+area = "infra"
+priority = "P1"
+status = "open"
+source = "docs/adr/0004-agent-image-editing-sidecars.md §Decision 4"
+acceptance = [
+  "An opt-in local pack wraps IOPaint (Apache-2.0) with LaMa erase/inpaint and outpaint ops behind the AGENT-12 sidecar contract",
+  "The pack runs offline with CPU fallback (~200 MB LaMa weights), is installed explicitly (--from-local or --allow-download) and shuts down after idle",
+  "Model weight licence and commercial-use scope are recorded in the pack manifest; three crashes quarantine the pack via M4-06",
+]
+verify = ["cargo test -p peekaboo-packs", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-15"
+title = "rembg-based open-source sidecar pack for CPU-viable background removal"
+milestone = "M2"
+area = "infra"
+priority = "P1"
+status = "open"
+source = "docs/adr/0004-agent-image-editing-sidecars.md §Decision 4"
+acceptance = [
+  "An opt-in local pack wraps rembg (MIT, U2-Net family) for cutout / background removal behind the AGENT-12 sidecar contract and CPU execution",
+  "Pack status and availability are reported consistently across CLI, MCP and GUI, with Linux parity where no platform-native bgremove backend exists",
+  "Weight licence, install provenance and idle shutdown follow M4-04/M4-06; no automatic download",
+]
+verify = ["cargo test -p peekaboo-packs", "cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-16"
+title = "Optional GPU sidecar packs for super-resolution and instruction-based editing"
+milestone = "M2"
+area = "infra"
+priority = "P2"
+status = "open"
+source = "docs/adr/0004-agent-image-editing-sidecars.md §Decision 4"
+acceptance = [
+  "Optional packs wrap Real-ESRGAN (BSD-3-Clause) for super-resolution and Step1X-Edit (Apache-2.0) for instruction-based editing behind the AGENT-12 contract",
+  "Both packs are isolated processes with explicit install, recorded weight licences, idle shutdown and crash quarantine; core binaries and footprint gates are unchanged",
+  "Capability probing reports GPU requirement and prevents invocation when the backend is absent, returning a structured is_error",
+]
+verify = ["cargo test -p peekaboo-packs", "python3 dev-loop/dev_loop.py lint"]
+
+# ---------------------------------------------------------------------------
+# GUI parity and MCP surface completeness (AGENT-NATIVE.md §Principles 4)
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "AGENT-17"
+title = "Expose GUI local AI edit protocols (retouch / agent plan / upscale / bgremove) to CLI and MCP"
+milestone = "M2"
+area = "mcp"
+priority = "P0"
+status = "open"
+source = "docs/AGENT-NATIVE.md §Principles 4; docs/AGENT-EDIT.md; docs/RETOUCH.md; docs/UPSCALE.md; docs/BG-REMOVE.md; docs/adr/0004-agent-image-editing-sidecars.md §Decision 3"
+acceptance = [
+  "MCP tools and CLI subcommands expose the existing GUI line-JSON protocols: retouch (erase/inpaint/text_edit), plan (crop/adjust/mosaic/redact/retouch), upscale/denoise/deblur and bgremove/cutout",
+  "Every tool carries schema_version: 1, MCP annotations, structured errors, --allow-writes gating and the same validation limits as the GUI (1-16 ops, bounded rects, timeout, cancel)",
+  "Output is written to a new file only; the source is never overwritten, and quarantine / capability omission behave like ocr",
+]
+verify = ["cargo test -p peekaboo-mcp", "cargo test -p peekaboo-cli", "cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-18"
+title = "MCP pack lifecycle tools for agent self-service"
+milestone = "M2"
+area = "mcp"
+priority = "P1"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §5; PACKS.md"
+acceptance = [
+  "MCP exposes pack_list, pack_status, pack_install (explicit local path or --allow-download), pack_run and pack_reset behind appropriate write opt-in",
+  "An agent receiving pack_quarantined can query the reason, reset the pack through the tool surface and retry without a human running the CLI",
+  "Quarantine, SHA-256 verification and idle shutdown semantics match peekaboo-packs and M4-06; quarantine state changes are reflected in tools/list",
+]
+verify = ["cargo test -p peekaboo-mcp", "cargo test -p peekaboo-packs", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-19"
+title = "Streaming watch capability over MCP"
+milestone = "M2"
+area = "mcp"
+priority = "P1"
+status = "open"
+source = "docs/AGENT-CAPABILITY-CHECKLIST.md §5; docs/CLI.md §watch"
+acceptance = [
+  "An MCP host can subscribe to folder watch events through a supported streaming mechanism (resources with subscribe / SSE / notifications) without breaking stdio request/response clients",
+  "Events carry the same header-only metadata and bounded --max-events / --timeout semantics as peekaboo watch, with no daemon or network listener",
+  "Non-streaming MCP clients continue to work unchanged and receive a clear structured error if they attempt to use the streaming surface",
+]
+verify = ["cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-20"
+title = "MCP parity for index, cache and measure-diff export commands"
+milestone = "M2"
+area = "mcp"
+priority = "P2"
+status = "open"
+source = "docs/AGENT-NATIVE.md §Principles 4; docs/CLI.md §index / cache / measure; docs/AGENT-CAPABILITY-CHECKLIST.md §5"
+acceptance = [
+  "MCP exposes index_refresh, index_stats, cache_stats, cache_purge (opt-in) and measure_diff PNG export (opt-in), matching CLI semantics and validation",
+  "All new tools carry schema_version: 1, MCP annotations and structured errors; cache_purge never touches user image files",
+  "CLI and MCP outputs remain byte-compatible on shared fields",
+]
+verify = ["cargo test -p peekaboo-mcp", "cargo test -p peekaboo-cli", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "AGENT-21"
+title = "MCP protocol currency and integration test coverage"
+milestone = "M2"
+area = "mcp"
+priority = "P2"
+status = "open"
+source = "crates/peekaboo-mcp/src/protocol.rs; docs/AGENT-CAPABILITY-CHECKLIST.md §5"
+acceptance = [
+  "Long-running MCP calls emit notifications/progress and announce tool-set changes via notifications/tools/list_changed when packs are installed or quarantined, while staying backward compatible with 2024-11-05 clients",
+  "A crates/peekaboo-mcp/tests/ integration suite covers initialize -> tools/list -> tools/call, concurrent clients, cancellation/timeout, malformed frames and quarantine transitions",
+  "No background process or network listener is introduced; structured error codes stay stable",
+]
+verify = ["cargo test -p peekaboo-mcp", "python3 dev-loop/dev_loop.py lint"]
+
+# ---------------------------------------------------------------------------
+# Generative engine optimization (GEO) — citable facts, machine entry, distribution
+# ---------------------------------------------------------------------------
+
+[[requirement]]
+id = "GEO-01"
+title = "Machine entry: llms.txt and llms-full.txt at repository root"
+milestone = "INF"
+area = "docs"
+priority = "P1"
+status = "open"
+source = "GEO review 2027-01-01; llms.txt spec (Answer.AI); note Google Search does not read llms.txt (2026-12 Search Central guidance)"
+acceptance = [
+  "Repository root serves llms.txt (< 8KB, UTF-8, H1 name, blockquote summary, curated H2 link sections) and llms-full.txt (full docs export) with stable raw URLs",
+  "Fact card (name Peekaboo/秒看, version, Apache-2.0, stack, measured numbers) matches README and CHANGELOG exactly; every link returns 200",
+  "Files are refreshed on each release; robots.txt does not block them",
+]
+verify = ["python3 -c \"from pathlib import Path; assert Path('llms.txt').is_file()\"", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "GEO-02"
+title = "Citable FAQ and comparison pages built from measured numbers"
+milestone = "INF"
+area = "docs"
+priority = "P2"
+status = "open"
+source = "GEO review 2027-01-01; KDD 2024 GEO study (statistics/quotations lift source visibility)"
+acceptance = [
+  "docs/GEO-FAQ.md contains 12-15 self-contained Q&A entries (50-150 words each) anchored to schema_version, release version and BENCHMARKS.md numbers",
+  "Honest comparison pages exist for agent-native viewer vs traditional viewers and local sidecar vs cloud AI retouching, with numbers, not claims",
+  "No unverifiable superlatives; every factual claim links to docs/BENCHMARKS.md or CHANGELOG.md",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "GEO-03"
+title = "README fact card and EN/ZH naming consistency"
+milestone = "INF"
+area = "docs"
+priority = "P1"
+status = "open"
+source = "GEO review 2027-01-01"
+acceptance = [
+  "README.md and README.zh-CN.md state identical facts: project name (Peekaboo / 秒看), current release, licence, status line, known-limitations summary and benchmark references",
+  "A single fact-card block (name, one-line definition, version, licence, stack, key measured numbers) appears once per language and is updated on every release",
+  "docs, skills/peekaboo/SKILL.md and packaging manifests use the same naming without variant spellings",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "GEO-04"
+title = "Agent skill distribution packaging (ClawHub / skills marketplaces)"
+milestone = "INF"
+area = "dist"
+priority = "P2"
+status = "open"
+source = "GEO review 2027-01-01; precedent: meitu/meitu-skills distribution model"
+acceptance = [
+  "skills/peekaboo is packaged for at least one agent-skill marketplace (e.g. ClawHub) with install instructions in README and AGENT-NATIVE.md",
+  "The packaged skill metadata (name, description, licence) matches the repository fact card",
+  "Distribution does not fork the contract: marketplace copy links back to the canonical repo and is refreshed with releases",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "GEO-05"
+title = "AI visibility baseline: fixed question set and hit tracking"
+milestone = "INF"
+area = "docs"
+priority = "P2"
+status = "open"
+source = "GEO review 2027-01-01"
+acceptance = [
+  "A fixed set of 10-20 natural-language questions (EN/ZH, e.g. 'agent-native image viewer', 'Rust low-memory image viewer') is recorded with expected answers and canonical URLs",
+  "A repeatable check procedure (search-style engines + answer engines) documents whether Peekaboo is mentioned and which URL is cited; results are dated and stored under docs/geo/",
+  "Misses are classified (content too thin / crawler blocked / name collision) and routed back to GEO-01/02/03 items",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-01"
+title = "Ship a signed and notarized release to remove first-run Gatekeeper/SmartScreen friction"
+milestone = "INF"
+area = "dist"
+priority = "P0"
+status = "open"
+source = "Human-use review 2027-01-01; tooling already landed by DIST-03"
+acceptance = [
+  "macOS release artifacts are Developer ID signed, notarized and stapled via packaging/macos/notarize.sh, and Gatekeeper opens the app without right-click → Open",
+  "Windows release artifacts are Authenticode signed so SmartScreen no longer warns on first run",
+  "DISTRIBUTION.md is updated: signing becomes the release default (ad-hoc path retained as CI fallback), SHA256SUMS and packaging/releases.json refreshed",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-02"
+title = "Package-manager distribution (Homebrew, winget, scoop)"
+milestone = "INF"
+area = "dist"
+priority = "P0"
+status = "open"
+source = "Human-use review 2027-01-01; packaging/ manifests already prepared"
+acceptance = [
+  "A Homebrew cask installs Peekaboo.app on macOS with checksums matching the GitHub release",
+  "A winget (and optionally scoop) manifest installs the Windows zip without SmartScreen-specific workarounds in docs",
+  "README Quick start lists one-line install commands per platform next to the manual download links",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-03"
+title = "Opt-in check-for-updates (explicit user action, no background network)"
+milestone = "INF"
+area = "app"
+priority = "P1"
+status = "open"
+source = "Human-use review 2027-01-01; must not violate INF-01/02 (no network, no telemetry)"
+acceptance = [
+  "GUI and CLI offer an explicit 'check for updates' action that fetches packaging/releases.json only when invoked",
+  "No background process, timer or automatic network request is introduced; the action is user-initiated per run",
+  "The result shows current vs latest version with the release URL; failure degrades to a structured offline message",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-04"
+title = "GUI interface language layer: extract hardcoded zh strings, ship EN/ZH"
+milestone = "M2"
+area = "app"
+priority = "P1"
+status = "open"
+source = "Human-use review 2027-01-01; blocking for global promotion (GEO-05 audiences)"
+acceptance = [
+  "User-facing strings in crates/peekaboo-app are extracted into a resource layer (no literals in widget code, enforced like the theme-token check)",
+  "Simplified Chinese and English are shipped, selectable via Settings → 语言 and persisted in preferences.json (default follows system locale)",
+  "The design-token contrast/unit tests still pass for both locales' longest strings (no truncation or overflow)",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-05"
+title = "Interactive non-destructive editing workbench: rotate/flip in export stack, UI for the edit stack"
+milestone = "M2"
+area = "app"
+priority = "P1"
+status = "open"
+source = "Human-use review 2027-01-01, corrected after code inspection (crop/mosaic/redact/export already exist); ADR 0005"
+acceptance = [
+  "Rotate 90° steps and horizontal/vertical flip are added to EditOp and composable with existing Crop/Adjust/Mosaic/Redact in one serialisable non-destructive stack",
+  "The GUI exposes an explicit editing mode with an editable op list (reorder, toggle visibility, remove), live preview and undo/redo across the whole stack",
+  "The GUI edit path and CLI batch ops produce identical output for the same parameters (golden-image parity test); export still writes a sibling copy without touching source bytes or mtime",
+]
+verify = ["cargo test -p peekaboo-app", "cargo test -p peekaboo-core", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-06"
+title = "Deferred human-browsing features: similarity/duplicates, EXIF timeline & location, OCR text layer"
+milestone = "M2"
+area = "app"
+priority = "P2"
+status = "open"
+source = "Human-use review 2027-01-01; VIEWING.md §8 deferred ideas"
+acceptance = [
+  "A spec is written for at least the first two: perceptual-similarity clustering / duplicate detection and EXIF timeline + location browsing, reusing AGENT-06 hashes and the IDX-02 JSONL index",
+  "OCR as a selectable text layer over the canvas is specified against the existing ocr pack contract (no new sidecar)",
+  "Each promoted idea is registered as its own requirement before implementation; nothing here widens the footprint gates without a benchmark row",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-07"
+title = "In-app feedback entry: 'report an issue' with prefilled environment block"
+milestone = "INF"
+area = "app"
+priority = "P2"
+status = "open"
+source = "Human-use review 2027-01-01; compensates for the deliberate no-telemetry stance"
+acceptance = [
+  "GUI Help menu (and `peekaboo about --json`) expose a 'report an issue' action that opens the repo issue tracker with a prefilled, user-inspectable environment block (version, OS, format, no file paths or image content)",
+  "The prefilled block is shown to the user before submission and nothing is sent automatically",
+  "Docs mention the channel as the supported feedback path in absence of telemetry",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-08"
+title = "Context menus on canvas, thumbnail strip and folder tree"
+milestone = "M2"
+area = "app"
+priority = "P1"
+status = "open"
+source = "UX review 2027-01-01; ADR 0005 default viewing path"
+acceptance = [
+  "Right-click on the canvas, thumbnail strip and folder tree opens a native context menu with context-appropriate actions (open, open containing folder, copy image/path/colour, add to compare, print, export copy, file management where available)",
+  "Every context-menu item maps to an existing command action so GUI parity and undo semantics are preserved",
+  "Keyboard shortcut equivalent exists for every menu item; menu does not block or obscure the image",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-09"
+title = "Clipboard support: copy image, file path and sampled colour"
+milestone = "M2"
+area = "app"
+priority = "P1"
+status = "open"
+source = "UX review 2027-01-01; currently only two text-only clipboard writes exist"
+acceptance = [
+  "Copy image puts the rendered/exported image on the OS clipboard in a standard format (PNG/TIFF on macOS, CF_BITMAP/DIB on Windows, image/png on Wayland/X11)",
+  "Copy file path and copy sampled colour (#rrggbb) are available from the context menu and shortcuts",
+  "No clipboard write happens without an explicit user action; large-image export is bounded by the existing memory ceiling",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-10"
+title = "Shortcut discoverability: searchable shortcut sheet / command palette"
+milestone = "M2"
+area = "app"
+priority = "P1"
+status = "open"
+source = "UX review 2027-01-01; 40+ shortcuts currently rely on an 8-second '?' hint"
+acceptance = [
+  "A persistent, searchable shortcut/command reference is available from Help menu and a shortcut (e.g. '?' toggles, Shift+? searches), grouped by viewing / editing / browsing / file",
+  "Commands are directly invocable from the palette by name as well as by shortcut",
+  "The reference is generated from the single menu/command registry so it never drifts from actual bindings",
+]
+verify = ["cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "UXH-11"
+title = "Usability walkthrough and visual polish review against fixed human task sets"
+milestone = "M2"
+area = "app"
+priority = "P1"
+status = "open"
+source = "UX review 2027-01-01; ADR 0005 requires human-facing acceptance, not only cargo test + benchmarks"
+acceptance = [
+  "A fixed task set (open an arbitrary image, find and compare two versions, crop/annotate/redact and export a copy, browse a large folder, print) is documented with target step counts and completion times",
+  "At least 5 real users complete the task set; observed blockers, hesitation points and visual hierarchy/transition issues are recorded in docs/ux/",
+  "Findings are triaged into UXH/POOL requirements with priorities; docs/VIEWING.md capability matrix is refreshed to match actual implementation",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "POOL-01"
+title = "Candidate: templates, presets and one-tap beautification / filter recipes"
+milestone = "M2"
+area = "app"
+priority = "P2"
+status = "open"
+source = "Product positioning 2027-01-01; ADR 0005 candidate capability pool (product decision, not architecture exclusion)"
+acceptance = [
+  "A product evaluation compares local bundled presets vs user-defined recipes and records cost, licensing of any bundled assets, and impact on startup/binary ceilings",
+  "If promoted, a concrete requirement is registered with its own acceptance criteria before implementation",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "POOL-02"
+title = "Candidate: sticker / graphic / asset library and collage layouts"
+milestone = "M2"
+area = "app"
+priority = "P2"
+status = "open"
+source = "Product positioning 2027-01-01; ADR 0005 candidate capability pool"
+acceptance = [
+  "A spec defines offline asset packaging, licence review for bundled assets, and a JSON collage layout format compatible with the shared edit stack",
+  "If promoted, a concrete requirement is registered with its own acceptance criteria before implementation",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "POOL-03"
+title = "Candidate: portrait retouch / skin smoothing / face repair"
+milestone = "M2"
+area = "app"
+priority = "P2"
+status = "open"
+source = "Product positioning 2027-01-01; ADR 0005 candidate capability pool"
+acceptance = [
+  "A feasibility evaluation compares open-source local backends (e.g. GFPGAN / CodeFormer) and their model licences against the sidecar contract in ADR 0004",
+  "If promoted, registered as a sidecar pack requirement with GPU/CPU capability probing",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "POOL-04"
+title = "Candidate: favourites / ratings / tags / file organisation actions"
+milestone = "M2"
+area = "app"
+priority = "P2"
+status = "open"
+source = "Product positioning 2027-01-01; ADR 0005 candidate capability pool"
+acceptance = [
+  "A spec defines where metadata lives (sidecar index vs file xattrs, no catalogue database owning user files) and how rename/move/delete/favourite integrate with the IDX-02 index and undo",
+  "If promoted, a concrete requirement is registered with its own acceptance criteria before implementation",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "POOL-05"
+title = "Candidate: video and animated-image playback / frame export"
+milestone = "M2"
+area = "app"
+priority = "P2"
+status = "open"
+source = "Product positioning 2027-01-01; ADR 0005 candidate capability pool"
+acceptance = [
+  "A feasibility evaluation covers decoder licensing, memory ceiling and existing animation frame-proxy infrastructure, and states whether video belongs in core or an opt-in pack",
+  "If promoted, a concrete requirement is registered with its own acceptance criteria before implementation",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "POOL-06"
+title = "Candidate: colour-managed display (ICC / HDR) in GUI"
+milestone = "M2"
+area = "app"
+priority = "P2"
+status = "open"
+source = "Product positioning 2027-01-01; VIEWING.md capability matrix lists colour management as absent"
+acceptance = [
+  "A feasibility evaluation covers display profile / HDR tone mapping on macOS, Windows and Linux and how it interacts with the derived tile cache and footprint gates",
+  "If promoted, a concrete requirement is registered with its own acceptance criteria before implementation",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "POOL-07"
+title = "Candidate: terminal viewing (Sixel / Kitty / iTerm)"
+milestone = "M2"
+area = "app"
+priority = "P2"
+status = "open"
+source = "Product positioning 2027-01-01; VIEWING.md §8 deferred ideas (OCR text layer is tracked in UXH-06)"
+acceptance = [
+  "A feasibility note covers terminal protocol support, memory ceiling and whether terminal viewing belongs in core or an opt-in pack",
+  "If promoted, a concrete requirement is registered with its own acceptance criteria before implementation",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
