@@ -3842,6 +3842,7 @@ session = "user@cubebox-"
 verified_at = "2027-01-01"
 verified_head = "9926591"
 done_at = "2027-01-01"
+commit = "2d8a58f"
 source = "Human-use review 2027-01-01; packaging/ manifests already prepared"
 acceptance = [
   "A Homebrew cask installs Peekaboo.app on macOS with checksums matching the GitHub release",
