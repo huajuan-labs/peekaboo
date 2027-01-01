@@ -570,6 +570,43 @@ returns a structured `pack_missing` error; a quarantined sidecar returns
 `pack_quarantined` until `peekaboo pack reset ocr`; invalid sidecar output returns
 `pack_error`. See [PACKS.md](PACKS.md) for per-platform OCR availability.
 
+### `peekaboo plan <PATH> --instruction TEXT [--selection X,Y,W,H] [--timeout-ms N]` (AGENT-17)
+
+Read-only edit-plan request to the local agent backend
+([AGENT-EDIT.md](AGENT-EDIT.md) line-JSON protocol): emits the validated
+`{"path":...,"instruction":...,"explanation":...,"ops":[...],"width":...,"height":...,"schema_version":1}`.
+Every op is validated against the GUI parity limits (1–16 ops, bounded rects,
+adjust −100..=100, mosaic block 2..=128, retouch prompt ≤ 200 chars) and the
+core edit stack before it is returned; invalid plans return structured
+`invalid_plan`. Discovery checks `PEEKABOO_AGENT_BIN`, `PATH`, then the newest
+installed `agent/<version>/peekaboo-agent` pack; a quarantined pack returns
+`pack_quarantined` until `peekaboo pack reset agent`.
+
+### `peekaboo retouch <PATH> --mode erase|inpaint|text_edit --prompt TEXT [--rect X,Y,W,H] [--mask PATH] [--out PATH] --allow-writes [--timeout-ms N]` (AGENT-17)
+
+[RETOUCH.md](RETOUCH.md) protocol (`PEEKABOO_RETOUCH_BIN` / the `retouch`
+pack): writes a **new** PNG beside the source (default `<stem>-retouch.png`;
+an existing `--out` is refused, the source is never modified) and emits
+`{"output":...,"mode":...,"rect":...,"schema_version":1}`. Requires the
+explicit `--allow-writes` opt-in and honours host-level `--scope`; quarantined
+packs return `pack_quarantined` like `ocr`.
+
+### `peekaboo upscale <PATH> --mode denoise|upscale|deblur [--scale N] [--out PATH] --allow-writes [--timeout-ms N]` (AGENT-17)
+
+[UPSCALE.md](UPSCALE.md) protocol (`PEEKABOO_UPSCALE_BIN` / the `upscale`
+pack): `scale` is 1..=4 for `upscale` and 1 otherwise. Writes a new PNG
+(default `<stem>-denoise.png` / `-upscale.png` / `-deblur.png`) and emits
+`{"output":...,"mode":...,"scale":...,"wall_ms"?,"gpu"?,"input_bytes"?,"output_bytes"?,"schema_version":1}`.
+
+### `peekaboo bgremove <PATH> [--background transparent|white|black] [--out PATH] --allow-writes [--timeout-ms N]` (AGENT-17)
+
+[BG-REMOVE.md](BG-REMOVE.md) protocol (`PEEKABOO_BGREMOVE_BIN` / the
+`bgremove` pack): writes a new cutout PNG (default `<stem>-nobg.png`,
+`-nobg-white.png`, `-nobg-black.png`) and emits the same metrics shape as
+`upscale`. All four commands return structured `pack_missing` /
+`pack_quarantined` / `pack_error` / `timeout` / `invalid_argument` /
+`invalid_output` errors on failure.
+
 ### `peekaboo assoc <status|install|remove>` (ASSOC-01)
 
 Inspect, preview and apply opt-in per-user file associations. Windows writes only `HKCU\Software\Classes\Peekaboo.Image` and `OpenWithProgids` values for formats this build can decode; it never writes a default handler and has no admin requirement. `status` is read-only; `install` and `remove` are dry-run previews unless `--allow-writes` is given (defaults can also be forced with `--dry-run`; combining the two flags is an `invalid_argument` error).

@@ -7,6 +7,7 @@ members = [
     "crates/peekaboo-mcp",
     "crates/peekaboo-app",
     "crates/peekaboo-packs",
+    "crates/peekaboo-sidecar",
 ]
 default-members = [
     "crates/peekaboo-core",
@@ -15,6 +16,7 @@ default-members = [
     "crates/peekaboo-mcp",
     "crates/peekaboo-app",
     "crates/peekaboo-packs",
+    "crates/peekaboo-sidecar",
 ]
 exclude = ["spikes/*"]
 
@@ -44,6 +46,7 @@ peekaboo-core = { path = "crates/peekaboo-core" }
 peekaboo-codecs = { path = "crates/peekaboo-codecs" }
 peekaboo-url = { path = "crates/peekaboo-url" }
 peekaboo-packs = { path = "crates/peekaboo-packs" }
+peekaboo-sidecar = { path = "crates/peekaboo-sidecar" }
 
 [profile.release]
 lto = "fat"

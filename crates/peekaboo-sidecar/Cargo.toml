@@ -1,0 +1,11 @@
+[package]
+name = "peekaboo-sidecar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared offline line-JSON sidecar protocol driver for the GUI AI edit packs"
+
+[dependencies]
+peekaboo-core.workspace = true
+serde_json.workspace = true

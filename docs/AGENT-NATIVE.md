@@ -53,6 +53,18 @@ base64 `data`) in `content[1]`, bounded by `--image-max-edge` (default 512 px) a
 | `measure_stats` | yes | VIEW-06: mean/median luma, min/max luma and clipping percentage for an optional `region` (`core::region_stats_with_profile`) |
 | `measure_diff` | yes | VIEW-06: differing-pixel count, bounding box and channel deltas for two same-size images without a full-frame allocation (`core::diff_highlight_with_profile`); PNG export is CLI-only with `--allow-writes` |
 | `collection_export` | **no** | copy every member of a collection into `to` through the batch write path (`copy` ops, byte-identical, colliding names suffixed `-2`, `-3`, destination folder created on write, existing files refused unless `force: true`); disabled unless `--allow-writes` |
+| `plan_edits` | yes | AGENT-17: run the optional local agent edit-plan backend ([AGENT-EDIT.md](AGENT-EDIT.md) line-JSON protocol); `path` + `instruction` (≤ 500 chars) + optional `selection` returns a validated `explanation` + `ops` plan (crop/adjust/mosaic/redact/retouch, 1–16 ops, bounded rects, adjust −100..=100, mosaic block 2..=128, 120 s timeout) under `schema_version: 1`; nothing is ever written |
+| `retouch_image` | **no** | AGENT-17: run the optional local AI retouch backend ([RETOUCH.md](RETOUCH.md) line-JSON protocol) for `mode` = `erase` / `inpaint` / `text_edit` with `prompt` (≤ 200 chars), optional `rect` and `mask`; writes a **new** PNG only (default `<stem>-retouch.png`, existing files refused, the source is never overwritten), gated by `--allow-writes`, quarantined and omitted from `tools/list` like `ocr`; `return_image: true` appends a bounded base64 PNG block for visual verification |
+| `upscale_image` | **no** | AGENT-17: run the optional local enhance backend ([UPSCALE.md](UPSCALE.md) line-JSON protocol) for `mode` = `denoise` / `upscale` (1..=4x) / `deblur`; writes a **new** PNG only, gated by `--allow-writes`, quarantined like `ocr`, `return_image` supported |
+| `remove_background` | **no** | AGENT-17: run the optional local background-removal backend ([BG-REMOVE.md](BG-REMOVE.md) line-JSON protocol) with `background` = `transparent` (default) / `white` / `black`; writes a **new** PNG only, gated by `--allow-writes`, quarantined like `ocr`, `return_image` supported |
+
+The four AGENT-17 AI edit tools share one sidecar contract: discovery is purely local
+(`PEEKABOO_AGENT_BIN` / `PEEKABOO_RETOUCH_BIN` / `PEEKABOO_UPSCALE_BIN` / `PEEKABOO_BGREMOVE_BIN`,
+then the newest installed pack, then `PATH`; never a download), every request line carries
+`schema_version: 1`, backend failures / timeouts return structured `pack_missing`,
+`pack_quarantined`, `pack_error`, `timeout`, `invalid_plan` or `invalid_output` errors, and
+repeated crashes quarantine the pack exactly like OCR (`peekaboo pack reset <pack>`).
+The CLI exposes the same protocols as `peekaboo plan` / `retouch` / `upscale` / `bgremove`.
 
 All write tools are off by default; a denied write returns a structured `is_error: true` tool
 result with `write_denied`, never a silent no-op. Hosts can narrow write access further

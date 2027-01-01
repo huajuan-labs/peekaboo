@@ -3625,3 +3625,135 @@ fn host_scope_flag_refuses_write_targets_outside_directory() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// AGENT-17: `peekaboo retouch` / `plan` drive the local line-JSON sidecar
+/// protocol end to end, honour --allow-writes gating and never overwrite the
+/// source; the sidecar lifecycle (env discovery, structured errors) matches the GUI.
+#[cfg(unix)]
+#[test]
+fn ai_edit_subcommands_drive_local_backends_end_to_end() {
+    let dir = std::env::temp_dir().join(format!(
+        "peekaboo-ai-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("src.png");
+    image::RgbaImage::from_pixel(16, 12, image::Rgba([5, 6, 7, 255]))
+        .save(&src)
+        .unwrap();
+    let template = dir.join("template.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 50, 60, 255]))
+        .save(&template)
+        .unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    fn fake_backend(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
+    // Write commands refuse without --allow-writes.
+    let denied = Command::new(bin)
+        .args([
+            "retouch",
+            &src.to_string_lossy(),
+            "--mode",
+            "erase",
+            "--prompt",
+            "x",
+        ])
+        .output()
+        .unwrap();
+    assert_error_json(&denied, "write_denied");
+
+    // Fake retouch backend writes the template beside the source and answers
+    // the line-JSON protocol with progress + result.
+    let out = dir.join("src-retouch.png");
+    let backend = dir.join("peekaboo-retouch");
+    let body = format!(
+        "cat > /dev/null\ncp '{}' '{}'\nprintf '%s\\n' '{{\"schema_version\":1,\"event\":\"progress\",\"progress\":40,\"stage\":\"mask\"}}'\nprintf '%s\\n' '{{\"schema_version\":1,\"event\":\"result\",\"output\":\"{}\"}}'\n",
+        template.display(),
+        out.display(),
+        out.display()
+    );
+    fake_backend(&backend, &body);
+
+    let ok = Command::new(bin)
+        .args([
+            "retouch",
+            &src.to_string_lossy(),
+            "--mode",
+            "erase",
+            "--prompt",
+            "remove the person",
+            "--allow-writes",
+        ])
+        .env("PEEKABOO_RETOUCH_BIN", &backend)
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "stderr: {:?}", ok.stderr);
+    let v: Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["output"], out.display().to_string());
+    assert_eq!(v["mode"], "erase");
+    assert!(out.is_file());
+
+    // Running again with the same explicit output refuses to overwrite.
+    let again = Command::new(bin)
+        .args([
+            "retouch",
+            &src.to_string_lossy(),
+            "--mode",
+            "erase",
+            "--prompt",
+            "x",
+            "--allow-writes",
+            "--out",
+            &out.to_string_lossy(),
+        ])
+        .env("PEEKABOO_RETOUCH_BIN", &backend)
+        .output()
+        .unwrap();
+    let v = assert_error_json(&again, "invalid_argument");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already exists"),
+        "{}",
+        v["error"]["message"]
+    );
+
+    // Fake agent backend returns a valid plan; `plan` is read-only.
+    let agent = dir.join("peekaboo-agent");
+    fake_backend(
+        &agent,
+        r#"cat > /dev/null
+printf '%s\n' '{"schema_version":1,"event":"plan","explanation":"pixelate","ops":[{"kind":"mosaic","x":0,"y":0,"width":8,"height":8,"block":8}]}'
+"#,
+    );
+    let planned = Command::new(bin)
+        .args([
+            "plan",
+            &src.to_string_lossy(),
+            "--instruction",
+            "pixelate the corner",
+        ])
+        .env("PEEKABOO_AGENT_BIN", &agent)
+        .output()
+        .unwrap();
+    assert!(planned.status.success(), "stderr: {:?}", planned.stderr);
+    let v: Value = serde_json::from_slice(&planned.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["explanation"], "pixelate");
+    assert_eq!(v["ops"].as_array().unwrap().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -297,7 +297,7 @@ verify = ["cargo test -p peekaboo-packs", "cargo test -p peekaboo-mcp", "python3
 
 | ID | 优先级 | 缺口 | 说明 |
 |----|-------|------|------|
-| **AGENT-17** | **P0** | GUI AI 编辑协议未暴露 | 将 `retouch` / `agent plan` / `upscale` / `bgremove` 接成 MCP 工具与 CLI 子命令，沿用相同校验、超时、隔离与只读保护 |
+| **AGENT-17** ✅ 已实现 | **P0** | GUI AI 编辑协议未暴露 | 已落地（2027-01-01）：新增共享离线协议驱动 crate `peekaboo-sidecar`；MCP 工具 `plan_edits`（只读）/ `retouch_image` / `upscale_image` / `remove_background`，CLI 子命令 `plan` / `retouch` / `upscale` / `bgremove`；沿用 GUI 校验极限（1–16 ops、bounded rects、prompt ≤ 200、timeout 120/180 s）、结构化错误（`pack_missing` / `pack_quarantined` / `pack_error` / `timeout` / `invalid_plan` / `invalid_output`）、`--allow-writes` 门控、仅写新 PNG、与 OCR 相同的 crash-loop 隔离与 `tools/list` 省略 |
 | **AGENT-18** | **P1** | MCP 缺 pack 生命周期工具 | `pack_list/status/install/run/reset`，让 agent 遇到 `pack_quarantined` 可自愈 |
 | **AGENT-19** | **P1** | MCP 缺流式 watch | 以 resources 订阅 / SSE / notifications 暴露 `watch` 的截图→agent 管道 |
 | **AGENT-20** | **P2** | MCP 缺索引/缓存管理 parity | `index_refresh/stats`、`cache_stats/purge`、`measure_diff` PNG 导出 |

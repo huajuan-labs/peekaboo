@@ -3850,6 +3850,7 @@ dependencies = [
  "peekaboo-core",
  "peekaboo-mcp",
  "peekaboo-packs",
+ "peekaboo-sidecar",
  "peekaboo-url",
  "serde",
  "serde_json",
@@ -3884,6 +3885,7 @@ dependencies = [
  "image",
  "peekaboo-codecs",
  "peekaboo-core",
+ "peekaboo-sidecar",
  "peekaboo-url",
  "serde",
  "serde_json",
@@ -3894,6 +3896,14 @@ name = "peekaboo-packs"
 version = "0.3.0"
 dependencies = [
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "peekaboo-sidecar"
+version = "0.3.0"
+dependencies = [
+ "peekaboo-core",
  "serde_json",
 ]
 

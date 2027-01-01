@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+mod ai_edit;
 mod assoc;
 mod batch;
 mod cache;
@@ -485,6 +486,87 @@ enum Command {
     },
     /// Run the installed offline OCR sidecar on an image and emit its JSON.
     Ocr { path: PathBuf },
+    /// Run the local AI retouch backend (erase / inpaint / text_edit) as a new PNG.
+    /// Requires --allow-writes; the source is never overwritten (AGENT-17).
+    Retouch {
+        /// Source image path
+        path: PathBuf,
+        /// Retouch operation: erase, inpaint or text_edit
+        #[arg(long)]
+        mode: String,
+        /// Text instruction for the backend (max 200 characters)
+        #[arg(long)]
+        prompt: String,
+        /// Selection X,Y,W,H in display-oriented source pixels
+        #[arg(long)]
+        rect: Option<String>,
+        /// Optional mask PNG path in source coordinates
+        #[arg(long)]
+        mask: Option<PathBuf>,
+        /// Output PNG path (defaults to <stem>-retouch.png; must not exist)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Explicit opt-in: permit writing a new output file
+        #[arg(long)]
+        allow_writes: bool,
+        /// Backend timeout in milliseconds (default 180000)
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    /// Ask the local agent backend for a validated edit plan (crop / adjust /
+    /// mosaic / redact / retouch ops). Read-only: nothing is written (AGENT-17).
+    Plan {
+        /// Source image path
+        path: PathBuf,
+        /// Natural-language edit instruction (max 500 characters)
+        #[arg(long)]
+        instruction: String,
+        /// Optional drag-selection X,Y,W,H forwarded to the backend
+        #[arg(long)]
+        selection: Option<String>,
+        /// Backend timeout in milliseconds (default 120000)
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    /// Run the local enhance backend (denoise / upscale / deblur) as a new PNG.
+    /// Requires --allow-writes; the source is never overwritten (AGENT-17).
+    Upscale {
+        /// Source image path
+        path: PathBuf,
+        /// Enhancement operation: denoise, upscale or deblur
+        #[arg(long)]
+        mode: String,
+        /// Upscale factor (1..=4 for upscale, 1 otherwise)
+        #[arg(long, default_value_t = 1)]
+        scale: u32,
+        /// Output PNG path (defaults to <stem>-denoise/-upscale/-deblur.png)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Explicit opt-in: permit writing a new output file
+        #[arg(long)]
+        allow_writes: bool,
+        /// Backend timeout in milliseconds (default 180000)
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
+    /// Run the local background-removal backend into a cutout PNG.
+    /// Requires --allow-writes; the source is never overwritten (AGENT-17).
+    Bgremove {
+        /// Source image path
+        path: PathBuf,
+        /// Output background: transparent (default), white or black
+        #[arg(long, default_value = "transparent")]
+        background: String,
+        /// Output PNG path (defaults to <stem>-nobg.png)
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Explicit opt-in: permit writing a new output file
+        #[arg(long)]
+        allow_writes: bool,
+        /// Backend timeout in milliseconds (default 180000)
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1234,6 +1316,55 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
         }
         Command::Ocr { path } => {
             ocr::run_ocr(&path, compact)?;
+        }
+        Command::Retouch {
+            path,
+            mode,
+            prompt,
+            rect,
+            mask,
+            out,
+            allow_writes,
+            timeout_ms,
+        } => {
+            ai_edit::run_retouch(
+                &path,
+                &mode,
+                &prompt,
+                rect,
+                mask,
+                out,
+                allow_writes,
+                timeout_ms,
+                compact,
+            )?;
+        }
+        Command::Plan {
+            path,
+            instruction,
+            selection,
+            timeout_ms,
+        } => {
+            ai_edit::run_plan(&path, &instruction, selection, timeout_ms, compact)?;
+        }
+        Command::Upscale {
+            path,
+            mode,
+            scale,
+            out,
+            allow_writes,
+            timeout_ms,
+        } => {
+            ai_edit::run_upscale(&path, &mode, scale, out, allow_writes, timeout_ms, compact)?;
+        }
+        Command::Bgremove {
+            path,
+            background,
+            out,
+            allow_writes,
+            timeout_ms,
+        } => {
+            ai_edit::run_bgremove(&path, &background, out, allow_writes, timeout_ms, compact)?;
         }
     }
     Ok(())

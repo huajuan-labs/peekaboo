@@ -505,11 +505,112 @@ pub fn catalogue() -> Vec<ToolSpec> {
             writes: false,
             destructive: false,
         },
+        ToolSpec {
+            name: "plan_edits",
+            description: "Run the optional local agent edit-plan backend (docs/AGENT-EDIT.md line-JSON protocol) and return a validated plan of crop/adjust/mosaic/redact/retouch ops with schema_version 1 and GUI parity limits (1-16 ops, bounded rects, 120 s timeout). Never writes files; fails clearly when the backend is not installed.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Source image path" },
+                    "instruction": { "type": "string", "maxLength": 500, "description": "Natural-language edit instruction" },
+                    "selection": {
+                        "oneOf": [
+                            region_schema(),
+                            { "type": "string", "description": "Region as 'X,Y,W,H'" }
+                        ],
+                        "description": "Optional drag-selection in display-oriented source pixels forwarded to the backend"
+                    }
+                },
+                "required": ["path", "instruction"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "retouch_image",
+            description: "Run the optional local AI retouch backend (docs/RETOUCH.md line-JSON protocol) for erase / inpaint / text_edit. Writes a new PNG only (never overwrites the source or an existing file), gated by --allow-writes, quarantined like ocr; optional return_image returns a bounded base64 PNG block for visual verification.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Source image path" },
+                    "mode": { "type": "string", "enum": ["erase", "inpaint", "text_edit"], "description": "Retouch operation" },
+                    "prompt": { "type": "string", "maxLength": 200, "description": "Text instruction for the backend" },
+                    "rect": {
+                        "oneOf": [
+                            region_schema(),
+                            { "type": "string", "description": "Region as 'X,Y,W,H'" }
+                        ],
+                        "description": "Optional selection in display-oriented source pixels"
+                    },
+                    "mask": { "type": "string", "description": "Optional mask PNG path in source coordinates" },
+                    "out": { "type": "string", "description": "Output PNG path (default <stem>-retouch.png; must not exist)" },
+                    "return_image": { "type": "boolean", "description": "Also return a bounded base64 PNG image block of the result" }
+                },
+                "required": ["path", "mode", "prompt"],
+                "additionalProperties": false
+            }),
+            writes: true,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "upscale_image",
+            description: "Run the optional local enhance backend (docs/UPSCALE.md line-JSON protocol) for denoise / upscale (1..=4x) / deblur. Writes a new PNG only, gated by --allow-writes, quarantined like ocr; optional return_image returns a bounded base64 PNG block for visual verification.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Source image path" },
+                    "mode": { "type": "string", "enum": ["denoise", "upscale", "deblur"], "description": "Enhancement operation" },
+                    "scale": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Upscale factor (1..=4 for upscale, 1 otherwise, default 1)" },
+                    "out": { "type": "string", "description": "Output PNG path (default <stem>-denoise.png / -upscale.png / -deblur.png; must not exist)" },
+                    "return_image": { "type": "boolean", "description": "Also return a bounded base64 PNG image block of the result" }
+                },
+                "required": ["path", "mode"],
+                "additionalProperties": false
+            }),
+            writes: true,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "remove_background",
+            description: "Run the optional local background-removal backend (docs/BG-REMOVE.md line-JSON protocol) producing a transparent / white / black cutout PNG. Writes a new file only, gated by --allow-writes, quarantined like ocr; optional return_image returns a bounded base64 PNG block for visual verification.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Source image path" },
+                    "background": { "type": "string", "enum": ["transparent", "white", "black"], "description": "Output background (default transparent)" },
+                    "out": { "type": "string", "description": "Output PNG path (default <stem>-nobg.png / -nobg-white.png / -nobg-black.png; must not exist)" },
+                    "return_image": { "type": "boolean", "description": "Also return a bounded base64 PNG image block of the result" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            writes: true,
+            destructive: false,
+        },
     ]
 }
 
 pub fn tools_list() -> Value {
-    tools_list_with_quarantined_ocr(crate::ocr::ocr_quarantine_reason().is_some())
+    let mut omitted: Vec<&str> = Vec::new();
+    if crate::ocr::ocr_quarantine_reason().is_some() {
+        omitted.push("ocr");
+    }
+    // AGENT-17: the four GUI AI edit packs are omitted from tools/list when
+    // quarantined, exactly like the ocr sidecar (M4-06).
+    if peekaboo_sidecar::quarantine_reason(&peekaboo_sidecar::AGENT).is_some() {
+        omitted.push("plan_edits");
+    }
+    if peekaboo_sidecar::quarantine_reason(&peekaboo_sidecar::RETOUCH).is_some() {
+        omitted.push("retouch_image");
+    }
+    if peekaboo_sidecar::quarantine_reason(&peekaboo_sidecar::UPSCALE).is_some() {
+        omitted.push("upscale_image");
+    }
+    if peekaboo_sidecar::quarantine_reason(&peekaboo_sidecar::BGREMOVE).is_some() {
+        omitted.push("remove_background");
+    }
+    tools_list_with_omitted(&omitted)
 }
 
 /// `tools/list` filtered by the host's effective permissions (AGENT-03): write tools that are
@@ -618,12 +719,12 @@ fn collect_write_targets(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// `tools/list` with an explicit quarantine flag (M4-06): a quarantined sidecar pack
-/// is omitted from registration so agents do not call into a crash loop.
-fn tools_list_with_quarantined_ocr(ocr_quarantined: bool) -> Value {
+/// `tools/list` with explicit omitted tool names (M4-06): quarantined sidecar packs
+/// are omitted from registration so agents do not call into a crash loop.
+fn tools_list_with_omitted(omitted: &[&str]) -> Value {
     let tools: Vec<Value> = catalogue()
         .into_iter()
-        .filter(|spec| !(ocr_quarantined && spec.name == "ocr"))
+        .filter(|spec| !omitted.contains(&spec.name))
         .map(|spec| {
             json!({
                 "name": spec.name,
@@ -887,6 +988,56 @@ fn collection_show_json(
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>(),
     }))
+}
+
+fn sidecar_error(err: peekaboo_sidecar::SidecarError) -> ToolResult {
+    ToolResult::structured_error(err.code, err.message)
+}
+
+/// Display-oriented source dimensions after EXIF orientation (GUI parity for the
+/// rect/selection coordinates forwarded to sidecar backends).
+fn image_display_dimensions(path: &Path) -> Result<(u32, u32), ToolResult> {
+    match peekaboo_core::image_info_v1(path) {
+        Ok(info) => Ok((info.width(), info.height())),
+        Err(e) => Err(ToolResult::error(e.to_string())),
+    }
+}
+
+fn region_to_rect(region: Option<peekaboo_core::Region>) -> Option<[u32; 4]> {
+    region.map(|region| [region.x, region.y, region.w, region.h])
+}
+
+fn with_optional(mut value: Value, key: &str, field: Option<u64>) -> Value {
+    if let Some(field) = field {
+        value[key] = json!(field);
+    }
+    value
+}
+
+/// AGENT-17: shared argument parsing for the three write-sidecar tools. Returns
+/// the resolved output path (auto-named beside the source when omitted).
+fn sidecar_output_arg(args: &Value, path: &str, suffix: &str) -> Result<PathBuf, ToolResult> {
+    match args.get("out") {
+        None | Some(Value::Null) => {
+            peekaboo_sidecar::unique_output(Path::new(path), suffix).map_err(sidecar_error)
+        }
+        Some(Value::String(s)) if !s.is_empty() => Ok(PathBuf::from(s)),
+        Some(_) => Err(ToolResult::error("invalid string argument 'out'")),
+    }
+}
+
+fn sidecar_return_image(
+    output: &Path,
+    args: &Value,
+    permissions: &Permissions,
+) -> Result<Option<Vec<u8>>, ToolResult> {
+    let return_image = arg_bool(args, "return_image").map_err(ToolResult::error)?;
+    if !return_image {
+        return Ok(None);
+    }
+    let limits = permissions.image_limits();
+    let profile = peekaboo_core::Profile::parse("default").expect("default profile always parses");
+    encode_image_content(output, limits.max_edge, None, profile, limits).map(Some)
 }
 
 /// Dispatch a `tools/call` to a core function, routing optional-format paths through
@@ -1340,6 +1491,269 @@ fn call_inner(
             match run_ocr(sidecars, Path::new(path)) {
                 Ok(value) => ToolResult::json(value),
                 Err(e) => ToolResult::error(e),
+            }
+        }
+        "plan_edits" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let instruction = match arg_str(&args, "instruction") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let selection = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let (width, height) = match image_display_dimensions(Path::new(path)) {
+                Ok(d) => d,
+                Err(result) => return result,
+            };
+            let binary = peekaboo_sidecar::find_spec_binary(&peekaboo_sidecar::AGENT);
+            match peekaboo_sidecar::run_plan(
+                binary.as_deref(),
+                instruction,
+                region_to_rect(selection),
+                Path::new(path),
+                width,
+                height,
+                peekaboo_sidecar::AGENT_TIMEOUT,
+                peekaboo_sidecar::packs_root().as_deref(),
+            ) {
+                Ok(plan) => {
+                    let payload = json!({
+                        "path": path,
+                        "explanation": plan.explanation,
+                        "ops": plan.ops,
+                        "selection": region_to_rect(selection)
+                            .map(|rect| json!({"x": rect[0], "y": rect[1], "w": rect[2], "h": rect[3]})),
+                        "width": width,
+                        "height": height,
+                        "schema_version": 1,
+                    });
+                    ToolResult::json(payload)
+                }
+                Err(e) => sidecar_error(e),
+            }
+        }
+        "retouch_image" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let mode = match arg_str(&args, "mode") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let prompt = match arg_str(&args, "prompt") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let rect = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let mask = match args.get("mask") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) if !s.is_empty() => Some(PathBuf::from(s)),
+                Some(_) => return ToolResult::error("invalid string argument 'mask'"),
+            };
+            let out = match sidecar_output_arg(&args, path, "-retouch") {
+                Ok(out) => out,
+                Err(result) => return result,
+            };
+            let (width, height) = match image_display_dimensions(Path::new(path)) {
+                Ok(d) => d,
+                Err(result) => return result,
+            };
+            let binary = peekaboo_sidecar::find_spec_binary(&peekaboo_sidecar::RETOUCH);
+            let outcome = match peekaboo_sidecar::run_retouch(
+                binary.as_deref(),
+                mode,
+                Path::new(path),
+                &out,
+                region_to_rect(rect),
+                mask.as_deref(),
+                prompt,
+                width,
+                height,
+                peekaboo_sidecar::RETOUCH_TIMEOUT,
+                peekaboo_sidecar::packs_root().as_deref(),
+            ) {
+                Ok(outcome) => outcome,
+                Err(e) => return sidecar_error(e),
+            };
+            let payload = with_optional(
+                json!({
+                    "output": outcome.output.display().to_string(),
+                    "mode": mode,
+                    "rect": region_to_rect(rect)
+                        .map(|rect| json!({"x": rect[0], "y": rect[1], "w": rect[2], "h": rect[3]})),
+                    "prompt": prompt,
+                    "schema_version": 1,
+                }),
+                "wall_ms",
+                outcome.wall_ms,
+            );
+            match sidecar_return_image(&outcome.output, &args, permissions) {
+                Ok(Some(png)) => ToolResult::json_with_image(payload, &png),
+                Ok(None) => ToolResult::json(payload),
+                Err(result) => result,
+            }
+        }
+        "upscale_image" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let mode = match arg_str(&args, "mode") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let scale = match args.get("scale") {
+                None | Some(Value::Null) => 1,
+                Some(v) => match v.as_u64() {
+                    Some(n) if n > 0 && n <= 4 => n as u32,
+                    _ => return ToolResult::error("invalid integer argument 'scale' (1..=4)"),
+                },
+            };
+            let suffix = match mode {
+                "denoise" => "-denoise",
+                "upscale" => "-upscale",
+                "deblur" => "-deblur",
+                other => {
+                    return ToolResult::error(format!(
+                        "unknown mode '{other}' (expected denoise, upscale or deblur)"
+                    ));
+                }
+            };
+            let out = match sidecar_output_arg(&args, path, suffix) {
+                Ok(out) => out,
+                Err(result) => return result,
+            };
+            let (width, height) = match image_display_dimensions(Path::new(path)) {
+                Ok(d) => d,
+                Err(result) => return result,
+            };
+            let binary = peekaboo_sidecar::find_spec_binary(&peekaboo_sidecar::UPSCALE);
+            let outcome = match peekaboo_sidecar::run_upscale(
+                binary.as_deref(),
+                mode,
+                scale,
+                Path::new(path),
+                &out,
+                width,
+                height,
+                peekaboo_sidecar::SIDE_TIMEOUT,
+                peekaboo_sidecar::packs_root().as_deref(),
+            ) {
+                Ok(outcome) => outcome,
+                Err(e) => return sidecar_error(e),
+            };
+            let payload = with_optional(
+                with_optional(
+                    with_optional(
+                        json!({
+                            "output": outcome.output.display().to_string(),
+                            "mode": mode,
+                            "scale": scale,
+                            "schema_version": 1,
+                        }),
+                        "wall_ms",
+                        outcome.wall_ms,
+                    ),
+                    "input_bytes",
+                    outcome.input_bytes,
+                ),
+                "output_bytes",
+                outcome.output_bytes,
+            );
+            let payload = match outcome.gpu {
+                Some(gpu) => {
+                    let mut payload = payload;
+                    payload["gpu"] = json!(gpu);
+                    payload
+                }
+                None => payload,
+            };
+            match sidecar_return_image(&outcome.output, &args, permissions) {
+                Ok(Some(png)) => ToolResult::json_with_image(payload, &png),
+                Ok(None) => ToolResult::json(payload),
+                Err(result) => result,
+            }
+        }
+        "remove_background" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let background = match args.get("background") {
+                None | Some(Value::Null) => "transparent",
+                Some(Value::String(s)) if !s.is_empty() => s.as_str(),
+                Some(_) => return ToolResult::error("invalid string argument 'background'"),
+            };
+            let suffix = match background {
+                "transparent" => "-nobg",
+                "white" => "-nobg-white",
+                "black" => "-nobg-black",
+                other => {
+                    return ToolResult::error(format!(
+                        "unknown background '{other}' (expected transparent, white or black)"
+                    ));
+                }
+            };
+            let out = match sidecar_output_arg(&args, path, suffix) {
+                Ok(out) => out,
+                Err(result) => return result,
+            };
+            let (width, height) = match image_display_dimensions(Path::new(path)) {
+                Ok(d) => d,
+                Err(result) => return result,
+            };
+            let binary = peekaboo_sidecar::find_spec_binary(&peekaboo_sidecar::BGREMOVE);
+            let outcome = match peekaboo_sidecar::run_bgremove(
+                binary.as_deref(),
+                background,
+                Path::new(path),
+                &out,
+                width,
+                height,
+                peekaboo_sidecar::SIDE_TIMEOUT,
+                peekaboo_sidecar::packs_root().as_deref(),
+            ) {
+                Ok(outcome) => outcome,
+                Err(e) => return sidecar_error(e),
+            };
+            let payload = with_optional(
+                with_optional(
+                    with_optional(
+                        json!({
+                            "output": outcome.output.display().to_string(),
+                            "background": background,
+                            "schema_version": 1,
+                        }),
+                        "wall_ms",
+                        outcome.wall_ms,
+                    ),
+                    "input_bytes",
+                    outcome.input_bytes,
+                ),
+                "output_bytes",
+                outcome.output_bytes,
+            );
+            let payload = match outcome.gpu {
+                Some(gpu) => {
+                    let mut payload = payload;
+                    payload["gpu"] = json!(gpu);
+                    payload
+                }
+                None => payload,
+            };
+            match sidecar_return_image(&outcome.output, &args, permissions) {
+                Ok(Some(png)) => ToolResult::json_with_image(payload, &png),
+                Ok(None) => ToolResult::json(payload),
+                Err(result) => result,
             }
         }
         "thumbnail" => {
@@ -1862,8 +2276,8 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 23);
-        assert_eq!(specs.iter().filter(|s| s.writes).count(), 6);
+        assert_eq!(specs.len(), 27);
+        assert_eq!(specs.iter().filter(|s| s.writes).count(), 9);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
             read_only,
@@ -1884,7 +2298,8 @@ mod tests {
                 "measure_ruler",
                 "measure_palette",
                 "measure_stats",
-                "measure_diff"
+                "measure_diff",
+                "plan_edits"
             ]
         );
         let write_names: Vec<_> = specs.iter().filter(|s| s.writes).map(|s| s.name).collect();
@@ -1896,12 +2311,15 @@ mod tests {
                 "rename",
                 "batch",
                 "collection_edit",
-                "collection_export"
+                "collection_export",
+                "retouch_image",
+                "upscale_image",
+                "remove_background"
             ]
         );
-        let list = tools_list_with_quarantined_ocr(false);
+        let list = tools_list_with_omitted(&[]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 27);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -1913,6 +2331,9 @@ mod tests {
                     | "batch"
                     | "collection_edit"
                     | "collection_export"
+                    | "retouch_image"
+                    | "upscale_image"
+                    | "remove_background"
             );
             let destructive = matches!(
                 name,
@@ -1929,16 +2350,34 @@ mod tests {
     #[test]
     fn quarantined_ocr_tool_is_omitted_from_tools_list() {
         // A quarantined sidecar pack (M4-06) is not advertised to agents.
-        let list = tools_list_with_quarantined_ocr(true);
+        let list = tools_list_with_omitted(&["ocr"]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 26);
         assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
 
         // Read-only tools still list ocr when no quarantine is active.
-        let healthy = tools_list_with_quarantined_ocr(false);
+        let healthy = tools_list_with_omitted(&[]);
         let tools = healthy["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 27);
         assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
+
+        // AGENT-17: the AI edit packs follow the same quarantine omission rule.
+        let list = tools_list_with_omitted(&[
+            "plan_edits",
+            "retouch_image",
+            "upscale_image",
+            "remove_background",
+        ]);
+        let tools = list["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 23);
+        for name in [
+            "plan_edits",
+            "retouch_image",
+            "upscale_image",
+            "remove_background",
+        ] {
+            assert!(tools.iter().all(|tool| tool["name"] != name), "{list}");
+        }
     }
 
     #[test]
@@ -2370,6 +2809,214 @@ mod tests {
                 .text
                 .contains("not found or is not executable")
         );
+    }
+
+    /// AGENT-17: reads the structured error code from a failed tool result.
+    fn ai_error_code(result: &ToolResult) -> String {
+        let v: Value = serde_json::from_str(&result.content[0].text).unwrap();
+        v["error"]["code"].as_str().unwrap_or_default().to_string()
+    }
+
+    #[test]
+    fn ai_edit_tools_require_write_opt_in_and_fail_clearly_without_backends() {
+        let _guard = crate::ocr::ENV_LOCK.lock().unwrap();
+        let dir = temp_dir("ai-gate");
+        let png = dir.join("src.png");
+        image::RgbImage::from_pixel(16, 12, image::Rgb([5, 6, 7]))
+            .save(&png)
+            .unwrap();
+
+        // plan_edits is read-only: reachable without --allow-writes, and the missing
+        // backend surfaces the structured pack_missing error.
+        let plan = read_only_call(
+            "plan_edits",
+            Some(&json!({"path": png, "instruction": "blur the corner"})),
+        );
+        assert!(plan.is_error);
+        assert_eq!(ai_error_code(&plan), "pack_missing");
+
+        // The three write tools are gated behind --allow-writes before anything runs.
+        let denied = read_only_call(
+            "retouch_image",
+            Some(&json!({"path": png, "mode": "erase", "prompt": "remove"})),
+        );
+        assert!(denied.is_error);
+        assert_eq!(ai_error_code(&denied), "write_denied");
+        for (name, args) in [
+            ("upscale_image", json!({"path": png, "mode": "denoise"})),
+            ("remove_background", json!({"path": png})),
+        ] {
+            let denied = read_only_call(name, Some(&args));
+            assert!(denied.is_error);
+            assert_eq!(ai_error_code(&denied), "write_denied", "{name}");
+        }
+
+        // Unknown modes fail fast with invalid_argument.
+        let perms = Permissions::new(true);
+        let bad = call(
+            "upscale_image",
+            Some(&json!({"path": png, "mode": "sharpen"})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(bad.is_error);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn fake_backend(dir: &Path, filename: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(filename);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retouch_and_plan_tools_drive_local_backends_end_to_end() {
+        let _guard = crate::ocr::ENV_LOCK.lock().unwrap();
+        let dir = temp_dir("ai-e2e");
+        let png = dir.join("src.png");
+        image::RgbImage::from_pixel(16, 12, image::Rgb([5, 6, 7]))
+            .save(&png)
+            .unwrap();
+        let template = dir.join("template.png");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([40, 50, 60]))
+            .save(&template)
+            .unwrap();
+
+        // retouch: the fake backend copies the template beside the source and
+        // answers the line-JSON protocol; the tool returns output + image block.
+        let out = dir.join("src-retouch.png");
+        let body = format!(
+            r#"cat > /dev/null; cp '{tpl}' '{outp}'; printf '{{"schema_version":1,"event":"progress","progress":40,"stage":"mask"}}\n{{"schema_version":1,"event":"result","output":"{outp}","wall_ms":7}}\n'"#,
+            tpl = template.display(),
+            outp = out.display()
+        );
+        let backend = fake_backend(&dir, "peekaboo-retouch", &body);
+        // SAFETY: ENV_LOCK serialises every test that reads or writes this variable.
+        unsafe {
+            std::env::set_var("PEEKABOO_RETOUCH_BIN", &backend);
+        }
+        let perms = Permissions::new(true);
+        let result = call(
+            "retouch_image",
+            Some(&json!({"path": png, "mode": "erase", "prompt": "remove", "return_image": true})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(!result.is_error, "{}", result.content[0].text);
+        let v: Value = serde_json::from_str(&result.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["output"], out.display().to_string());
+        assert_eq!(v["wall_ms"], 7);
+        assert!(result.content.iter().any(|c| c.kind == "image"));
+        assert!(out.is_file());
+
+        // An explicit out that already exists is refused (never overwrite).
+        let again = call(
+            "retouch_image",
+            Some(&json!({"path": png, "mode": "erase", "prompt": "remove", "out": out})),
+            &perms,
+            &Sidecars::default(),
+        );
+        assert!(again.is_error);
+        assert!(again.content[0].text.contains("already exists"));
+
+        // plan_edits with a fake agent backend returning a valid plan.
+        let plan_json = r#"{"schema_version":1,"event":"plan","explanation":"pixelate corner","ops":[{"kind":"mosaic","x":0,"y":0,"width":8,"height":8,"block":8}]}"#;
+        let body = format!(r#"cat > /dev/null; printf '{plan_json}\n'"#);
+        let agent = fake_backend(&dir, "peekaboo-agent", &body);
+        unsafe {
+            std::env::set_var("PEEKABOO_AGENT_BIN", &agent);
+        }
+        let result = read_only_call(
+            "plan_edits",
+            Some(&json!({"path": png, "instruction": "pixelate the corner"})),
+        );
+        assert!(!result.is_error, "{}", result.content[0].text);
+        let v: Value = serde_json::from_str(&result.content[0].text).unwrap();
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(v["explanation"], "pixelate corner");
+        assert_eq!(v["ops"].as_array().unwrap().len(), 1);
+
+        // An invalid plan (out-of-bounds rect) is rejected with invalid_plan.
+        let bad_json = r#"{"schema_version":1,"event":"plan","explanation":"x","ops":[{"kind":"crop","x":0,"y":0,"width":999,"height":999}]}"#;
+        let body = format!(r#"printf '{bad_json}\n'"#);
+        let agent = fake_backend(&dir, "peekaboo-agent", &body);
+        unsafe {
+            std::env::set_var("PEEKABOO_AGENT_BIN", &agent);
+        }
+        let result = read_only_call(
+            "plan_edits",
+            Some(&json!({"path": png, "instruction": "crop everything"})),
+        );
+        assert!(result.is_error);
+        assert_eq!(ai_error_code(&result), "invalid_plan");
+
+        unsafe {
+            std::env::remove_var("PEEKABOO_RETOUCH_BIN");
+            std::env::remove_var("PEEKABOO_AGENT_BIN");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn quarantined_edit_packs_are_omitted_from_tools_list_and_refused() {
+        let _guard = crate::ocr::ENV_LOCK.lock().unwrap();
+        let dir = temp_dir("ai-quarantine");
+        let packs = dir.join("packs");
+        std::fs::create_dir_all(packs.join("quarantine")).unwrap();
+        let reason = "sidecar 'retouch' crashed 3 times within 300 seconds; run `peekaboo pack reset retouch` to allow launching it again";
+        std::fs::write(
+            packs.join("quarantine/retouch.json"),
+            json!({
+                "schema_version": 1,
+                "name": "retouch",
+                "crashes": [1, 2, 3],
+                "quarantined": true,
+                "reason": reason,
+                "updated_secs": 3
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // SAFETY: ENV_LOCK serialises every test that reads or writes this variable.
+        unsafe {
+            std::env::set_var("PEEKABOO_PACKS_DIR", &packs);
+        }
+
+        // tools/list omits the quarantined pack's tool (M4-06 parity).
+        let list = tools_list();
+        let tools = list["tools"].as_array().unwrap();
+        assert!(
+            tools.iter().all(|tool| tool["name"] != "retouch_image"),
+            "{list}"
+        );
+        assert!(tools.iter().any(|tool| tool["name"] == "plan_edits"));
+
+        // A direct call with writes enabled is refused as pack_quarantined.
+        let png = dir.join("src.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([1, 2, 3]))
+            .save(&png)
+            .unwrap();
+        let result = call(
+            "retouch_image",
+            Some(&json!({"path": png, "mode": "erase", "prompt": "x"})),
+            &Permissions::new(true),
+            &Sidecars::default(),
+        );
+        assert!(result.is_error);
+        assert_eq!(ai_error_code(&result), "pack_quarantined");
+        assert!(result.content[0].text.contains("pack reset retouch"));
+
+        unsafe {
+            std::env::remove_var("PEEKABOO_PACKS_DIR");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

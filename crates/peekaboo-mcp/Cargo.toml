@@ -15,6 +15,7 @@ base64 = "0.22"
 image.workspace = true
 peekaboo-core.workspace = true
 peekaboo-codecs.workspace = true
+peekaboo-sidecar.workspace = true
 peekaboo-url.workspace = true
 serde.workspace = true
 serde_json.workspace = true
