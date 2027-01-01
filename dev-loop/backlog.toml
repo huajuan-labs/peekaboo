@@ -3928,14 +3928,18 @@ priority = "P1"
 status = "done"
 session = "user@cubebox-"
 claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "d786523"
+verified_at = "2027-01-01"
+verified_head = "6d65f02"
+commit = "d786523"
 source = "Human-use review 2027-01-01; blocking for global promotion (GEO-05 audiences)"
 acceptance = [
   "User-facing strings in crates/peekaboo-app are extracted into a resource layer (no literals in widget code, enforced like the theme-token check)",
   "Simplified Chinese and English are shipped, selectable via Settings → 语言 and persisted in preferences.json (default follows system locale)",
   "The design-token contrast/unit tests still pass for both locales' longest strings (no truncation or overflow)",
 ]
-verify = ["cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
-commit = "d786523"
+verify = ["cargo test -p peekaboo-app", "python3 design/gen_i18n.py --check", "python3 dev-loop/dev_loop.py lint"]
 
 [[requirement]]
 id = "UXH-05"
