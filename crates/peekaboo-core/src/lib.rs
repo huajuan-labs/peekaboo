@@ -154,8 +154,9 @@ pub use strip::{
     is_supported_image_name,
 };
 pub use thumb::{
-    ThumbnailImage, ThumbnailOutcome, default_thumb_path, thumbnail_rgba, write_thumbnail,
-    write_thumbnail_region_with_profile, write_thumbnail_with_profile,
+    ThumbnailImage, ThumbnailOutcome, default_thumb_path, thumbnail_rgba,
+    thumbnail_rgba_region_with_profile, write_thumbnail, write_thumbnail_region_with_profile,
+    write_thumbnail_with_profile,
 };
 pub use viewport::{ImageRect, PixelRect, Rotation, Viewport, ZOOM_STEP};
 

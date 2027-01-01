@@ -61,7 +61,7 @@ impl Response {
     }
 }
 
-/// MCP `tools/call` result: one text content item carrying JSON, with `isError` for tool failures.
+/// MCP `tools/call` result: content blocks (`text` and/or `image`), `is_error` on failures.
 #[derive(Debug, Serialize)]
 pub struct ToolResult {
     pub content: Vec<Content>,
@@ -72,26 +72,55 @@ pub struct ToolResult {
 pub struct Content {
     #[serde(rename = "type")]
     pub kind: &'static str,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    #[serde(rename = "mimeType", default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+}
+
+impl Content {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            kind: "text",
+            text: text.into(),
+            data: None,
+            mime_type: None,
+        }
+    }
+
+    pub fn image(data: String, mime_type: &str) -> Self {
+        Self {
+            kind: "image",
+            text: String::new(),
+            data: Some(data),
+            mime_type: Some(mime_type.to_string()),
+        }
+    }
 }
 
 impl ToolResult {
     pub fn json(value: Value) -> Self {
         Self {
-            content: vec![Content {
-                kind: "text",
-                text: value.to_string(),
-            }],
+            content: vec![Content::text(value.to_string())],
+            is_error: false,
+        }
+    }
+
+    /// JSON text block followed by inline MCP `image` content blocks (AGENT-01).
+    pub fn json_with_images(value: Value, images: Vec<Content>) -> Self {
+        let mut content = vec![Content::text(value.to_string())];
+        content.extend(images);
+        Self {
+            content,
             is_error: false,
         }
     }
 
     pub fn error(message: impl Into<String>) -> Self {
         Self {
-            content: vec![Content {
-                kind: "text",
-                text: message.into(),
-            }],
+            content: vec![Content::text(message)],
             is_error: true,
         }
     }
@@ -103,10 +132,7 @@ impl ToolResult {
             "schema_version": 1,
         });
         Self {
-            content: vec![Content {
-                kind: "text",
-                text: payload.to_string(),
-            }],
+            content: vec![Content::text(payload.to_string())],
             is_error: true,
         }
     }
@@ -144,5 +170,19 @@ mod tests {
         let err = ToolResult::error("nope");
         assert!(err.is_error);
         assert_eq!(err.content[0].text, "nope");
+    }
+
+    #[test]
+    fn image_content_serialises_per_mcp_spec_without_text_field() {
+        let out = ToolResult::json_with_images(
+            serde_json::json!({"schema_version": 1}),
+            vec![Content::image("AAAA".to_string(), "image/png")],
+        );
+        let v = serde_json::to_value(out).unwrap();
+        assert_eq!(v["content"][0]["type"], "text");
+        assert!(v["content"][1].get("text").is_none(), "{v}");
+        assert_eq!(v["content"][1]["type"], "image");
+        assert_eq!(v["content"][1]["data"], "AAAA");
+        assert_eq!(v["content"][1]["mimeType"], "image/png");
     }
 }

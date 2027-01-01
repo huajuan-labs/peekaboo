@@ -10,7 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{Value, json};
 
 use crate::ocr::{Sidecars, run_ocr};
-use crate::protocol::ToolResult;
+use crate::preview::{
+    DEFAULT_PREVIEW_MAX_BYTES, DEFAULT_PREVIEW_MAX_EDGE, DEFAULT_PREVIEW_QUALITY,
+    MAX_PREVIEW_MAX_BYTES, MAX_PREVIEW_MAX_EDGE, MIN_PREVIEW_MAX_BYTES, MIN_PREVIEW_MAX_EDGE,
+    PreviewOptions, preview_file,
+};
+use crate::protocol::{Content, ToolResult};
 
 /// Host-granted write permission. Disabled by default; no hidden background activity.
 pub struct Permissions {
@@ -53,6 +58,56 @@ fn region_schema() -> Value {
         "required": ["x", "y", "w", "h"],
         "additionalProperties": false
     })
+}
+
+/// JSON schema fragments shared by tools that return an inline MCP `image` block (AGENT-01).
+fn preview_schema_props() -> Value {
+    json!({
+        "max_edge": {
+            "type": "integer",
+            "minimum": MIN_PREVIEW_MAX_EDGE,
+            "maximum": MAX_PREVIEW_MAX_EDGE,
+            "description": format!("Longest edge of the inline preview in pixels ({MIN_PREVIEW_MAX_EDGE}..={MAX_PREVIEW_MAX_EDGE}, default {DEFAULT_PREVIEW_MAX_EDGE}); never upscales")
+        },
+        "max_bytes": {
+            "type": "integer",
+            "minimum": MIN_PREVIEW_MAX_BYTES,
+            "maximum": MAX_PREVIEW_MAX_BYTES,
+            "description": format!("Hard cap on encoded preview bytes ({MIN_PREVIEW_MAX_BYTES}..={MAX_PREVIEW_MAX_BYTES}, default {DEFAULT_PREVIEW_MAX_BYTES}); preview is re-encoded at lower quality/scale to fit, or returns image_too_large")
+        },
+        "format": {
+            "type": "string",
+            "enum": ["jpeg", "png"],
+            "description": "Inline preview encoding (default jpeg; use png for alpha or lossless text)"
+        },
+        "quality": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": format!("Initial JPEG quality ({DEFAULT_PREVIEW_QUALITY} default); lower qualities are tried automatically to fit max_bytes")
+        }
+    })
+}
+
+fn merge_props(mut base: Value, extra: Value) -> Value {
+    input_schema_merge(&mut base, extra);
+    base
+}
+
+fn input_schema_merge(base: &mut Value, extra: Value) {
+    if let (Some(b), Some(e)) = (base.as_object_mut(), extra.as_object()) {
+        for (k, v) in e {
+            b.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+fn parse_return_image_arg(args: &Value) -> Result<bool, String> {
+    match args.get("return_image") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err("'return_image' must be a boolean".to_string()),
+    }
 }
 
 pub fn catalogue() -> Vec<ToolSpec> {
@@ -212,35 +267,61 @@ pub fn catalogue() -> Vec<ToolSpec> {
             destructive: false,
         },
         ToolSpec {
-            name: "thumbnail",
-            description: "Write a downscaled PNG thumbnail (JPEG uses reduced IDCT scale); optional region crops the source ROI first. Requires --allow-writes.",
+            name: "view_image",
+            description: "Return an inline MCP image content block of an image (or an EXIF-normalised source-pixel region ROI) plus JSON metadata, produced in memory through the bounded thumbnail pipeline without writing any file. Bounded by max_edge and max_bytes (read-only).",
             input_schema: json!({
                 "type": "object",
-                "properties": {
+                "properties": merge_props(json!({
                     "path": { "type": "string", "description": "Image file path" },
-                    "size": { "type": "integer", "minimum": 1, "description": "Longest edge in pixels (default 128)" },
-                    "out": { "type": "string", "description": "Output path (default <stem>_thumb.png)" },
                     "region": region_schema(),
                     "profile": { "type": "string", "enum": ["lean", "default", "roomy"] }
-                },
+                }), preview_schema_props()),
                 "required": ["path"],
                 "additionalProperties": false
             }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "thumbnail",
+            description: "Write a downscaled PNG thumbnail (JPEG uses reduced IDCT scale); optional region crops the source ROI first. Set return_image=true to also receive an inline image content block of the written file. Requires --allow-writes.",
+            input_schema: {
+                let mut props = json!({
+                    "path": { "type": "string", "description": "Image file path" },
+                    "size": { "type": "integer", "minimum": 1, "description": "Longest edge in pixels of the written PNG file (default 128)" },
+                    "out": { "type": "string", "description": "Output path (default <stem>_thumb.png)" },
+                    "region": region_schema(),
+                    "profile": { "type": "string", "enum": ["lean", "default", "roomy"] },
+                    "return_image": { "type": "boolean", "description": "Also return an MCP image content block of the written thumbnail for visual verification (requires --allow-writes, default false)" }
+                });
+                input_schema_merge(&mut props, preview_schema_props());
+                json!({
+                    "type": "object",
+                    "properties": props,
+                    "required": ["path"],
+                    "additionalProperties": false
+                })
+            },
             writes: true,
             destructive: true,
         },
         ToolSpec {
             name: "convert",
-            description: "Convert an image to png or jpeg (format inferred from out's extension). Requires --allow-writes.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {
+            description: "Convert an image to png or jpeg (format inferred from out's extension). Set return_image=true to also receive an inline image content block of the converted output. Requires --allow-writes.",
+            input_schema: {
+                let mut props = json!({
                     "path": { "type": "string", "description": "Source image path" },
-                    "out": { "type": "string", "description": "Output path ending in .png or .jpg" }
-                },
-                "required": ["path", "out"],
-                "additionalProperties": false
-            }),
+                    "out": { "type": "string", "description": "Output path ending in .png or .jpg" },
+                    "return_image": { "type": "boolean", "description": "Also return an MCP image content block of the converted result for visual verification (requires --allow-writes, default false)" }
+                });
+                input_schema_merge(&mut props, preview_schema_props());
+                json!({
+                    "type": "object",
+                    "properties": props,
+                    "required": ["path", "out"],
+                    "additionalProperties": false
+                })
+            },
             writes: true,
             destructive: true,
         },
@@ -568,6 +649,29 @@ fn with_schema_version(mut value: Value) -> Value {
     value
 }
 
+/// Appends an inline preview of `file` (the result just written by a write tool) when
+/// `return_image` was requested. A preview failure never turns a completed write into an
+/// `is_error` result; it is reported as `image_error` in the JSON metadata instead.
+fn with_optional_preview(
+    mut value: Value,
+    file: &Path,
+    opts: Option<PreviewOptions>,
+) -> ToolResult {
+    let Some(opts) = opts else {
+        return ToolResult::json(value);
+    };
+    match preview_file(file, None, &opts) {
+        Ok((rendered, _)) => {
+            value["image"] = rendered.meta;
+            ToolResult::json_with_images(value, vec![rendered.block])
+        }
+        Err(e) => {
+            value["image_error"] = json!(e.message);
+            ToolResult::json(value)
+        }
+    }
+}
+
 fn index_path_arg(args: &Value) -> Result<PathBuf, String> {
     match args.get("index") {
         None | Some(Value::Null) => peekaboo_core::default_cache_root()
@@ -660,6 +764,9 @@ pub fn call(
     };
     let mut result = call_inner(name, routed.as_ref(), permissions, sidecars);
     for content in &mut result.content {
+        if content.kind != "text" {
+            continue;
+        }
         if let Ok(mut value) = serde_json::from_str::<Value>(&content.text) {
             peekaboo_codecs::restore_value(&mut value);
             if let Ok(restored) = serde_json::to_string(&value) {
@@ -1028,6 +1135,34 @@ fn call_inner(
                 Err(e) => ToolResult::error(e),
             }
         }
+        "view_image" => {
+            let path = match arg_str(&args, "path") {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let region = match parse_region_arg(&args) {
+                Ok(r) => r,
+                Err(e) => return region_argument_error(&e),
+            };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let opts = match PreviewOptions::from_args(&args, profile) {
+                Ok(o) => o,
+                Err(e) => return ToolResult::structured_error("invalid_argument", e),
+            };
+            match preview_file(Path::new(path), region, &opts) {
+                Ok((rendered, eff_region)) => {
+                    let mut payload = rendered.meta;
+                    payload["path"] = json!(path);
+                    payload["region"] = json!(eff_region);
+                    payload["schema_version"] = json!(1);
+                    ToolResult::json_with_images(payload, vec![rendered.block])
+                }
+                Err(e) => ToolResult::structured_error(e.code, e.message),
+            }
+        }
         "thumbnail" => {
             let path = match arg_str(&args, "path") {
                 Ok(p) => p,
@@ -1057,6 +1192,19 @@ fn call_inner(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
+            let return_image = match parse_return_image_arg(&args) {
+                Ok(flag) => flag,
+                Err(e) => return ToolResult::structured_error("invalid_argument", e),
+            };
+            // Validate preview limits before touching the filesystem.
+            let preview_opts = if return_image {
+                match PreviewOptions::from_args(&args, profile) {
+                    Ok(o) => Some(o),
+                    Err(e) => return ToolResult::structured_error("invalid_argument", e),
+                }
+            } else {
+                None
+            };
             match peekaboo_core::write_thumbnail_region_with_profile(
                 Path::new(path),
                 size,
@@ -1064,11 +1212,14 @@ fn call_inner(
                 region,
                 profile,
             ) {
-                Ok(outcome) => ToolResult::json(json!({
-                    "path": outcome.path.display().to_string(),
-                    "region": outcome.region,
-                    "schema_version": 1,
-                })),
+                Ok(outcome) => {
+                    let value = json!({
+                        "path": outcome.path.display().to_string(),
+                        "region": outcome.region,
+                        "schema_version": 1,
+                    });
+                    with_optional_preview(value, &outcome.path, preview_opts)
+                }
                 Err(e) => core_error(e.as_ref()),
             }
         }
@@ -1081,13 +1232,34 @@ fn call_inner(
                 Ok(p) => p,
                 Err(e) => return ToolResult::error(e),
             };
+            let profile = match parse_profile_arg(&args) {
+                Ok(p) => p,
+                Err(e) => return ToolResult::error(e),
+            };
+            let return_image = match parse_return_image_arg(&args) {
+                Ok(flag) => flag,
+                Err(e) => return ToolResult::structured_error("invalid_argument", e),
+            };
+            let preview_opts = if return_image {
+                match PreviewOptions::from_args(&args, profile) {
+                    Ok(o) => Some(o),
+                    Err(e) => return ToolResult::structured_error("invalid_argument", e),
+                }
+            } else {
+                None
+            };
             match peekaboo_core::convert_image(
                 Path::new(input),
                 Path::new(out),
                 peekaboo_core::DecodeLimits::default(),
             ) {
                 Ok(format) => {
-                    ToolResult::json(json!({ "path": out, "format": format!("{format:?}") }))
+                    let value = json!({
+                        "path": out,
+                        "format": format!("{format:?}"),
+                        "schema_version": 1,
+                    });
+                    with_optional_preview(value, Path::new(out), preview_opts)
                 }
                 Err(e) => ToolResult::error(e.to_string()),
             }
@@ -1154,10 +1326,7 @@ fn call_inner(
                     "schema_version": 1,
                 });
                 ToolResult {
-                    content: vec![crate::protocol::Content {
-                        kind: "text",
-                        text: payload.to_string(),
-                    }],
+                    content: vec![Content::text(payload.to_string())],
                     is_error: true,
                 }
             } else {
@@ -1351,10 +1520,7 @@ fn call_inner(
                     "schema_version": 1,
                 });
                 ToolResult {
-                    content: vec![crate::protocol::Content {
-                        kind: "text",
-                        text: payload.to_string(),
-                    }],
+                    content: vec![Content::text(payload.to_string())],
                     is_error: true,
                 }
             } else {
@@ -1485,7 +1651,7 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 22);
+        assert_eq!(specs.len(), 23);
         assert_eq!(specs.iter().filter(|s| s.writes).count(), 6);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
@@ -1501,6 +1667,7 @@ mod tests {
                 "exif",
                 "histogram",
                 "ocr",
+                "view_image",
                 "browse_groups",
                 "collections",
                 "measure_ruler",
@@ -1523,7 +1690,7 @@ mod tests {
         );
         let list = tools_list_with_quarantined_ocr(false);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -1553,13 +1720,13 @@ mod tests {
         // A quarantined sidecar pack (M4-06) is not advertised to agents.
         let list = tools_list_with_quarantined_ocr(true);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 21);
+        assert_eq!(tools.len(), 22);
         assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
 
         // Read-only tools still list ocr when no quarantine is active.
         let healthy = tools_list_with_quarantined_ocr(false);
         let tools = healthy["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 22);
+        assert_eq!(tools.len(), 23);
         assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
     }
 
@@ -2461,6 +2628,246 @@ mod tests {
         assert_eq!(std::fs::read(&a).unwrap(), original_a);
         assert_eq!(std::fs::read(&b).unwrap(), original_b);
         assert_eq!(std::fs::read(&c).unwrap(), original_c);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn write_test_png(path: &Path, w: u32, h: u32, noise: bool) {
+        let mut img = image::RgbaImage::new(w, h);
+        let mut seed = 0x1234_5678_u32;
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            if noise {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *px = image::Rgba([(seed >> 16) as u8, (seed >> 8) as u8, seed as u8, 255]);
+            } else {
+                *px = image::Rgba([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8, 255]);
+            }
+        }
+        img.save(path).unwrap();
+    }
+
+    fn decode_image_block(out: &ToolResult) -> (Value, Vec<u8>, image::DynamicImage) {
+        use base64::Engine as _;
+        assert!(!out.is_error, "{}", out.content[0].text);
+        assert_eq!(out.content.len(), 2, "expected text + image blocks");
+        let wire = serde_json::to_value(out).unwrap();
+        assert_eq!(wire["content"][1]["type"], "image");
+        assert!(
+            wire["content"][1].get("text").is_none(),
+            "image block must not carry text: {wire}"
+        );
+        assert!(wire["content"][1]["mimeType"].is_string());
+        let meta: Value = serde_json::from_str(&out.content[0].text).unwrap();
+        assert_eq!(meta["schema_version"], 1);
+        let info = if meta.get("mime_type").is_some() {
+            &meta
+        } else {
+            &meta["image"]
+        };
+        assert_eq!(info["mime_type"], wire["content"][1]["mimeType"]);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(out.content[1].data.as_deref().unwrap())
+            .unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        (meta, bytes, decoded)
+    }
+
+    #[test]
+    fn view_image_returns_bounded_inline_image_without_writing() {
+        let dir = temp_dir("view-image");
+        let src = dir.join("photo.png");
+        write_test_png(&src, 320, 200, false);
+        let original_bytes = std::fs::read(&src).unwrap();
+        let original_mtime = std::fs::metadata(&src).unwrap().modified().unwrap();
+
+        // Explicit PNG + tight max_edge, read-only permission.
+        let out = read_only_call(
+            "view_image",
+            Some(&json!({
+                "path": src,
+                "max_edge": 128,
+                "max_bytes": 200_000,
+                "format": "png"
+            })),
+        );
+        let (meta, bytes, decoded) = decode_image_block(&out);
+        assert_eq!(meta["mime_type"], "image/png");
+        assert_eq!(meta["width"], 128);
+        assert_eq!(meta["height"], 80);
+        assert_eq!(meta["bytes"], bytes.len());
+        assert!(bytes.len() <= 200_000);
+        assert!(decoded.width() <= 128 && decoded.height() <= 128);
+        assert_eq!(meta["region"]["w"], 320);
+        assert_eq!(meta["region"]["h"], 200);
+
+        // Defaults: JPEG mimeType, whole-image region, no upscaling of small images.
+        let default_out = read_only_call("view_image", Some(&json!({"path": src})));
+        let (meta, bytes, decoded) = decode_image_block(&default_out);
+        assert_eq!(meta["mime_type"], "image/jpeg");
+        assert_eq!(decoded.width(), 320);
+        assert_eq!(decoded.height(), 200);
+        assert!(bytes.len() as u64 <= DEFAULT_PREVIEW_MAX_BYTES);
+        assert_eq!(meta["max_edge"], DEFAULT_PREVIEW_MAX_EDGE);
+
+        // Source untouched and no files written beside it.
+        assert_eq!(std::fs::read(&src).unwrap(), original_bytes);
+        assert_eq!(
+            std::fs::metadata(&src).unwrap().modified().unwrap(),
+            original_mtime
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn view_image_region_and_limits_enforce_errors_without_image_blocks() {
+        let dir = temp_dir("view-image-roi");
+        let src = dir.join("roi.png");
+        write_test_png(&src, 320, 200, true);
+
+        // ROI crop: 160x200 portrait region scales to 102x128 under max_edge=128.
+        let roi = read_only_call(
+            "view_image",
+            Some(&json!({
+                "path": src,
+                "region": {"x": 160, "y": 0, "w": 160, "h": 200},
+                "max_edge": 128,
+                "format": "png"
+            })),
+        );
+        let (meta, _, decoded) = decode_image_block(&roi);
+        assert_eq!(meta["region"]["x"], 160);
+        assert_eq!(meta["region"]["w"], 160);
+        assert_eq!((decoded.width(), decoded.height()), (102, 128));
+
+        // Byte limit forces downscaling below max_edge.
+        let tight = read_only_call(
+            "view_image",
+            Some(&json!({"path": src, "max_edge": 256, "max_bytes": 4096, "format": "png"})),
+        );
+        let (meta, bytes, decoded) = decode_image_block(&tight);
+        assert!(
+            bytes.len() <= 4096,
+            "encoded preview {} exceeds 4096",
+            bytes.len()
+        );
+        assert!(
+            decoded.width() < 256,
+            "expected scale-down ladder to shrink"
+        );
+        assert!(meta["width"].as_u64().unwrap() < 256);
+
+        // Out-of-bounds region, invalid limits and unfittable byte budget fail cleanly.
+        for (args, code) in [
+            (
+                json!({"path": src, "region": {"x": 300, "y": 0, "w": 50, "h": 50}}),
+                "invalid_argument",
+            ),
+            (json!({"path": src, "max_edge": 4}), "invalid_argument"),
+            (json!({"path": src, "max_bytes": 10}), "invalid_argument"),
+            (json!({"path": src, "format": "gif"}), "invalid_argument"),
+        ] {
+            let err = read_only_call("view_image", Some(&args));
+            assert!(err.is_error, "expected failure for {args}");
+            assert_eq!(err.content.len(), 1, "error must not carry an image block");
+            let body: Value = serde_json::from_str(&err.content[0].text).unwrap();
+            assert_eq!(body["error"]["code"], code, "{body}");
+        }
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn write_tools_return_image_requires_allow_writes_and_prevalidates_limits() {
+        let dir = temp_dir("write-return-image");
+        let src = dir.join("source.png");
+        write_test_png(&src, 400, 300, false);
+        let thumb_out = dir.join("thumb.png");
+
+        // Denied without --allow-writes even when return_image is requested; nothing written.
+        let denied_thumb = call(
+            "thumbnail",
+            Some(&json!({"path": src, "out": thumb_out, "return_image": true})),
+            &Permissions::new(false),
+            &Sidecars::default(),
+        );
+        assert!(denied_thumb.is_error);
+        assert!(denied_thumb.content[0].text.contains("--allow-writes"));
+        assert!(!thumb_out.exists());
+
+        let denied_convert_out = dir.join("out.jpg");
+        let denied_convert = call(
+            "convert",
+            Some(&json!({"path": src, "out": denied_convert_out, "return_image": true})),
+            &Permissions::new(false),
+            &Sidecars::default(),
+        );
+        assert!(denied_convert.is_error);
+        assert!(denied_convert.content[0].text.contains("--allow-writes"));
+        assert!(!denied_convert_out.exists());
+
+        // Invalid preview limit is rejected before any file is written.
+        let bad_limit = call(
+            "thumbnail",
+            Some(&json!({"path": src, "out": thumb_out, "return_image": true, "max_edge": 0})),
+            &Permissions::new(true),
+            &Sidecars::default(),
+        );
+        assert!(bad_limit.is_error);
+        assert!(
+            !thumb_out.exists(),
+            "invalid max_edge must not write output"
+        );
+
+        // Allowed: thumbnail writes PNG and returns inline preview of the written file.
+        let allowed = Permissions::new(true);
+        let thumb = call(
+            "thumbnail",
+            Some(&json!({
+                "path": src,
+                "out": thumb_out,
+                "size": 300,
+                "return_image": true,
+                "max_edge": 64,
+                "format": "png"
+            })),
+            &allowed,
+            &Sidecars::default(),
+        );
+        assert!(thumb_out.exists(), "written thumbnail file must exist");
+        let (meta, bytes, decoded) = decode_image_block(&thumb);
+        assert_eq!(meta["path"], thumb_out.to_string_lossy().as_ref());
+        assert_eq!(meta["image"]["mime_type"], "image/png");
+        assert!(bytes.len() as u64 <= DEFAULT_PREVIEW_MAX_BYTES);
+        assert_eq!((decoded.width(), decoded.height()), (64, 48));
+        // Preview shows the written 300x225 thumbnail.
+        assert_eq!(meta["image"]["width"], 64);
+        assert_eq!(meta["image"]["height"], 48);
+
+        // convert with return_image=true returns preview of converted result.
+        let conv_out = dir.join("converted.jpg");
+        let converted = call(
+            "convert",
+            Some(&json!({"path": src, "out": conv_out, "return_image": true, "max_edge": 100})),
+            &allowed,
+            &Sidecars::default(),
+        );
+        let (meta, _, decoded) = decode_image_block(&converted);
+        assert_eq!(meta["format"], "Jpeg");
+        assert_eq!(meta["image"]["mime_type"], "image/jpeg");
+        assert_eq!((decoded.width(), decoded.height()), (100, 75));
+        assert!(conv_out.exists());
+
+        // Without return_image write results stay text-only (backwards compatible).
+        let plain = call(
+            "thumbnail",
+            Some(&json!({"path": src, "out": dir.join("plain.png")})),
+            &allowed,
+            &Sidecars::default(),
+        );
+        assert!(!plain.is_error);
+        assert_eq!(plain.content.len(), 1);
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -97,17 +97,29 @@ binary path must be absolute (or on `PATH`) in the host's MCP config; the host's
 enable" step activates the connector.
 
 Handshake: `initialize` → `tools/list` → `tools/call`. Notifications (`notifications/initialized`)
-carry no `id` and get no response. Tool results are JSON text in `content[0].text` with an
-`is_error` flag; protocol errors use standard JSON-RPC codes.
+carry no `id` and get no response. Tool results carry JSON in `content[0].text` with an `is_error`
+flag; protocol errors use standard JSON-RPC codes. Tools that return visual previews append a
+standard MCP image block `{"type":"image","data":"<base64>","mimeType":"image/jpeg"|"image/png"}`
+(`AGENT-01`).
 
 | Tool | Read-only | Arguments | Result |
 | --- | --- | --- | --- |
 | `image_info` | yes | `path` | `ImageInfo` JSON |
 | `list_images` | yes | `dir` | `{"images": [ImageInfo, …]}` |
 | `budget` | yes | `profile?` (`lean`, `default`, `roomy`) | `Budget` JSON |
-| `thumbnail` | no | `path`, `size?`, `out?`, `region?`, `profile?` | `{"path": "<out>", "region": {...}, "schema_version": 1}` |
-| `convert` | no | `path`, `out` (`.png` / `.jpg`) | `{"path": out, "format": "Png" \| "Jpeg"}` |
+| `view_image` | yes | `path`, `region?`, `max_edge?` (16..=4096, default 1024), `max_bytes?` (default 512 KiB), `format?` (`jpeg` default, `png` for alpha/text), `quality?`, `profile?` | `content[0]` JSON metadata (`width`/`height`/`region`/`bytes`/`mime_type`) + `content[1]` `image` block; **never writes to disk** |
+| `thumbnail` | no | `path`, `size?`, `out?`, `region?`, `profile?`, `return_image?` + preview limit fields | `{"path": "<out>", "region": {...}, "schema_version": 1}` (+ `image` metadata & `image` block when `return_image: true`) |
+| `convert` | no | `path`, `out` (`.png` / `.jpg`), `return_image?` + preview limit fields | `{"path": out, "format": "Png" \| "Jpeg", "schema_version": 1}` (+ `image` block when `return_image: true`) |
 | `rename` | no | `from`, `to` (must not exist) | `{"from": from, "to": to}` |
+
+**Visual perception loop (`view_image`).** When the host is multimodal and you need to *look* at an
+image (or re-inspect a region after zooming), call read-only `view_image` with `region: {x, y, w, h}`
+in EXIF-normalised source pixels — no `--allow-writes` needed and no temporary file left behind. Keep
+`max_edge` modest (512–1024) and `max_bytes` small (e.g. 131072–524288) to bound context tokens; the
+server re-encodes at lower JPEG quality/scale to fit `max_bytes` and returns structured
+`image_too_large` rather than ever exceeding it. After a visual edit (`thumbnail` / `convert` with
+`return_image: true` under `--allow-writes`), pass `return_image: true` to inspect the written result
+in the same tool response.
 
 `compare_images`, `pick_color`, `inspect`, `exif`, `histogram` (exact by default), `formats`,
 `ocr`, `browse_groups`, `collections`, `measure_ruler`, `measure_palette`, `measure_stats` and

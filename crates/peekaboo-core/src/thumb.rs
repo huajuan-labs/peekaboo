@@ -118,6 +118,40 @@ pub fn write_thumbnail_region_with_profile(
     .map_err(|e| ProfileError::wrap(profile, e))
 }
 
+/// Region-aware [`thumbnail_rgba`] under a memory `profile`, without writing any file.
+///
+/// Returns the decoded thumbnail and the display-oriented region actually used (whole
+/// image when `region` is `None`). Out-of-bounds or non-positive regions fail with a
+/// structured [`crate::RegionError`] before pixel decode, matching the write path.
+pub fn thumbnail_rgba_region_with_profile(
+    input: &Path,
+    size: u32,
+    region: Option<Region>,
+    profile: Profile,
+) -> Result<(ThumbnailImage, Region), Box<dyn Error>> {
+    if size == 0 {
+        return Err("thumbnail size must be >= 1".into());
+    }
+    let limits = DecodeLimits::for_profile(profile);
+    let quota = QuotaManager::new(profile);
+    let result = (|| -> Result<(ThumbnailImage, Region), Box<dyn Error>> {
+        let info = inspect_limited(input, limits)?;
+        let eff = region.unwrap_or_else(|| Region::full(info.width, info.height));
+        eff.validate(info.width, info.height)?;
+        let image = scaled_thumbnail(input, size, limits, &quota, region)?.to_rgba8();
+        let (width, height) = image.dimensions();
+        Ok((
+            ThumbnailImage {
+                width,
+                height,
+                rgba: image.into_raw(),
+            },
+            eff,
+        ))
+    })();
+    result.map_err(|e| ProfileError::wrap(profile, e))
+}
+
 fn write_thumbnail_with_quota(
     input: &Path,
     size: u32,
@@ -477,6 +511,26 @@ mod tests {
     fn default_thumbnail_stays_beside_input() {
         let p = default_thumb_path(Path::new("some/dir/photo.jpeg"));
         assert_eq!(p, PathBuf::from("some/dir/photo_thumb.png"));
+    }
+
+    #[test]
+    fn thumbnail_rgba_region_with_profile_writes_nothing_and_validates_region() {
+        let dir = temp_dir("rgba-region");
+        let jpeg = dir.join("photo.jpg");
+        quadrant_jpeg(&jpeg, 200, 100);
+        let roi = Region::new(100, 0, 100, 100).unwrap();
+        let (thumb, eff) =
+            thumbnail_rgba_region_with_profile(&jpeg, 64, Some(roi), Profile::Lean).unwrap();
+        assert_eq!(eff, roi);
+        assert_eq!((thumb.width, thumb.height), (64, 64));
+        let first = &thumb.rgba[0..4];
+        assert!(first[2] > first[0], "right ROI should be blue: {first:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        let oob = Region::new(190, 0, 20, 20).unwrap();
+        assert!(thumbnail_rgba_region_with_profile(&jpeg, 64, Some(oob), Profile::Lean).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

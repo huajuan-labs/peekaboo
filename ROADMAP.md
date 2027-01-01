@@ -150,7 +150,8 @@ Code-level defects, dishonest affordances and structural smells: [docs/CODE-REVI
 
 Multimodal agent perception / grounding / editing / verification gaps, with acceptance criteria and verification commands in `dev-loop/backlog.toml` and the four-stage comparison in [docs/AGENT-CAPABILITY-CHECKLIST.md](docs/AGENT-CAPABILITY-CHECKLIST.md):
 
-- [ ] P0: `AGENT-01` MCP image content return, `AGENT-02` opt-in URL input, `AGENT-03` scoped write permissions
+- [x] P0: `AGENT-01` MCP image content return (read-only `view_image` + optional `return_image` on `thumbnail`/`convert`, bounded by `max_edge`/`max_bytes`)
+- [ ] P0: `AGENT-02` opt-in URL input, `AGENT-03` scoped write permissions
 - [ ] P1: `AGENT-04` crop/rotate/flip, `AGENT-05` annotation, `AGENT-06` perceptual hash dedup, `AGENT-07` strip_metadata, `AGENT-08` typed watch events
 - [ ] P2: `AGENT-09` WebP/AVIF output + animated frames, `AGENT-10` MCP progress/resources, `AGENT-11` Linux OCR bridge
 
