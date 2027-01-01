@@ -400,6 +400,40 @@ pub fn catalogue() -> Vec<ToolSpec> {
             destructive: false,
         },
         ToolSpec {
+            name: "find_similar",
+            description: "Rank indexed images by perceptual-hash (dHash) distance from a reference image, closest first (read-only). Uses hashes already stored in the index; run CLI `peekaboo index hashes` first to fill them in.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Reference image path (must be indexed with a stored hash)" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Maximum results (default 20)" },
+                    "collection": { "type": "string", "description": "Restrict results to members of this virtual collection" },
+                    "under": { "type": "string", "description": "Restrict results to paths under this directory" },
+                    "index": { "type": "string", "description": "Index file path (default: platform cache index.jsonl)" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
+            name: "find_duplicates",
+            description: "Group indexed images whose perceptual hashes (dHash) are within a Hamming distance into duplicate clusters, largest first (read-only). Uses hashes already stored in the index; run CLI `peekaboo index hashes` first to fill them in.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "max_distance": { "type": "integer", "minimum": 0, "maximum": 32, "description": "Hamming distance threshold in bits (default 4)" },
+                    "collection": { "type": "string", "description": "Restrict results to members of this virtual collection" },
+                    "under": { "type": "string", "description": "Restrict results to paths under this directory" },
+                    "index": { "type": "string", "description": "Index file path (default: platform cache index.jsonl)" }
+                },
+                "additionalProperties": false
+            }),
+            writes: false,
+            destructive: false,
+        },
+        ToolSpec {
             name: "collection_edit",
             description: "Create, add to, remove from or delete a virtual collection stored in the index (references indexed paths only, never touches image files). Requires --allow-writes.",
             input_schema: json!({
@@ -912,6 +946,40 @@ fn encode_image_content(
         ));
     }
     Ok(bytes)
+}
+
+fn within_scope(
+    index: &peekaboo_core::Index,
+    path: &Path,
+    collection: Option<&str>,
+    under: Option<&Path>,
+) -> bool {
+    if let Some(under) = under {
+        if !path.starts_with(under) {
+            return false;
+        }
+    }
+    if let Some(collection) = collection {
+        return index
+            .collection_live_paths(collection)
+            .map(|members| members.iter().any(|member| member == path))
+            .unwrap_or(false);
+    }
+    true
+}
+
+fn parse_scope_args(args: &Value) -> Result<(Option<String>, Option<PathBuf>), String> {
+    let collection = match args.get("collection") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        Some(_) => return Err("invalid string argument 'collection'".into()),
+    };
+    let under = match args.get("under") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(PathBuf::from(text)),
+        Some(_) => return Err("invalid string argument 'under'".into()),
+    };
+    Ok((collection, under))
 }
 
 fn index_path_arg(args: &Value) -> Result<PathBuf, String> {
@@ -2016,6 +2084,105 @@ fn call_inner(
                 Some(_) => ToolResult::error("invalid string argument 'name'"),
             }
         }
+"find_similar" => {
+            let reference = match arg_str(&args, "path") {
+                Ok(p) => PathBuf::from(p),
+                Err(e) => return ToolResult::error(e),
+            };
+            let limit = match args.get("limit") {
+                None | Some(Value::Null) => 20_usize,
+                Some(Value::Number(n)) => match n.as_u64().and_then(|v| usize::try_from(v).ok()) {
+                    Some(v @ 1..=100) => v,
+                    _ => return ToolResult::error("'limit' must be an integer between 1 and 100"),
+                },
+                Some(_) => {
+                    return ToolResult::error("'limit' must be an integer between 1 and 100");
+                }
+            };
+            let (collection, under) = match parse_scope_args(&args) {
+                Ok(scope) => scope,
+                Err(e) => return ToolResult::error(e),
+            };
+            let index_path = match index_path_arg(&args) {
+                Ok(path) => path,
+                Err(e) => return ToolResult::error(e),
+            };
+            let index = match peekaboo_core::Index::open(&index_path) {
+                Ok(index) => index,
+                Err(e) => return index_tool_error(&e),
+            };
+            if index.get(&reference).is_none() {
+                return ToolResult::error("reference path is not in the index");
+            }
+            let similar: Vec<Value> = index
+                .find_similar(&reference, limit)
+                .into_iter()
+                .filter(|(path, _, _)| within_scope(&index, path, collection.as_deref(), under.as_deref()))
+                .map(|(path, hash, distance)| {
+                    json!({ "path": path.display().to_string(), "hash": hash, "distance": distance })
+                })
+                .collect();
+            let hashed = index.live().filter(|record| record.phash.is_some()).count();
+            let live = index.live().count();
+            ToolResult::json(with_schema_version(json!({
+                "reference": reference.display().to_string(),
+                "results": similar,
+                "hashed": hashed,
+                "live": live,
+                "hint": (hashed < live).then_some("Run CLI `peekaboo index hashes` to compute hashes for images that do not have one yet."),
+            })))
+        }
+        "find_duplicates" => {
+            let max_distance = match args.get("max_distance") {
+                None | Some(Value::Null) => 4_u32,
+                Some(Value::Number(n)) => match n.as_u64().and_then(|v| u32::try_from(v).ok()) {
+                    Some(v @ 0..=32) => v,
+                    _ => {
+                        return ToolResult::error(
+                            "'max_distance' must be an integer between 0 and 32",
+                        );
+                    }
+                },
+                Some(_) => {
+                    return ToolResult::error("'max_distance' must be an integer between 0 and 32");
+                }
+            };
+            let (collection, under) = match parse_scope_args(&args) {
+                Ok(scope) => scope,
+                Err(e) => return ToolResult::error(e),
+            };
+            let index_path = match index_path_arg(&args) {
+                Ok(path) => path,
+                Err(e) => return ToolResult::error(e),
+            };
+            let index = match peekaboo_core::Index::open(&index_path) {
+                Ok(index) => index,
+                Err(e) => return index_tool_error(&e),
+            };
+            let groups: Vec<Value> = index
+                .find_duplicates(max_distance)
+                .into_iter()
+                .map(|members| {
+                    Value::Array(
+                        members
+                            .into_iter()
+                            .filter(|(path, _, _)| within_scope(&index, path, collection.as_deref(), under.as_deref()))
+                            .map(|(path, hash, _)| json!({ "path": path.display().to_string(), "hash": hash }))
+                            .collect(),
+                    )
+                })
+                .filter(|group| group.as_array().map(|members| members.len() > 1).unwrap_or(false))
+                .collect();
+            let hashed = index.live().filter(|record| record.phash.is_some()).count();
+            let live = index.live().count();
+            ToolResult::json(with_schema_version(json!({
+                "max_distance": max_distance,
+                "groups": groups,
+                "hashed": hashed,
+                "live": live,
+                "hint": (hashed < live).then_some("Run CLI `peekaboo index hashes` to compute hashes for images that do not have one yet."),
+            })))
+        }
         "collection_edit" => {
             let action = match arg_str(&args, "action") {
                 Ok(a) => a,
@@ -2276,7 +2443,7 @@ mod tests {
     #[test]
     fn catalogue_lists_only_read_only_and_opt_in_write_tools() {
         let specs = catalogue();
-        assert_eq!(specs.len(), 27);
+        assert_eq!(specs.len(), 29);
         assert_eq!(specs.iter().filter(|s| s.writes).count(), 9);
         let read_only: Vec<_> = specs.iter().filter(|s| !s.writes).map(|s| s.name).collect();
         assert_eq!(
@@ -2295,6 +2462,8 @@ mod tests {
                 "ocr",
                 "browse_groups",
                 "collections",
+                "find_similar",
+                "find_duplicates",
                 "measure_ruler",
                 "measure_palette",
                 "measure_stats",
@@ -2319,7 +2488,7 @@ mod tests {
         );
         let list = tools_list_with_omitted(&[]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 29);
         // Every tool advertises MCP readOnlyHint/destructiveHint annotations (M2-14).
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -2352,13 +2521,13 @@ mod tests {
         // A quarantined sidecar pack (M4-06) is not advertised to agents.
         let list = tools_list_with_omitted(&["ocr"]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 28);
         assert!(tools.iter().all(|tool| tool["name"] != "ocr"), "{list}");
 
         // Read-only tools still list ocr when no quarantine is active.
         let healthy = tools_list_with_omitted(&[]);
         let tools = healthy["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 27);
+        assert_eq!(tools.len(), 29);
         assert!(tools.iter().any(|tool| tool["name"] == "ocr"), "{healthy}");
 
         // AGENT-17: the AI edit packs follow the same quarantine omission rule.
@@ -2369,7 +2538,7 @@ mod tests {
             "remove_background",
         ]);
         let tools = list["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 23);
+        assert_eq!(tools.len(), 25);
         for name in [
             "plan_edits",
             "retouch_image",
@@ -3701,6 +3870,133 @@ mod tests {
         );
         assert!(!ok.is_error, "{}", ok.content[0].text);
         assert!(allowed.join("ok.png").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn find_similar_and_find_duplicates_rank_stored_hashes_read_only() {
+        let dir = temp_dir("phash-tools");
+        let index_path = dir.join("index.jsonl");
+        // b and c are byte-identical; a is a distinct horizontal gradient.
+        let a = dir.join("a.png");
+        let b = dir.join("b.png");
+        let c = dir.join("c.png");
+        let gradient = image::RgbaImage::from_fn(24, 16, |x, _| {
+            let v = (255 - x * 255 / 23) as u8;
+            image::Rgba([v, v, v, 255])
+        });
+        gradient.save(&a).unwrap();
+        image::RgbImage::from_pixel(12, 10, image::Rgb([40, 50, 60]))
+            .save(&b)
+            .unwrap();
+        image::RgbImage::from_pixel(12, 10, image::Rgb([40, 50, 60]))
+            .save(&c)
+            .unwrap();
+
+        let mut index = peekaboo_core::Index::new(&index_path);
+        index
+            .refresh(&peekaboo_core::ScanOptions {
+                roots: vec![dir.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        index.compute_perceptual_hashes(peekaboo_core::Profile::Default);
+        index.save().unwrap();
+        let index_arg = index_path.to_string_lossy().into_owned();
+
+        // find_similar ranks c at distance 0 and never includes the reference.
+        let similar = read_only_call(
+            "find_similar",
+            Some(&json!({"path": b, "index": index_arg, "limit": 5})),
+        );
+        assert!(!similar.is_error, "{}", similar.content[0].text);
+        let v: Value = serde_json::from_str(&similar.content[0].text).unwrap();
+        assert_eq!(v["hashed"], 3);
+        assert_eq!(v["results"].as_array().unwrap().len(), 2);
+        assert_eq!(v["results"][0]["path"], c.to_string_lossy().to_string());
+        assert_eq!(v["results"][0]["distance"], 0);
+
+        // Duplicate clusters pair the identical files only.
+        let dupes = read_only_call(
+            "find_duplicates",
+            Some(&json!({"index": index_arg, "max_distance": 4})),
+        );
+        assert!(!dupes.is_error, "{}", dupes.content[0].text);
+        let v: Value = serde_json::from_str(&dupes.content[0].text).unwrap();
+        let groups = v["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].as_array().unwrap().len(), 2);
+
+        // Scope filters restrict results to a directory or a collection.
+        let scoped = read_only_call(
+            "find_similar",
+            Some(&json!({
+                "path": b,
+                "index": index_arg,
+                "under": dir.join("no-such-subdir").to_string_lossy()
+            })),
+        );
+        assert!(!scoped.is_error, "{}", scoped.content[0].text);
+        let v: Value = serde_json::from_str(&scoped.content[0].text).unwrap();
+        assert!(v["results"].as_array().unwrap().is_empty());
+
+        // A collection scope keeps only members; single-member clusters vanish.
+        let mut scoped_index = peekaboo_core::Index::open(&index_path).unwrap();
+        scoped_index
+            .create_collection("solo", vec![a.clone()])
+            .unwrap();
+        scoped_index.save().unwrap();
+        let scoped_dupes = read_only_call(
+            "find_duplicates",
+            Some(&json!({"index": index_arg, "collection": "solo"})),
+        );
+        assert!(!scoped_dupes.is_error, "{}", scoped_dupes.content[0].text);
+        let v: Value = serde_json::from_str(&scoped_dupes.content[0].text).unwrap();
+        assert!(v["groups"].as_array().unwrap().is_empty());
+
+        // Invalid limit / max_distance fail fast; unindexed reference errors.
+        assert!(
+            read_only_call(
+                "find_similar",
+                Some(&json!({"path": b, "index": index_arg, "limit": 0}))
+            )
+            .is_error
+        );
+        assert!(
+            read_only_call(
+                "find_duplicates",
+                Some(&json!({"index": index_arg, "max_distance": 33}))
+            )
+            .is_error
+        );
+        assert!(
+            read_only_call(
+                "find_similar",
+                Some(&json!({"path": dir.join("missing.png"), "index": index_arg}))
+            )
+            .is_error
+        );
+
+        // A missing hash for the reference yields empty results, not an error.
+        // Simulate an index without hashes by using a fresh index file.
+        let empty_index = dir.join("empty.jsonl");
+        let mut empty = peekaboo_core::Index::new(&empty_index);
+        empty
+            .refresh(&peekaboo_core::ScanOptions {
+                roots: vec![dir.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        empty.save().unwrap();
+        let blank = read_only_call(
+            "find_similar",
+            Some(&json!({"path": a, "index": empty_index.to_string_lossy()})),
+        );
+        assert!(!blank.is_error, "{}", blank.content[0].text);
+        let v: Value = serde_json::from_str(&blank.content[0].text).unwrap();
+        assert!(v["results"].as_array().unwrap().is_empty());
+        assert!(v["hint"].is_string());
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

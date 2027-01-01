@@ -439,6 +439,7 @@ mod tests {
                 info_v1: None,
             }),
             tombstone: false,
+            phash: None,
         }]);
         assert_eq!(l0_metadata(&index, &path).unwrap().width, Some(640));
         assert!(l0_metadata(&index, Path::new("missing.png")).is_none());

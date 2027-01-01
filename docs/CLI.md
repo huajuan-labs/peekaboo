@@ -315,9 +315,9 @@ Traversal is parallel (`--threads`, default at most 4) with bounded queues (`--q
 
 Explicit foreground index maintenance (IDX-02, VIEWING §9.2). The index is a **rebuildable cache** in the platform cache directory (`<cache>/index.jsonl`, overridable with `--index` or `PEEKABOO_CACHE_DIR`); deleting it loses no user data and never modifies, moves or renames any user file. No watcher, no daemon, no network.
 
-Storage is a single atomic JSONL snapshot: a header line (`schema_version: 1`, `format: "peekaboo-index-jsonl-v1"`, `roots`) followed by one JSON line per record (`path`, `size`, `mtime_ns`, optional `l1`, `tombstone`). `serde_json` is already a core dependency, so this adds **zero crates** and keeps the GUI under its ≤ 4.0 MiB gate. `save` writes a sibling temp file and atomically renames it, so a partially written index is never read as valid; `open` validates the header and every line and returns structured `invalid_argument` on a truncated or corrupt file.
+Storage is a single atomic JSONL snapshot: a header line (`schema_version: 2`, `format: "peekaboo-index-jsonl-v1"`, `roots`; v2 adds the optional `phash` field) followed by one JSON line per record (`path`, `size`, `mtime_ns`, optional `l1`, optional `phash`, `tombstone`). `serde_json` is already a core dependency, so this adds **zero crates** and keeps the GUI under its ≤ 4.0 MiB gate. `save` writes a sibling temp file and atomically renames it, so a partially written index is never read as valid; `open` validates the header and every line and returns structured `invalid_argument` on a truncated or corrupt file.
 
-`refresh` hands live `(path, size, mtime_ns)` fingerprints to `LayeredScan::resume`, so unchanged files reuse their L1 result without being reopened. Changed files are re-read at L1; missing paths become tombstones (`tombstone: true`, `l1` cleared), and reappearing paths are revived. The named roots are authoritative on every refresh — pass all roots you want indexed. `--compact` drops tombstones before refreshing. Content hashes are never computed.
+`refresh` hands live `(path, size, mtime_ns)` fingerprints to `LayeredScan::resume`, so unchanged files reuse their L1 result without being reopened. Changed files are re-read at L1; missing paths become tombstones (`tombstone: true`, `l1` cleared), and reappearing paths are revived. The named roots are authoritative on every refresh — pass all roots you want indexed. `--compact` drops tombstones before refreshing. Full-content hashes are never computed (the optional bounded perceptual hash comes from `peekaboo index hashes` below).
 
 ```json
 {
@@ -332,6 +332,16 @@ Storage is a single atomic JSONL snapshot: a header line (`schema_version: 1`, `
 ```
 
 `stats` reports `format`, `roots`, `live`, `tombstones` and on-disk `bytes` without modifying anything. Exit codes: `0` success; `1` runtime error (`invalid_argument` for a corrupt index or invalid options, `io_error` for an unreadable index path, or the underlying scan error code); `2` clap usage error.
+
+### `peekaboo index hashes [ROOT]... [--index PATH] [--layers l0,l1] [--profile ...] [--compact] [--pretty]`
+
+Fills in a bounded **perceptual hash** (AGENT-06) for every live index record that lacks one. The hash is a 64-bit difference hash (dHash) computed through the existing bounded thumbnail pipeline (decode limited by the active memory profile, a 9×8 downscale, EXIF orientation normalised once) and stored on the record as 16 lowercase hex characters. Hashes are computed one file at a time, so peak memory stays inside the profile budget and no full-resolution decode happens; unreadable files are skipped, not fatal. Unchanged `(path, size, mtime_ns)` fingerprints keep their stored hash across refreshes, so repeated runs only pay for new or changed files. Optional positional roots run an incremental `refresh` first so new files enter the index before hashing. Pure read over image files: only the rebuildable index file is written.
+
+```json
+{"index": "/Users/me/Library/Caches/Peekaboo/index.jsonl", "computed": 3, "hashed": 3, "live": 3, "refreshed": true, "bytes_written": 1850, "schema_version": 1}
+```
+
+The stored hashes power the read-only MCP tools `find_similar` and `find_duplicates` (see [AGENT-NATIVE.md](AGENT-NATIVE.md)). Exit codes: `0` success; `1` runtime error (`invalid_argument` for a corrupt index or invalid options); `2` clap usage error.
 
 ### `peekaboo index groups [--by directory|capture-date|format|resolution|camera|tags] [--index PATH] [--pretty]`
 

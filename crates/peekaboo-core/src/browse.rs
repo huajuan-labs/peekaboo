@@ -760,6 +760,7 @@ mod tests {
                 info_v1: None,
             }),
             tombstone: false,
+            phash: None,
         }
     }
 

@@ -278,7 +278,7 @@ pub struct ExifSummary {
 pub struct L1Entry {
     /// Format name from the header reader (`Png`, `Jpeg`) or the magic sniffer
     /// (`HEIC`, `AVIF`, `JPEG XL`, `RAW`). Empty when the header could not be read.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub format: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,

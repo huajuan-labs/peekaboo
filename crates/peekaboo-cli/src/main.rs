@@ -634,6 +634,27 @@ enum IndexCommand {
         #[arg(long)]
         pretty: bool,
     },
+    /// Fill in bounded perceptual hashes (dHash) for similar-image search and
+    /// duplicate detection; read-only over image files.
+    Hashes {
+        /// Root directories to refresh before hashing (optional)
+        roots: Vec<PathBuf>,
+        /// Index file path (default: <cache>/index.jsonl)
+        #[arg(long)]
+        index: Option<PathBuf>,
+        /// Layers to run when roots are given: comma-separated l0,l1,l2 (default l0,l1)
+        #[arg(long, default_value = "l0,l1")]
+        layers: String,
+        /// Memory profile: lean, default or roomy
+        #[arg(long)]
+        profile: Option<String>,
+        /// Drop tombstones before hashing
+        #[arg(long)]
+        compact: bool,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
     /// Show index format, roots, live entries and tombstones.
     Stats {
         /// Index file path (default: <cache>/index.jsonl)
@@ -1205,6 +1226,23 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                     queue_capacity,
                     profile,
                     compact: drop_tombstones,
+                    pretty,
+                },
+                compact,
+            )?,
+            IndexCommand::Hashes {
+                roots,
+                index,
+                layers,
+                profile,
+                compact,
+                pretty,
+            } => index::run_hashes(
+                index::HashesRequest {
+                    roots,
+                    index,
+                    layers,
+                    profile,
                     pretty,
                 },
                 compact,

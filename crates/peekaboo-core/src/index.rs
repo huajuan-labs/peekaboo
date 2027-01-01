@@ -15,7 +15,8 @@
 //! - **Incremental refresh.** [`Index::refresh`] hands live records to
 //!   [`LayeredScan::resume`], so unchanged fingerprints reuse L1 without reopening the
 //!   file. Paths that disappeared become tombstones; a path that reappears is revived.
-//!   Content hashes are never computed.
+//!   Full-content hashes are never computed (the optional bounded dHash is computed
+//!   separately via [`Index::compute_perceptual_hashes`]).
 //! - **Explicit foreground command only.** No watcher, no daemon, no network.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,10 +29,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::batch::{Operation, Plan};
+use crate::decode::DecodeLimits;
 use crate::scan::{L1Entry, LayeredScan, ScanEntry, ScanError, ScanOptions, ScanReport, ScanStats};
 
 /// Schema version of the on-disk JSONL index.
-pub const INDEX_SCHEMA_VERSION: u32 = 1;
+pub const INDEX_SCHEMA_VERSION: u32 = 2;
 
 /// Stable format token written in the first line of the index file.
 pub const INDEX_FORMAT: &str = "peekaboo-index-jsonl-v1";
@@ -173,6 +175,10 @@ pub struct IndexRecord {
     pub mtime_ns: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub l1: Option<L1Entry>,
+    /// Bounded dHash of the image pixels (16 hex chars) when computed; absent
+    /// until `compute_perceptual_hashes` runs and reset on change or deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phash: Option<String>,
     /// True when the path was present in an earlier refresh but is now gone.
     #[serde(default, skip_serializing_if = "is_false")]
     pub tombstone: bool,
@@ -813,6 +819,12 @@ impl Index {
             } else {
                 previous.and_then(|rec| rec.l1.clone())
             };
+            // A changed or revived fingerprint invalidates the stored hash.
+            let phash = if changed {
+                None
+            } else {
+                previous.and_then(|rec| rec.phash.clone())
+            };
             if previous.is_none() {
                 refresh.inserted += 1;
             } else if was_tombstone {
@@ -829,6 +841,7 @@ impl Index {
                     size: entry.size,
                     mtime_ns: entry.mtime_ns,
                     l1,
+                    phash,
                     tombstone: false,
                 },
             );
@@ -837,6 +850,7 @@ impl Index {
             if !seen.contains(&record.path) && !record.tombstone {
                 record.tombstone = true;
                 record.l1 = None;
+                record.phash = None;
                 refresh.deleted += 1;
             }
         }
@@ -869,6 +883,109 @@ impl Index {
         let mut refresh = self.replace_with_report(&report, options.roots.clone());
         refresh.bytes_written = self.save()?;
         Ok(refresh)
+    }
+
+    /// Fills in the bounded dHash for every live record that lacks one.
+    ///
+    /// Hashes are computed one at a time through the bounded thumbnail pipeline
+    /// ([`crate::phash::dhash_hex`]), so peak memory stays inside the profile's
+    /// decode budget; no full-resolution decode happens. Files that cannot be
+    /// decoded are skipped, not fatal. Unchanged fingerprints keep their hash
+    /// across refreshes, so repeated runs only pay for new or changed files.
+    /// Returns the number of hashes computed. Callers still need to `save()`.
+    pub fn compute_perceptual_hashes(&mut self, profile: crate::Profile) -> usize {
+        let limits = DecodeLimits::for_profile(profile);
+        let targets: Vec<PathBuf> = self
+            .live()
+            .filter(|record| record.phash.is_none())
+            .map(|record| record.path.clone())
+            .collect();
+        let mut computed = 0_usize;
+        for path in targets {
+            let Ok(hash) = crate::phash::dhash_hex(&path, limits) else {
+                continue;
+            };
+            if let Some(record) = self.records.get_mut(&path) {
+                record.phash = Some(hash);
+                computed += 1;
+            }
+        }
+        computed
+    }
+
+    /// Hamming distance between the stored dHashes of two live records;
+    /// `None` when either record lacks a hash (or the path is not indexed).
+    pub fn hash_distance(&self, a: &Path, b: &Path) -> Option<u32> {
+        let ha = self.get(a)?.phash.as_deref()?;
+        let hb = self.get(b)?.phash.as_deref()?;
+        crate::phash::hamming_distance_hex(ha, hb)
+    }
+
+    /// Live records that carry a stored dHash, closest to `path` first, capped
+    /// at `limit` results. The reference record itself is excluded.
+    pub fn find_similar(&self, path: &Path, limit: usize) -> Vec<(PathBuf, String, u32)> {
+        let Some(reference) = self.get(path).and_then(|record| record.phash.as_deref()) else {
+            return Vec::new();
+        };
+        let mut ranked: Vec<(PathBuf, String, u32)> = self
+            .live()
+            .filter(|record| record.path != path)
+            .filter_map(|record| {
+                let hash = record.phash.as_deref()?;
+                let distance = crate::phash::hamming_distance_hex(reference, hash)?;
+                Some((record.path.clone(), hash.to_string(), distance))
+            })
+            .collect();
+        ranked.sort_by_key(|(_, _, distance)| *distance);
+        ranked.truncate(limit);
+        ranked
+    }
+
+    /// Groups live records with a stored dHash into duplicate clusters:
+    /// hashes within `max_distance` bits of each other land in the same
+    /// group. Groups are returned largest first, members closest-first.
+    pub fn find_duplicates(&self, max_distance: u32) -> Vec<Vec<(PathBuf, String, u32)>> {
+        // Union-find over hashed records; distances are symmetric.
+        let hashed: Vec<(PathBuf, String, u64)> = self
+            .live()
+            .filter_map(|record| {
+                let hash = record.phash.as_deref()?;
+                let value = crate::phash::parse_hex(hash)?;
+                Some((record.path.clone(), hash.to_string(), value))
+            })
+            .collect();
+        let mut parent: Vec<usize> = (0..hashed.len()).collect();
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        for i in 0..hashed.len() {
+            for j in (i + 1)..hashed.len() {
+                if crate::phash::hamming_distance(hashed[i].2, hashed[j].2) <= max_distance {
+                    let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                    if ri != rj {
+                        parent[rj] = ri;
+                    }
+                }
+            }
+        }
+        let mut groups: BTreeMap<usize, Vec<(PathBuf, String, u32)>> = BTreeMap::new();
+        for (index, entry) in hashed.iter().enumerate() {
+            groups.entry(root(&mut parent, index)).or_default().push((
+                entry.0.clone(),
+                entry.1.clone(),
+                0,
+            ));
+        }
+        let mut out: Vec<Vec<(PathBuf, String, u32)>> = groups
+            .into_values()
+            .filter(|group| group.len() > 1)
+            .collect();
+        out.sort_by_key(|group| std::cmp::Reverse(group.len()));
+        out
     }
 }
 
@@ -1534,6 +1651,86 @@ mod tests {
             index.collection_export_plan("ghost", &dest),
             Err(IndexError::Collection { .. })
         ));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn perceptual_hashes_fill_only_missing_and_support_similar_duplicate_queries() {
+        let root = temp_dir("phash");
+        let index_path = root.join("index.jsonl");
+        // a is a horizontal gradient: a different dHash from the flat images.
+        let gradient = image::RgbaImage::from_fn(16, 12, |x, _| {
+            let v = (255 - x * 255 / 15) as u8;
+            image::Rgba([v, v, v, 255])
+        });
+        let file = File::create(root.join("a.png")).unwrap();
+        PngEncoder::new(file)
+            .write_image(gradient.as_raw(), 16, 12, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        write_png(&root.join("b.png"), 11, 9);
+        // c is a byte-identical copy of b: same fingerprint, same hash.
+        fs::copy(root.join("b.png"), root.join("c.png")).unwrap();
+        // d is unreadable garbage: skipped, not fatal.
+        fs::write(root.join("d.png"), b"not a png").unwrap();
+
+        let mut index = Index::new(&index_path);
+        index.refresh(&scan_options(&root)).unwrap();
+        index.refresh(&scan_options(&root)).unwrap();
+        let computed = index.compute_perceptual_hashes(crate::Profile::Default);
+        assert_eq!(computed, 3, "only decodable files hash: {computed}");
+        index.save().unwrap();
+
+        let b_hash = index
+            .get(&root.join("b.png"))
+            .unwrap()
+            .phash
+            .clone()
+            .unwrap();
+        let c_hash = index
+            .get(&root.join("c.png"))
+            .unwrap()
+            .phash
+            .clone()
+            .unwrap();
+        assert_eq!(b_hash, c_hash, "byte-identical files share the hash");
+
+        // Refresh with unchanged fingerprints keeps stored hashes.
+        let mut index = Index::open(&index_path).unwrap();
+        index.refresh(&scan_options(&root)).unwrap();
+        assert_eq!(
+            index.get(&root.join("b.png")).unwrap().phash.as_deref(),
+            Some(b_hash.as_str()),
+            "unchanged fingerprint must keep its stored hash"
+        );
+        assert_eq!(index.compute_perceptual_hashes(crate::Profile::Default), 0);
+
+        // find_similar ranks c first (distance 0) and excludes the reference.
+        let similar = index.find_similar(&root.join("b.png"), 10);
+        assert_eq!(similar[0].0, root.join("c.png"));
+        assert_eq!(similar[0].2, 0);
+        assert!(
+            similar
+                .iter()
+                .all(|(path, _, _)| path != &root.join("b.png"))
+        );
+        assert!(
+            similar
+                .iter()
+                .all(|(path, _, _)| path != &root.join("d.png"))
+        );
+
+        // find_duplicates clusters the identical pair only.
+        let groups = index.find_duplicates(4);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 2);
+
+        // Without hashes for the reference the query is empty, not an error.
+        assert!(index.find_similar(&root.join("missing.png"), 5).is_empty());
+
+        // A changed fingerprint invalidates the stored hash.
+        write_png(&root.join("b.png"), 20, 14);
+        index.refresh(&scan_options(&root)).unwrap();
+        assert!(index.get(&root.join("b.png")).unwrap().phash.is_none());
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -3495,7 +3495,11 @@ title = "Perceptual hash index for similar-image search and deduplication"
 milestone = "M2"
 area = "mcp"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "8ef4206"
 source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (定位)"
 acceptance = [
   "The index stores a bounded perceptual hash (dHash/pHash) computed through the streaming thumbnail path",

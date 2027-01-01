@@ -80,6 +80,69 @@ pub(crate) fn run_refresh(request: RefreshRequest, compact: bool) -> Result<(), 
     Ok(())
 }
 
+/// Raw flags for `peekaboo index hashes`.
+pub(crate) struct HashesRequest {
+    /// Optional roots: when given, an incremental refresh runs first so new
+    /// files enter the index before hashing.
+    pub roots: Vec<PathBuf>,
+    pub index: Option<PathBuf>,
+    pub layers: String,
+    pub profile: Option<String>,
+    pub pretty: bool,
+}
+
+/// Fills in bounded dHashes for every live record that lacks one (AGENT-06).
+///
+/// Hashes are computed one file at a time through the bounded thumbnail
+/// pipeline, so peak memory stays inside the profile budget; unreadable files
+/// are skipped. Unchanged fingerprints keep their hash across runs.
+pub(crate) fn run_hashes(request: HashesRequest, compact: bool) -> Result<(), Box<dyn Error>> {
+    let path = index_path(request.index)?;
+    let mut index = peekaboo_core::Index::open(&path)?;
+    let profile = crate::resolve_profile(request.profile)?;
+    let mut refreshed = false;
+    if !request.roots.is_empty() {
+        let options = peekaboo_core::ScanOptions {
+            roots: request.roots,
+            layers: peekaboo_core::parse_layers(&request.layers)?,
+            profile,
+            ..peekaboo_core::ScanOptions::default()
+        };
+        index.refresh(&options)?;
+        refreshed = true;
+    }
+    if compact {
+        index.compact();
+    }
+    let computed = index.compute_perceptual_hashes(profile);
+    let bytes_written = index.save()?;
+    let hashed = index.live().filter(|record| record.phash.is_some()).count();
+    let live = index.live().count();
+    #[derive(Serialize)]
+    struct Output {
+        index: PathBuf,
+        schema_version: u32,
+        computed: usize,
+        hashed: usize,
+        live: usize,
+        refreshed: bool,
+        bytes_written: usize,
+    }
+    emit(
+        &Output {
+            index: path,
+            schema_version: peekaboo_core::INDEX_SCHEMA_VERSION,
+            computed,
+            hashed,
+            live,
+            refreshed,
+            bytes_written,
+        },
+        request.pretty && !compact,
+    );
+    Ok(())
+}
+
 pub(crate) fn run_stats(
     index: Option<PathBuf>,
     pretty: bool,

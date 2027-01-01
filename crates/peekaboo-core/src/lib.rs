@@ -19,6 +19,7 @@ pub mod ingest;
 pub mod inspect;
 pub mod measure;
 pub mod ops;
+pub mod phash;
 pub mod prefetch;
 pub mod prepared;
 pub mod quota;
