@@ -154,6 +154,10 @@ Crash-loop quarantine:
   host's `--allow-writes` / `--allow-tool` permissions do not enable, and disabled tools refuse
   calls with `write_denied`.
 
+## Local IOPaint / LaMa semantic pack (AGENT-14)
+
+The `iopaint-lama` pack (`packs/iopaint/`) wraps open-source IOPaint with Local LaMa weights for `erase`, `inpaint` and `outpaint` on CPU, offline, behind the AGENT-12 envelope and the GUI retouch wire protocol. Its manifest entry declares `semantic: true`, `model_id: "lama"`, `weight_license: "Apache-2.0"`, `commercial_use: "allowed"`, an explicit local `sha256` (no `url`), `idle_secs: 30` and `timeout_secs: 180`. See [IOPAINT.md](IOPAINT.md) for installation, offline weight provisioning, contracts and quarantine behaviour.
+
 ## Sidecar protocol
 
 A sidecar reads one JSON object per line on stdin and writes one JSON object per line
