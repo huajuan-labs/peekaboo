@@ -57,7 +57,7 @@ pub fn next_print_pdf_path(original: &Path) -> Result<PathBuf, String> {
             return Ok(candidate);
         }
     }
-    Err("找不到可用的打印 PDF 文件名".to_string())
+    Err(crate::i18n::tr("找不到可用的打印 PDF 文件名").to_string())
 }
 
 /// A path ready for the print panel plus an optional temporary file owned by it.
@@ -84,11 +84,11 @@ pub fn prepare_print_source(
     let info = state
         .info
         .as_ref()
-        .ok_or_else(|| "未打开图片".to_string())?;
+        .ok_or_else(|| crate::i18n::tr("未打开图片").to_string())?;
     if state.edits_active() {
         let (tiles_dir, grid, ops, _) = state.export_edit_job()?;
         let edited = compose_from_tiles(&tiles_dir, grid, &ops, MAX_EXPORT_BYTES)
-            .map_err(|err| format!("无法合成打印图像：{err}"))?;
+            .map_err(|err| crate::fmt!("无法合成打印图像：{err}", err = err))?;
         let temp = write_temp_png(edited.width, edited.height, &edited.rgba)?;
         return Ok(PrintSource {
             path: temp.clone(),
@@ -108,9 +108,9 @@ fn write_temp_png(width: u32, height: u32, rgba: &[u8]) -> Result<PathBuf, Strin
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4))
-        .ok_or_else(|| "打印图像尺寸溢出".to_string())?;
+        .ok_or_else(|| crate::i18n::tr("打印图像尺寸溢出").to_string())?;
     if rgba.len() < expected {
-        return Err("打印图像像素不足".to_string());
+        return Err(crate::i18n::tr("打印图像像素不足").to_string());
     }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -124,8 +124,9 @@ fn write_temp_png(width: u32, height: u32, rgba: &[u8]) -> Result<PathBuf, Strin
     let mut png = Vec::with_capacity(expected / 2);
     PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
         .write_image(&rgba[..expected], width, height, ExtendedColorType::Rgba8)
-        .map_err(|err| format!("无法编码打印图像：{err}"))?;
-    std::fs::write(&path, &png).map_err(|err| format!("无法写入临时打印文件：{err}"))?;
+        .map_err(|err| crate::fmt!("无法编码打印图像：{err}", err = err))?;
+    std::fs::write(&path, &png)
+        .map_err(|err| crate::fmt!("无法写入临时打印文件：{err}", err = err))?;
     Ok(path)
 }
 

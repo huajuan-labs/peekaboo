@@ -44,7 +44,7 @@ pub fn run_print(req: &PrintRequest<'_>) -> PrintOutcome {
         match crate::macos_print::run_print_panel(req) {
             Ok(true) => PrintOutcome {
                 submitted: true,
-                message: Some("已发送到打印".to_string()),
+                message: Some(crate::i18n::tr("已发送到打印").to_string()),
             },
             Ok(false) => PrintOutcome {
                 submitted: false,
@@ -69,7 +69,7 @@ pub fn run_print(req: &PrintRequest<'_>) -> PrintOutcome {
         let _ = req;
         PrintOutcome {
             submitted: false,
-            message: Some("当前平台没有打印面板".to_string()),
+            message: Some(crate::i18n::tr("当前平台没有打印面板").to_string()),
         }
     }
 }
@@ -85,7 +85,7 @@ pub fn run_layout_print(pdf_path: &Path, original_path: &Path) -> PrintOutcome {
         match crate::macos_print::run_pdf_print_panel(pdf_path) {
             Ok(true) => PrintOutcome {
                 submitted: true,
-                message: Some("已发送到打印".to_string()),
+                message: Some(crate::i18n::tr("已发送到打印").to_string()),
             },
             Ok(false) => PrintOutcome {
                 submitted: false,
@@ -94,7 +94,7 @@ pub fn run_layout_print(pdf_path: &Path, original_path: &Path) -> PrintOutcome {
             Err(err) => export_layout_pdf(
                 pdf_path,
                 original_path,
-                &format!("系统打印面板不可用（{err}），已生成打印用 PDF"),
+                &crate::fmt!("系统打印面板不可用（{err}），已生成打印用 PDF", err = err),
             ),
         }
     }
@@ -103,7 +103,7 @@ pub fn run_layout_print(pdf_path: &Path, original_path: &Path) -> PrintOutcome {
         export_layout_pdf(
             pdf_path,
             original_path,
-            "Windows 打印面板仅支持单张图片，已生成多页布局打印用 PDF",
+            crate::i18n::tr("Windows 打印面板仅支持单张图片，已生成多页布局打印用 PDF"),
         )
     }
     #[cfg(target_os = "linux")]
@@ -115,7 +115,7 @@ pub fn run_layout_print(pdf_path: &Path, original_path: &Path) -> PrintOutcome {
         let _ = (pdf_path, original_path);
         PrintOutcome {
             submitted: false,
-            message: Some("当前平台没有打印面板".to_string()),
+            message: Some(crate::i18n::tr("当前平台没有打印面板").to_string()),
         }
     }
 }
@@ -130,7 +130,7 @@ fn linux_layout_print(pdf_path: &Path, original_path: &Path) -> PrintOutcome {
         Err(err) => {
             return PrintOutcome {
                 submitted: false,
-                message: Some(format!("无法读取打印布局文件：{err}")),
+                message: Some(crate::fmt!("无法读取打印布局文件：{err}", err = err)),
             };
         }
     };
@@ -150,13 +150,13 @@ fn linux_layout_print(pdf_path: &Path, original_path: &Path) -> PrintOutcome {
     {
         return PrintOutcome {
             submitted: true,
-            message: Some("已发送到打印".to_string()),
+            message: Some(crate::i18n::tr("已发送到打印").to_string()),
         };
     }
     export_layout_pdf(
         pdf_path,
         original_path,
-        "未检测到可用的 CUPS 打印队列，已导出打印用 PDF",
+        crate::i18n::tr("未检测到可用的 CUPS 打印队列，已导出打印用 PDF"),
     )
 }
 
@@ -168,7 +168,7 @@ fn export_layout_pdf(pdf_path: &Path, original_path: &Path, reason: &str) -> Pri
         Err(err) => {
             return PrintOutcome {
                 submitted: false,
-                message: Some(format!("无法读取打印布局文件：{err}")),
+                message: Some(crate::fmt!("无法读取打印布局文件：{err}", err = err)),
             };
         }
     };
@@ -184,7 +184,7 @@ fn export_layout_pdf(pdf_path: &Path, original_path: &Path, reason: &str) -> Pri
     if let Err(err) = std::fs::write(&path, &pdf) {
         return PrintOutcome {
             submitted: false,
-            message: Some(format!("无法写入打印用 PDF：{err}")),
+            message: Some(crate::fmt!("无法写入打印用 PDF：{err}", err = err)),
         };
     }
     #[cfg(target_os = "linux")]
@@ -210,7 +210,7 @@ pub fn windows_request_json(req: &PrintRequest<'_>) -> Result<String, String> {
         "height": req.height,
         "fit": req.fit,
     }))
-    .map_err(|err| format!("无法序列化打印请求：{err}"))
+    .map_err(|err| crate::fmt!("无法序列化打印请求：{err}", err = err))
 }
 
 /// Locates the Windows native print sidecar: `PEEKABOO_PRINT_BIN`, the newest
@@ -268,13 +268,15 @@ fn windows_print(req: &PrintRequest<'_>) -> PrintOutcome {
         .spawn()
     {
         Ok(child) => child,
-        Err(err) => return export_print_pdf(req, &format!("打印 sidecar 启动失败：{err}")),
+        Err(err) => {
+            return export_print_pdf(req, &crate::fmt!("打印 sidecar 启动失败：{err}", err = err));
+        }
     };
     if let Some(stdin) = child.stdin.as_mut()
         && let Err(err) = writeln!(stdin, "{line}")
     {
         let _ = child.kill();
-        return export_print_pdf(req, &format!("打印 sidecar 写入失败：{err}"));
+        return export_print_pdf(req, &crate::fmt!("打印 sidecar 写入失败：{err}", err = err));
     }
     drop(child.stdin.take());
     let (tx, rx) = std::sync::mpsc::channel();
@@ -294,17 +296,20 @@ fn windows_print(req: &PrintRequest<'_>) -> PrintOutcome {
                 break;
             }
             Ok(Err(err)) => {
-                return export_print_pdf(req, &format!("打印 sidecar 读取失败：{err}"));
+                return export_print_pdf(
+                    req,
+                    &crate::fmt!("打印 sidecar 读取失败：{err}", err = err),
+                );
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
-            return export_print_pdf(req, "打印面板超时");
+            return export_print_pdf(req, crate::i18n::tr("打印面板超时"));
         }
         if let Err(err) = child.try_wait() {
-            return export_print_pdf(req, &format!("打印 sidecar 状态错误：{err}"));
+            return export_print_pdf(req, &crate::fmt!("打印 sidecar 状态错误：{err}", err = err));
         }
     }
     let _ = child.wait();
@@ -312,7 +317,7 @@ fn windows_print(req: &PrintRequest<'_>) -> PrintOutcome {
     if value.contains("\"event\":\"printed\"") || value.contains("\"event\": \"printed\"") {
         return PrintOutcome {
             submitted: true,
-            message: Some("已发送到打印".to_string()),
+            message: Some(crate::i18n::tr("已发送到打印").to_string()),
         };
     }
     if value.contains("\"event\":\"cancelled\"") || value.contains("\"event\": \"cancelled\"") {
@@ -324,7 +329,7 @@ fn windows_print(req: &PrintRequest<'_>) -> PrintOutcome {
     let reason = serde_json::from_str::<serde_json::Value>(value)
         .ok()
         .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
-        .unwrap_or_else(|| "打印 sidecar 未返回有效结果".to_string());
+        .unwrap_or_else(|| crate::i18n::tr("打印 sidecar 未返回有效结果").to_string());
     export_print_pdf(req, &reason)
 }
 
@@ -386,10 +391,14 @@ fn linux_print(req: &PrintRequest<'_>) -> PrintOutcome {
     {
         return PrintOutcome {
             submitted: true,
-            message: Some("已发送到打印".to_string()),
+            message: Some(crate::i18n::tr("已发送到打印").to_string()),
         };
     }
-    export_print_pdf_bytes(req, &pdf, "未检测到可用的 CUPS 打印队列，已导出打印用 PDF")
+    export_print_pdf_bytes(
+        req,
+        &pdf,
+        crate::i18n::tr("未检测到可用的 CUPS 打印队列，已导出打印用 PDF"),
+    )
 }
 
 /// Export a print-ready PDF beside the original user file (new file only).
@@ -431,7 +440,7 @@ fn export_print_pdf_bytes(req: &PrintRequest<'_>, pdf: &[u8], reason: &str) -> P
     if let Err(err) = std::fs::write(&path, pdf) {
         return PrintOutcome {
             submitted: false,
-            message: Some(format!("无法写入打印用 PDF：{err}")),
+            message: Some(crate::fmt!("无法写入打印用 PDF：{err}", err = err)),
         };
     }
     #[cfg(target_os = "linux")]
@@ -534,7 +543,11 @@ mod tests {
         // A missing layout PDF reports an error instead of writing anything.
         let missing = export_layout_pdf(&dir.join("missing.pdf"), &original, "no print system");
         assert!(!missing.submitted);
-        assert!(missing.message.unwrap().contains("无法读取"));
+        assert!(crate::i18n::contains_any(
+            &missing.message.unwrap(),
+            "无法读取",
+            "Could not read"
+        ));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

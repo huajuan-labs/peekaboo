@@ -39,7 +39,7 @@ pub fn export_edited_copy(
     max_bytes: u64,
 ) -> Result<ExportResult, String> {
     let edited = compose_from_tiles(tiles_dir, grid, ops, max_bytes)
-        .map_err(|err| format!("无法合成编辑结果：{err}"))?;
+        .map_err(|err| crate::fmt!("无法合成编辑结果：{err}", err = err))?;
     let ext = source_path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -83,7 +83,7 @@ fn unique_target(source_path: &Path, extension: &str) -> Result<PathBuf, String>
             return Ok(candidate);
         }
     }
-    Err("无法找到可用的导出文件名（已有过多同名副本）".into())
+    Err(crate::i18n::tr("无法找到可用的导出文件名（已有过多同名副本）").into())
 }
 
 #[derive(Debug, Default)]
@@ -231,7 +231,7 @@ fn encode_png(edited: &EditedImage, metadata: &SourceMetadata) -> Result<Vec<u8>
             edited.height,
             ExtendedColorType::Rgba8,
         )
-        .map_err(|err| format!("PNG 编码失败：{err}"))?;
+        .map_err(|err| crate::fmt!("PNG 编码失败：{err}", err = err))?;
     Ok(out)
 }
 
@@ -253,7 +253,7 @@ fn encode_jpeg(edited: &EditedImage, metadata: &SourceMetadata) -> Result<Vec<u8
     }
     encoder
         .encode(&rgb, edited.width, edited.height, ExtendedColorType::Rgb8)
-        .map_err(|err| format!("JPEG 编码失败：{err}"))?;
+        .map_err(|err| crate::fmt!("JPEG 编码失败：{err}", err = err))?;
     if let Some(exif) = &metadata.exif {
         inject_jpeg_exif(&mut out, exif);
     }
@@ -269,11 +269,15 @@ fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = parent.join(format!(".{name}.tmp-{}", std::process::id()));
     if let Err(err) = std::fs::write(&tmp, bytes) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("无法写入 {}：{err}", tmp.display()));
+        return Err(crate::fmt!("无法写入 {}：{err}", tmp.display(), err = err));
     }
     if let Err(err) = std::fs::rename(&tmp, target) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("无法保存 {}：{err}", target.display()));
+        return Err(crate::fmt!(
+            "无法保存 {}：{err}",
+            target.display(),
+            err = err
+        ));
     }
     Ok(())
 }
@@ -388,7 +392,14 @@ mod tests {
         let bytes = std::fs::read(&result.path).unwrap();
         assert!(bytes.starts_with(&[0xFF, 0xD8]), "JPEG magic expected");
         let err = export_edited_copy(&dir, grid, &ops, &source, 16).unwrap_err();
-        assert!(err.contains("无法合成编辑结果"), "unexpected error: {err}");
+        assert!(
+            crate::i18n::contains_any(
+                &err,
+                "无法合成编辑结果",
+                "Could not composite the edit result"
+            ),
+            "unexpected error: {err}"
+        );
         assert_eq!(std::fs::read(&source).unwrap(), b"jpeg-source");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -411,7 +422,14 @@ mod tests {
         );
         assert_eq!((exported.width, exported.height), (100, 50));
         let err = export_edited_copy(&dir, grid, &ops, &source, 10).unwrap_err();
-        assert!(err.contains("无法合成编辑结果"), "unexpected error: {err}");
+        assert!(
+            crate::i18n::contains_any(
+                &err,
+                "无法合成编辑结果",
+                "Could not composite the edit result"
+            ),
+            "unexpected error: {err}"
+        );
         // Failed export leaves no temp file behind.
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()

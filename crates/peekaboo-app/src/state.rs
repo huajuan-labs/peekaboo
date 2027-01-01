@@ -155,11 +155,11 @@ pub enum ScanScope {
 }
 
 impl ScanScope {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Folder => "当前文件夹",
-            Self::Recursive => "递归子目录",
-            Self::Library => "全盘图库",
+            Self::Folder => crate::i18n::tr("当前文件夹"),
+            Self::Recursive => crate::i18n::tr("递归子目录"),
+            Self::Library => crate::i18n::tr("全盘图库"),
         }
     }
 
@@ -183,10 +183,10 @@ pub enum Grouping {
 }
 
 impl Grouping {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Flat => "全部平铺",
-            Self::ByFolder => "按文件夹归类",
+            Self::Flat => crate::i18n::tr("全部平铺"),
+            Self::ByFolder => crate::i18n::tr("按文件夹归类"),
         }
     }
 }
@@ -206,11 +206,11 @@ pub enum Workspace {
 impl Workspace {
     pub const ALL: [Workspace; 3] = [Self::Simple, Self::Browse, Self::Wall];
 
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Simple => "简洁",
-            Self::Browse => "浏览",
-            Self::Wall => "图墙",
+            Self::Simple => crate::i18n::tr("简洁"),
+            Self::Browse => crate::i18n::tr("浏览"),
+            Self::Wall => crate::i18n::tr("图墙"),
         }
     }
 
@@ -369,11 +369,11 @@ pub fn titlebar_subtitle(
         Some((width, height, format, size, frames)) => {
             let mut text = format!("{width} × {height} · {format} · {size}");
             if let Some(frames) = frames.filter(|count| *count > 1) {
-                text.push_str(&format!(" · {frames} 帧"));
+                text.push_str(&crate::fmt!(" · {frames} 帧", frames = frames));
             }
             text
         }
-        None => "未打开图片".to_string(),
+        None => crate::i18n::tr("未打开图片").to_string(),
     };
     if let Some((index, total)) = position.filter(|(_, total)| *total > 0) {
         text.push_str(&format!(" · {index}/{total}"));
@@ -384,17 +384,20 @@ pub fn titlebar_subtitle(
 /// Folder-scan statistics moved off the titlebar / canvas into the strip header (UX-06).
 pub fn strip_scan_summary(stats: StripScanStats, scan_scope: ScanScope) -> String {
     if stats.images == 0 {
-        return "没有支持的图片".to_string();
+        return crate::i18n::tr("没有支持的图片").to_string();
     }
-    let mut text = format!("{} 张 · {} 个文件夹", stats.images, stats.folders.max(1));
+    let mut text = crate::fmt!("{} 张 · {} 个文件夹", stats.images, stats.folders.max(1));
     if stats.skipped_unsupported > 0 {
-        text.push_str(&format!(" · {} 个未显示", stats.skipped_unsupported));
+        text.push_str(&crate::fmt!(" · {} 个未显示", stats.skipped_unsupported));
     }
     if stats.unreadable_dirs > 0 {
-        text.push_str(&format!(" · {} 个目录不可读", stats.unreadable_dirs));
+        text.push_str(&crate::fmt!(" · {} 个目录不可读", stats.unreadable_dirs));
     }
     if scan_scope == ScanScope::Folder && stats.subfolders > 0 {
-        text.push_str(&format!(" · 另有 {} 个子文件夹未扫描", stats.subfolders));
+        text.push_str(&crate::fmt!(
+            " · 另有 {} 个子文件夹未扫描",
+            stats.subfolders
+        ));
     }
     text
 }
@@ -412,11 +415,11 @@ pub enum ScrollMode {
 }
 
 impl ScrollMode {
-    pub const fn short_label(self) -> &'static str {
+    pub fn short_label(self) -> &'static str {
         match self {
-            Self::Smart => "智能",
-            Self::Zoom => "缩放",
-            Self::Navigate => "切换",
+            Self::Smart => crate::i18n::tr("智能"),
+            Self::Zoom => crate::i18n::tr("缩放"),
+            Self::Navigate => crate::i18n::tr("切换"),
         }
     }
 
@@ -439,11 +442,11 @@ pub enum StripPosition {
 }
 
 impl StripPosition {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Bottom => "底部",
-            Self::Left => "左侧",
-            Self::Right => "右侧",
+            Self::Bottom => crate::i18n::tr("底部"),
+            Self::Left => crate::i18n::tr("左侧"),
+            Self::Right => crate::i18n::tr("右侧"),
         }
     }
 
@@ -681,253 +684,255 @@ pub struct Shortcut {
 }
 
 /// Shortcuts shown in the sidebar and handled by the shell.
-pub const SHORTCUTS: &[Shortcut] = &[
-    Shortcut {
-        key: "空格",
-        label: "适应窗口",
-        command: Command::Fit,
-    },
-    Shortcut {
-        key: "1",
-        label: "实际大小",
-        command: Command::ActualSize,
-    },
-    Shortcut {
-        key: "+",
-        label: "放大",
-        command: Command::ZoomIn,
-    },
-    Shortcut {
-        key: "-",
-        label: "缩小",
-        command: Command::ZoomOut,
-    },
-    Shortcut {
-        key: "0",
-        label: "回到上一个缩放",
-        command: Command::PreviousZoom,
-    },
-    Shortcut {
-        key: "R",
-        label: "旋转",
-        command: Command::RotateCw,
-    },
-    Shortcut {
-        key: "←",
-        label: "向左平移",
-        command: Command::PanLeft,
-    },
-    Shortcut {
-        key: "→",
-        label: "向右平移",
-        command: Command::PanRight,
-    },
-    Shortcut {
-        key: "↑",
-        label: "向上平移",
-        command: Command::PanUp,
-    },
-    Shortcut {
-        key: "↓",
-        label: "向下平移",
-        command: Command::PanDown,
-    },
-    Shortcut {
-        key: "[",
-        label: "上一张",
-        command: Command::PrevThumbnail,
-    },
-    Shortcut {
-        key: "]",
-        label: "下一张",
-        command: Command::NextThumbnail,
-    },
-    Shortcut {
-        key: "Tab",
-        label: "收起/展开信息栏",
-        command: Command::ToggleSidebar,
-    },
-    Shortcut {
-        key: "⌥1",
-        label: "简洁工作区",
-        command: Command::WorkspaceSimple,
-    },
-    Shortcut {
-        key: "⌥2",
-        label: "浏览工作区",
-        command: Command::WorkspaceBrowse,
-    },
-    Shortcut {
-        key: "⌥3",
-        label: "图墙工作区",
-        command: Command::WorkspaceWall,
-    },
-    Shortcut {
-        key: "⌥T",
-        label: "收起/展开目录树",
-        command: Command::ToggleSourceTree,
-    },
-    Shortcut {
-        key: "L",
-        label: "放大镜（源像素 + 像素网格）",
-        command: Command::ToggleMagnifier,
-    },
-    Shortcut {
-        key: "O",
-        label: "小地图（点击跳转）",
-        command: Command::ToggleMinimap,
-    },
-    Shortcut {
-        key: "V",
-        label: "切换通道（RGB/红/绿/蓝/透明度/亮度）",
-        command: Command::CycleChannel,
-    },
-    Shortcut {
-        key: "A",
-        label: "A/B 对比（分割滑块 / 并排）",
-        command: Command::ToggleCompare,
-    },
-    Shortcut {
-        key: "⇧A",
-        label: "对比图 B 换下一张",
-        command: Command::CycleCompareB,
-    },
-    Shortcut {
-        key: "D",
-        label: "对比差异高亮",
-        command: Command::ToggleCompareDiff,
-    },
-    Shortcut {
-        key: "⇧D",
-        label: "对比布局（分割 / 并排）",
-        command: Command::CycleCompareMode,
-    },
-    Shortcut {
-        key: "⇧←",
-        label: "对比分割线左移",
-        command: Command::CompareSplitLeft,
-    },
-    Shortcut {
-        key: "⇧→",
-        label: "对比分割线右移",
-        command: Command::CompareSplitRight,
-    },
-    Shortcut {
-        key: "S",
-        label: "收起/展开缩略图栏",
-        command: Command::ToggleStrip,
-    },
-    Shortcut {
-        key: "P",
-        label: "缩略图栏位置（底/左/右）",
-        command: Command::CycleStripPosition,
-    },
-    Shortcut {
-        key: "W",
-        label: "滚轮模式（智能/缩放/切换）",
-        command: Command::CycleScrollMode,
-    },
-    Shortcut {
-        key: "⇧F",
-        label: "沉浸式全屏",
-        command: Command::ToggleFullscreen,
-    },
-    Shortcut {
-        key: "G",
-        label: "扫描范围（文件夹/递归/全盘）",
-        command: Command::CycleScanScope,
-    },
-    Shortcut {
-        key: "⇧G",
-        label: "按文件夹归类/全部平铺",
-        command: Command::ToggleGrouping,
-    },
-    Shortcut {
-        key: "C",
-        label: "裁剪（拖拽选区 · Enter 应用）",
-        command: Command::EditCrop,
-    },
-    Shortcut {
-        key: "M",
-        label: "马赛克（拖拽选区）",
-        command: Command::EditMosaic,
-    },
-    Shortcut {
-        key: "B",
-        label: "黑条实心遮挡（防 AI 猜测）",
-        command: Command::EditRedact,
-    },
-    Shortcut {
-        key: "⇧B",
-        label: "白条实心遮挡",
-        command: Command::EditRedactWhite,
-    },
-    Shortcut {
-        key: "U",
-        label: "切换马赛克粗细档（粗/中/细）",
-        command: Command::CycleMosaicLevel,
-    },
-    Shortcut {
-        key: "T",
-        label: "灰度开关",
-        command: Command::ToggleGrayscale,
-    },
-    Shortcut {
-        key: "J",
-        label: "亮度 −",
-        command: Command::BrightnessDown,
-    },
-    Shortcut {
-        key: "K",
-        label: "亮度 +",
-        command: Command::BrightnessUp,
-    },
-    Shortcut {
-        key: "N",
-        label: "对比度 −",
-        command: Command::ContrastDown,
-    },
-    Shortcut {
-        key: "⇧N",
-        label: "对比度 +",
-        command: Command::ContrastUp,
-    },
-    Shortcut {
-        key: "Z",
-        label: "撤销编辑",
-        command: Command::UndoEdit,
-    },
-    Shortcut {
-        key: "⇧Z",
-        label: "重做编辑",
-        command: Command::RedoEdit,
-    },
-    Shortcut {
-        key: "X",
-        label: "清除全部编辑",
-        command: Command::ClearEdits,
-    },
-    Shortcut {
-        key: "E",
-        label: "导出编辑副本",
-        command: Command::ExportEdited,
-    },
-    Shortcut {
-        key: ",",
-        label: "打开设置",
-        command: Command::OpenSettings,
-    },
-    Shortcut {
-        key: "Y",
-        label: "幻灯片播放 / 退出（空格暂停 · ←/→ 切换）",
-        command: Command::ToggleSlideshow,
-    },
-    Shortcut {
-        key: "Esc",
-        label: "关闭浮层 / 取消编辑 / 退出全屏",
-        command: Command::Dismiss,
-    },
-];
+pub fn shortcuts() -> Vec<Shortcut> {
+    vec![
+        Shortcut {
+            key: crate::i18n::tr("空格"),
+            label: crate::i18n::tr("适应窗口"),
+            command: Command::Fit,
+        },
+        Shortcut {
+            key: "1",
+            label: crate::i18n::tr("实际大小"),
+            command: Command::ActualSize,
+        },
+        Shortcut {
+            key: "+",
+            label: crate::i18n::tr("放大"),
+            command: Command::ZoomIn,
+        },
+        Shortcut {
+            key: "-",
+            label: crate::i18n::tr("缩小"),
+            command: Command::ZoomOut,
+        },
+        Shortcut {
+            key: "0",
+            label: crate::i18n::tr("回到上一个缩放"),
+            command: Command::PreviousZoom,
+        },
+        Shortcut {
+            key: "R",
+            label: crate::i18n::tr("旋转"),
+            command: Command::RotateCw,
+        },
+        Shortcut {
+            key: "←",
+            label: crate::i18n::tr("向左平移"),
+            command: Command::PanLeft,
+        },
+        Shortcut {
+            key: "→",
+            label: crate::i18n::tr("向右平移"),
+            command: Command::PanRight,
+        },
+        Shortcut {
+            key: "↑",
+            label: crate::i18n::tr("向上平移"),
+            command: Command::PanUp,
+        },
+        Shortcut {
+            key: "↓",
+            label: crate::i18n::tr("向下平移"),
+            command: Command::PanDown,
+        },
+        Shortcut {
+            key: "[",
+            label: crate::i18n::tr("上一张"),
+            command: Command::PrevThumbnail,
+        },
+        Shortcut {
+            key: "]",
+            label: crate::i18n::tr("下一张"),
+            command: Command::NextThumbnail,
+        },
+        Shortcut {
+            key: "Tab",
+            label: crate::i18n::tr("收起/展开信息栏"),
+            command: Command::ToggleSidebar,
+        },
+        Shortcut {
+            key: "⌥1",
+            label: crate::i18n::tr("简洁工作区"),
+            command: Command::WorkspaceSimple,
+        },
+        Shortcut {
+            key: "⌥2",
+            label: crate::i18n::tr("浏览工作区"),
+            command: Command::WorkspaceBrowse,
+        },
+        Shortcut {
+            key: "⌥3",
+            label: crate::i18n::tr("图墙工作区"),
+            command: Command::WorkspaceWall,
+        },
+        Shortcut {
+            key: "⌥T",
+            label: crate::i18n::tr("收起/展开目录树"),
+            command: Command::ToggleSourceTree,
+        },
+        Shortcut {
+            key: "L",
+            label: crate::i18n::tr("放大镜（源像素 + 像素网格）"),
+            command: Command::ToggleMagnifier,
+        },
+        Shortcut {
+            key: "O",
+            label: crate::i18n::tr("小地图（点击跳转）"),
+            command: Command::ToggleMinimap,
+        },
+        Shortcut {
+            key: "V",
+            label: crate::i18n::tr("切换通道（RGB/红/绿/蓝/透明度/亮度）"),
+            command: Command::CycleChannel,
+        },
+        Shortcut {
+            key: "A",
+            label: crate::i18n::tr("A/B 对比（分割滑块 / 并排）"),
+            command: Command::ToggleCompare,
+        },
+        Shortcut {
+            key: "⇧A",
+            label: crate::i18n::tr("对比图 B 换下一张"),
+            command: Command::CycleCompareB,
+        },
+        Shortcut {
+            key: "D",
+            label: crate::i18n::tr("对比差异高亮"),
+            command: Command::ToggleCompareDiff,
+        },
+        Shortcut {
+            key: "⇧D",
+            label: crate::i18n::tr("对比布局（分割 / 并排）"),
+            command: Command::CycleCompareMode,
+        },
+        Shortcut {
+            key: "⇧←",
+            label: crate::i18n::tr("对比分割线左移"),
+            command: Command::CompareSplitLeft,
+        },
+        Shortcut {
+            key: "⇧→",
+            label: crate::i18n::tr("对比分割线右移"),
+            command: Command::CompareSplitRight,
+        },
+        Shortcut {
+            key: "S",
+            label: crate::i18n::tr("收起/展开缩略图栏"),
+            command: Command::ToggleStrip,
+        },
+        Shortcut {
+            key: "P",
+            label: crate::i18n::tr("缩略图栏位置（底/左/右）"),
+            command: Command::CycleStripPosition,
+        },
+        Shortcut {
+            key: "W",
+            label: crate::i18n::tr("滚轮模式（智能/缩放/切换）"),
+            command: Command::CycleScrollMode,
+        },
+        Shortcut {
+            key: "⇧F",
+            label: crate::i18n::tr("沉浸式全屏"),
+            command: Command::ToggleFullscreen,
+        },
+        Shortcut {
+            key: "G",
+            label: crate::i18n::tr("扫描范围（文件夹/递归/全盘）"),
+            command: Command::CycleScanScope,
+        },
+        Shortcut {
+            key: "⇧G",
+            label: crate::i18n::tr("按文件夹归类/全部平铺"),
+            command: Command::ToggleGrouping,
+        },
+        Shortcut {
+            key: "C",
+            label: crate::i18n::tr("裁剪（拖拽选区 · Enter 应用）"),
+            command: Command::EditCrop,
+        },
+        Shortcut {
+            key: "M",
+            label: crate::i18n::tr("马赛克（拖拽选区）"),
+            command: Command::EditMosaic,
+        },
+        Shortcut {
+            key: "B",
+            label: crate::i18n::tr("黑条实心遮挡（防 AI 猜测）"),
+            command: Command::EditRedact,
+        },
+        Shortcut {
+            key: "⇧B",
+            label: crate::i18n::tr("白条实心遮挡"),
+            command: Command::EditRedactWhite,
+        },
+        Shortcut {
+            key: "U",
+            label: crate::i18n::tr("切换马赛克粗细档（粗/中/细）"),
+            command: Command::CycleMosaicLevel,
+        },
+        Shortcut {
+            key: "T",
+            label: crate::i18n::tr("灰度开关"),
+            command: Command::ToggleGrayscale,
+        },
+        Shortcut {
+            key: "J",
+            label: crate::i18n::tr("亮度 −"),
+            command: Command::BrightnessDown,
+        },
+        Shortcut {
+            key: "K",
+            label: crate::i18n::tr("亮度 +"),
+            command: Command::BrightnessUp,
+        },
+        Shortcut {
+            key: "N",
+            label: crate::i18n::tr("对比度 −"),
+            command: Command::ContrastDown,
+        },
+        Shortcut {
+            key: "⇧N",
+            label: crate::i18n::tr("对比度 +"),
+            command: Command::ContrastUp,
+        },
+        Shortcut {
+            key: "Z",
+            label: crate::i18n::tr("撤销编辑"),
+            command: Command::UndoEdit,
+        },
+        Shortcut {
+            key: "⇧Z",
+            label: crate::i18n::tr("重做编辑"),
+            command: Command::RedoEdit,
+        },
+        Shortcut {
+            key: "X",
+            label: crate::i18n::tr("清除全部编辑"),
+            command: Command::ClearEdits,
+        },
+        Shortcut {
+            key: "E",
+            label: crate::i18n::tr("导出编辑副本"),
+            command: Command::ExportEdited,
+        },
+        Shortcut {
+            key: ",",
+            label: crate::i18n::tr("打开设置"),
+            command: Command::OpenSettings,
+        },
+        Shortcut {
+            key: "Y",
+            label: crate::i18n::tr("幻灯片播放 / 退出（空格暂停 · ←/→ 切换）"),
+            command: Command::ToggleSlideshow,
+        },
+        Shortcut {
+            key: "Esc",
+            label: crate::i18n::tr("关闭浮层 / 取消编辑 / 退出全屏"),
+            command: Command::Dismiss,
+        },
+    ]
+}
 
 /// Launch-time view preferences (CLI / environment), all optional.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1047,9 +1052,9 @@ pub enum MosaicLevel {
 impl MosaicLevel {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Coarse => "粗",
-            Self::Standard => "中",
-            Self::Fine => "细",
+            Self::Coarse => crate::i18n::tr("粗"),
+            Self::Standard => crate::i18n::tr("中"),
+            Self::Fine => crate::i18n::tr("细"),
         }
     }
 
@@ -3293,12 +3298,14 @@ mod tests {
             Command::Dismiss,
         ] {
             assert!(
-                SHORTCUTS.iter().any(|shortcut| shortcut.command == command),
+                shortcuts()
+                    .iter()
+                    .any(|shortcut| shortcut.command == command),
                 "{command:?} has no discoverable shortcut"
             );
         }
         // Quit is intentionally not a single key: it lives in the app menu (⌘Q / Ctrl+Q).
-        assert!(!SHORTCUTS.iter().any(|s| s.command == Command::Quit));
+        assert!(!shortcuts().iter().any(|s| s.command == Command::Quit));
         assert_eq!(Command::from_key("space"), Some(Command::Fit));
         assert_eq!(Command::from_key("1"), Some(Command::ActualSize));
         assert_eq!(Command::from_key("="), Some(Command::ZoomIn));
@@ -4902,8 +4909,17 @@ mod tests {
         assert!(!subtitle.contains("个文件夹"));
 
         let anim = titlebar_subtitle(Some((800, 600, "GIF", "4 MB", Some(12))), None);
-        assert_eq!(anim, "800 × 600 · GIF · 4 MB · 12 帧");
-        assert_eq!(titlebar_subtitle(None, Some((0, 5))), "未打开图片 · 0/5");
+        assert_eq!(
+            anim,
+            format!(
+                "800 × 600 · GIF · 4 MB{}",
+                crate::fmt!(" · {frames} 帧", frames = 12)
+            )
+        );
+        assert_eq!(
+            titlebar_subtitle(None, Some((0, 5))),
+            format!("{} · 0/5", crate::i18n::tr("未打开图片"))
+        );
 
         let stats = StripScanStats {
             images: 42,
@@ -4913,16 +4929,36 @@ mod tests {
             unreadable_dirs: 1,
         };
         let summary = strip_scan_summary(stats, ScanScope::Folder);
-        assert!(summary.contains("42 张"));
-        assert!(summary.contains("3 个文件夹"));
-        assert!(summary.contains("4 个未显示"));
-        assert!(summary.contains("1 个目录不可读"));
-        assert!(summary.contains("7 个子文件夹未扫描"));
+        assert!(crate::i18n::contains_any(&summary, "42 张", "42 images"));
+        assert!(crate::i18n::contains_any(
+            &summary,
+            "3 个文件夹",
+            "3 folders"
+        ));
+        assert!(crate::i18n::contains_any(
+            &summary,
+            "4 个未显示",
+            "4 hidden"
+        ));
+        assert!(crate::i18n::contains_any(
+            &summary,
+            "1 个目录不可读",
+            "1 unreadable"
+        ));
+        assert!(crate::i18n::contains_any(
+            &summary,
+            "7 个子文件夹未扫描",
+            "7 more subfolders"
+        ));
         // Recursive scope hides the "unscanned subfolders" suffix.
-        assert!(!strip_scan_summary(stats, ScanScope::Recursive).contains("子文件夹未扫描"));
+        assert!(!crate::i18n::contains_any(
+            &strip_scan_summary(stats, ScanScope::Recursive),
+            "子文件夹未扫描",
+            "subfolders not scanned"
+        ));
         assert_eq!(
             strip_scan_summary(StripScanStats::default(), ScanScope::Folder),
-            "没有支持的图片"
+            crate::i18n::tr("没有支持的图片")
         );
     }
 

@@ -38,6 +38,8 @@ pub const SORT_MODE_TOKENS: &[&str] = &[
 pub const WORKSPACE_TOKENS: &[&str] = &["simple", "browse", "wall"];
 /// Stable on-disk tokens for [`Appearance`] (UX-05).
 pub const APPEARANCE_TOKENS: &[&str] = &["system", "light", "dark"];
+/// Stable on-disk tokens for [`crate::i18n::Language`] (UXH-04).
+pub const LANGUAGE_TOKENS: &[&str] = &["system", "en", "zh"];
 /// Stable on-disk tokens for [`crate::print_layout::LayoutPreset`] (PRINT-03).
 pub const PRINT_LAYOUT_TOKENS: &[&str] = &["1-up", "2-up", "4-up", "3x3"];
 /// Stable on-disk tokens for ICC rendering intent (M3-11).
@@ -199,6 +201,8 @@ pub struct Preferences {
     pub low_data: Option<bool>,
     /// Chrome appearance override (UX-05); `None` means follow the OS.
     pub appearance: Option<String>,
+    /// Interface language override (UXH-04); `None` means follow the system locale.
+    pub language: Option<String>,
     /// Slideshow interval in seconds (2..=30, BRW-04); `None` means default 5 s.
     pub slideshow_interval_secs: Option<u32>,
     /// Slideshow loops the folder / collection pass (BRW-04).
@@ -261,6 +265,14 @@ impl Preferences {
         self.appearance
             .as_deref()
             .and_then(Appearance::parse)
+            .unwrap_or_default()
+    }
+
+    /// Typed interface language override (UXH-04); `None` means follow the system locale.
+    pub fn language(&self) -> crate::i18n::Language {
+        self.language
+            .as_deref()
+            .and_then(crate::i18n::Language::parse)
             .unwrap_or_default()
     }
 
@@ -556,6 +568,14 @@ impl Preferences {
                 "\"appearance\": {}",
                 json_string(appearance.token())
             ));
+        }
+        if let Some(token) = self
+            .language
+            .as_deref()
+            .and_then(crate::i18n::Language::parse)
+            .map(crate::i18n::Language::token)
+        {
+            fields.push(format!("\"language\": {}", json_string(token)));
         }
         if let Some(secs) = self
             .slideshow_interval_secs
@@ -882,6 +902,9 @@ fn parse_preferences_json(text: &str) -> Result<LoadedPreferences, String> {
                 "appearance" => reader
                     .parse_token(APPEARANCE_TOKENS, "appearance")
                     .map(|value| prefs.appearance = Some(value)),
+                "language" => reader
+                    .parse_token(LANGUAGE_TOKENS, "language")
+                    .map(|value| prefs.language = Some(value)),
                 "slideshow_interval_secs" => reader
                     .parse_u32()
                     .map(|value| prefs.slideshow_interval_secs = Some(value)),
@@ -975,6 +998,7 @@ fn is_known_key(key: &str) -> bool {
             | "rendering_intent"
             | "low_data"
             | "appearance"
+            | "language"
             | "slideshow_interval_secs"
             | "slideshow_loop"
             | "slideshow_random"
@@ -1408,6 +1432,7 @@ mod tests {
 
     fn full_preferences() -> Preferences {
         Preferences {
+            language: None,
             strip_visible: Some(true),
             strip_position: Some("left".to_string()),
             scroll_mode: Some("navigate".to_string()),
@@ -1590,6 +1615,33 @@ mod tests {
             LayoutPreset::FourUp
         );
         assert!(!loaded.prefs.print_layout_settings().margins);
+    }
+
+    #[test]
+    fn language_override_round_trips_and_follows_system_locale() {
+        let dir = TempDir::new("language");
+        let mut prefs = Preferences::default();
+        assert_eq!(prefs.language(), crate::i18n::Language::System);
+        assert_eq!(
+            prefs.language().resolve(),
+            crate::i18n::detect_system_locale()
+        );
+        for token in ["en", "zh", "system"] {
+            prefs.language = Some(token.to_string());
+            prefs.save_to_dir(dir.path()).unwrap();
+            let loaded = Preferences::load_from_dir(dir.path()).prefs;
+            assert_eq!(loaded.language().token(), token);
+        }
+        // Unknown tokens fall back to System instead of failing startup.
+        std::fs::write(
+            dir.path().join(PREFERENCES_FILE),
+            r#"{"language": "klingon"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            Preferences::load_from_dir(dir.path()).prefs.language(),
+            crate::i18n::Language::System
+        );
     }
 
     #[test]

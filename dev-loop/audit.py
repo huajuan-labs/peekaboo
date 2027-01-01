@@ -238,6 +238,9 @@ def check_m4_04(meta: dict) -> None:
             fail(f"M4-04: peekaboo-packs links forbidden crate '{name}' (matched '{pat}')")
 
     for path in (ROOT / "crates").glob("peekaboo-*/src/**/*.rs"):
+        # i18n.rs is generated UI copy (including "no telemetry" privacy text), not code.
+        if path.name == "i18n.rs":
+            continue
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("//", 1)[0]
             for marker in TELEMETRY_MARKERS:
@@ -443,6 +446,12 @@ def check_readme_sync() -> None:
     print(f"ok  README.md / README.zh-CN.md in sync ({en_sections} sections, {len(en_links)} doc links)")
 
 
+def check_uxh_04() -> None:
+    """UI strings must live in design/i18n.json, not inline in widget code."""
+    subprocess.run([sys.executable, str(ROOT / "design" / "gen_i18n.py"), "--check"], cwd=ROOT, check=True)
+    print("ok  UXH-04: EN/ZH catalog in sync, no unextracted widget literals")
+
+
 def main() -> None:
     if "--self-test" in sys.argv:
         self_test()
@@ -459,6 +468,7 @@ def main() -> None:
     check_m3_07()
     check_m3_05()
     check_readme_sync()
+    check_uxh_04()
     print("audit OK")
 
 

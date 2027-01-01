@@ -187,10 +187,13 @@ impl Slideshow {
         self.deadline = None;
         self.message = match reason {
             PauseReason::Manual => None,
-            PauseReason::Blur => Some("幻灯片已暂停：窗口失去焦点，返回后按空格继续".to_string()),
-            PauseReason::DecodeError => {
-                Some("幻灯片已暂停：当前图片解码失败，修复或跳过后再按空格继续".to_string())
+            PauseReason::Blur => {
+                Some(crate::i18n::tr("幻灯片已暂停：窗口失去焦点，返回后按空格继续").to_string())
             }
+            PauseReason::DecodeError => Some(
+                crate::i18n::tr("幻灯片已暂停：当前图片解码失败，修复或跳过后再按空格继续")
+                    .to_string(),
+            ),
         };
     }
 
@@ -404,7 +407,7 @@ mod tests {
         assert!(
             ss.message
                 .as_deref()
-                .is_some_and(|m| m.contains("失去焦点"))
+                .is_some_and(|m| crate::i18n::contains_any(m, "失去焦点", "lost focus"))
         );
         ss.resume(now + Duration::from_secs(2));
         assert!(ss.message.is_none());
@@ -413,7 +416,7 @@ mod tests {
         assert!(
             ss.message
                 .as_deref()
-                .is_some_and(|m| m.contains("解码失败"))
+                .is_some_and(|m| crate::i18n::contains_any(m, "解码失败", "failed to decode"))
         );
         assert_eq!(ss.tick(now + Duration::from_secs(100)), TickOutcome::None);
     }

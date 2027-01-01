@@ -69,9 +69,9 @@ impl RetouchMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Erase => "消除",
-            Self::Inpaint => "修复",
-            Self::TextEdit => "改字",
+            Self::Erase => crate::i18n::tr("消除"),
+            Self::Inpaint => crate::i18n::tr("修复"),
+            Self::TextEdit => crate::i18n::tr("改字"),
         }
     }
 

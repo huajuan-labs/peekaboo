@@ -17,11 +17,11 @@ pub fn open_default_apps_settings() -> Result<(), String> {
         let status = Command::new("cmd.exe")
             .args(["/C", "start", "", WINDOWS_DEFAULT_APPS_URI])
             .status()
-            .map_err(|e| format!("无法打开 Windows 默认应用设置：{e}"))?;
+            .map_err(|e| crate::fmt!("无法打开 Windows 默认应用设置：{e}", e = e))?;
         if status.success() {
             Ok(())
         } else {
-            Err("无法打开 Windows 默认应用设置".to_string())
+            Err(crate::i18n::tr("无法打开 Windows 默认应用设置").to_string())
         }
     }
     #[cfg(target_os = "macos")]
@@ -35,11 +35,11 @@ pub fn open_default_apps_settings() -> Result<(), String> {
         let fallback = Command::new("open")
             .args(["-a", "System Settings"])
             .status()
-            .map_err(|e| format!("无法打开系统设置：{e}"))?;
+            .map_err(|e| crate::fmt!("无法打开系统设置：{e}", e = e))?;
         if fallback.success() {
             Ok(())
         } else {
-            Err("无法打开系统设置".to_string())
+            Err(crate::i18n::tr("无法打开系统设置").to_string())
         }
     }
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -47,11 +47,11 @@ pub fn open_default_apps_settings() -> Result<(), String> {
         let status = Command::new("xdg-mime")
             .args(["default", "peekaboo.desktop", "image/jpeg", "image/png"])
             .status()
-            .map_err(|e| format!("无法设置默认查看器：{e}"))?;
+            .map_err(|e| crate::fmt!("无法设置默认查看器：{e}", e = e))?;
         if status.success() {
             Ok(())
         } else {
-            Err("xdg-mime 无法设置默认查看器".to_string())
+            Err(crate::i18n::tr("xdg-mime 无法设置默认查看器").to_string())
         }
     }
 }

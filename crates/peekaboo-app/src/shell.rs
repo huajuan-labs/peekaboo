@@ -55,9 +55,9 @@ use crate::settings::{self, SettingsSection};
 use crate::source_tree::{SourceTree, TreeRow};
 use crate::state::zoom_factor_from_magnification;
 use crate::state::{
-    Command, Grouping, OverlayInputs, SHORTCUTS, ScanScope, ScrollMode, ShellState, StripPosition,
-    Workspace, platform_key_label, primary_mod_label, scroll_navigation_step,
-    shift_primary_mod_label, strip_scan_summary, titlebar_subtitle, zoom_factor_from_scroll,
+    Command, Grouping, OverlayInputs, ScanScope, ScrollMode, ShellState, StripPosition, Workspace,
+    platform_key_label, primary_mod_label, scroll_navigation_step, shift_primary_mod_label,
+    shortcuts, strip_scan_summary, titlebar_subtitle, zoom_factor_from_scroll,
 };
 use crate::theme;
 use crate::thumb_pipeline::{
@@ -179,59 +179,59 @@ fn app_menus() -> Vec<Menu> {
         Menu {
             name: "Peekaboo".into(),
             items: vec![
-                MenuItem::action("设置…", MenuOpenSettings),
+                MenuItem::action(crate::i18n::tr("设置…"), MenuOpenSettings),
                 MenuItem::separator(),
-                MenuItem::action("隐藏 Peekaboo", MenuHide),
+                MenuItem::action(crate::i18n::tr("隐藏 Peekaboo"), MenuHide),
                 MenuItem::separator(),
-                MenuItem::os_submenu("服务", SystemMenuType::Services),
+                MenuItem::os_submenu(crate::i18n::tr("服务"), SystemMenuType::Services),
                 MenuItem::separator(),
-                MenuItem::action("退出 Peekaboo", MenuQuit),
+                MenuItem::action(crate::i18n::tr("退出 Peekaboo"), MenuQuit),
             ],
         },
         Menu {
-            name: "文件".into(),
+            name: crate::i18n::tr("文件").into(),
             items: vec![
-                MenuItem::action("打开图片或文件夹…", MenuOpen),
-                MenuItem::action("打开文件夹…", MenuOpenFolder),
+                MenuItem::action(crate::i18n::tr("打开图片或文件夹…"), MenuOpen),
+                MenuItem::action(crate::i18n::tr("打开文件夹…"), MenuOpenFolder),
                 MenuItem::separator(),
-                MenuItem::action("导出编辑副本…", MenuExportCopy),
-                MenuItem::action("打印…", MenuPrint),
-                MenuItem::action("按实际大小打印…", MenuPrintActualSize),
-                MenuItem::action("打印布局…", MenuPrintLayout),
+                MenuItem::action(crate::i18n::tr("导出编辑副本…"), MenuExportCopy),
+                MenuItem::action(crate::i18n::tr("打印…"), MenuPrint),
+                MenuItem::action(crate::i18n::tr("按实际大小打印…"), MenuPrintActualSize),
+                MenuItem::action(crate::i18n::tr("打印布局…"), MenuPrintLayout),
                 MenuItem::separator(),
-                MenuItem::action("关闭窗口", MenuCloseWindow),
+                MenuItem::action(crate::i18n::tr("关闭窗口"), MenuCloseWindow),
             ],
         },
         Menu {
-            name: "编辑".into(),
+            name: crate::i18n::tr("编辑").into(),
             items: vec![
-                MenuItem::action("撤销", MenuUndo),
-                MenuItem::action("重做", MenuRedo),
+                MenuItem::action(crate::i18n::tr("撤销"), MenuUndo),
+                MenuItem::action(crate::i18n::tr("重做"), MenuRedo),
                 MenuItem::separator(),
-                MenuItem::action("裁剪", MenuCrop),
-                MenuItem::action("马赛克", MenuMosaic),
-                MenuItem::action("黑条遮挡", MenuRedact),
-                MenuItem::action("清除全部编辑", MenuClearEdits),
+                MenuItem::action(crate::i18n::tr("裁剪"), MenuCrop),
+                MenuItem::action(crate::i18n::tr("马赛克"), MenuMosaic),
+                MenuItem::action(crate::i18n::tr("黑条遮挡"), MenuRedact),
+                MenuItem::action(crate::i18n::tr("清除全部编辑"), MenuClearEdits),
             ],
         },
         Menu {
-            name: "图像".into(),
+            name: crate::i18n::tr("图像").into(),
             items: vec![
-                MenuItem::action("放大", MenuZoomIn),
-                MenuItem::action("缩小", MenuZoomOut),
-                MenuItem::action("适应窗口", MenuFit),
-                MenuItem::action("实际大小 (1:1)", MenuActualSize),
-                MenuItem::action("顺时针旋转", MenuRotate),
+                MenuItem::action(crate::i18n::tr("放大"), MenuZoomIn),
+                MenuItem::action(crate::i18n::tr("缩小"), MenuZoomOut),
+                MenuItem::action(crate::i18n::tr("适应窗口"), MenuFit),
+                MenuItem::action(crate::i18n::tr("实际大小 (1:1)"), MenuActualSize),
+                MenuItem::action(crate::i18n::tr("顺时针旋转"), MenuRotate),
                 MenuItem::separator(),
-                MenuItem::action("播放 / 暂停动画", MenuAnimationToggle),
-                MenuItem::action("上一帧", MenuAnimationPrev),
-                MenuItem::action("下一帧", MenuAnimationNext),
+                MenuItem::action(crate::i18n::tr("播放 / 暂停动画"), MenuAnimationToggle),
+                MenuItem::action(crate::i18n::tr("上一帧"), MenuAnimationPrev),
+                MenuItem::action(crate::i18n::tr("下一帧"), MenuAnimationNext),
                 MenuItem::separator(),
-                MenuItem::action("上一张图片", MenuPrevImage),
-                MenuItem::action("下一张图片", MenuNextImage),
+                MenuItem::action(crate::i18n::tr("上一张图片"), MenuPrevImage),
+                MenuItem::action(crate::i18n::tr("下一张图片"), MenuNextImage),
                 MenuItem::separator(),
-                MenuItem::action("显示 / 收起信息栏", MenuToggleInfo),
-                MenuItem::action("显示 / 收起缩略图栏", MenuToggleStrip),
+                MenuItem::action(crate::i18n::tr("显示 / 收起信息栏"), MenuToggleInfo),
+                MenuItem::action(crate::i18n::tr("显示 / 收起缩略图栏"), MenuToggleStrip),
             ],
         },
         Menu {
@@ -240,17 +240,17 @@ fn app_menus() -> Vec<Menu> {
             name: if cfg!(target_os = "macos") {
                 "Window".into()
             } else {
-                "窗口".into()
+                crate::i18n::tr("窗口").into()
             },
             items: vec![
-                MenuItem::action("简洁工作区", MenuWorkspaceSimple),
-                MenuItem::action("浏览工作区", MenuWorkspaceBrowse),
-                MenuItem::action("图墙工作区", MenuWorkspaceWall),
-                MenuItem::action("显示 / 收起目录树", MenuToggleSourceTree),
+                MenuItem::action(crate::i18n::tr("简洁工作区"), MenuWorkspaceSimple),
+                MenuItem::action(crate::i18n::tr("浏览工作区"), MenuWorkspaceBrowse),
+                MenuItem::action(crate::i18n::tr("图墙工作区"), MenuWorkspaceWall),
+                MenuItem::action(crate::i18n::tr("显示 / 收起目录树"), MenuToggleSourceTree),
                 MenuItem::separator(),
-                MenuItem::action("最小化", MenuMinimize),
-                MenuItem::action("进入 / 退出全屏", MenuFullscreen),
-                MenuItem::action("幻灯片播放 / 退出", MenuToggleSlideshow),
+                MenuItem::action(crate::i18n::tr("最小化"), MenuMinimize),
+                MenuItem::action(crate::i18n::tr("进入 / 退出全屏"), MenuFullscreen),
+                MenuItem::action(crate::i18n::tr("幻灯片播放 / 退出"), MenuToggleSlideshow),
             ],
         },
     ]
@@ -357,6 +357,7 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
     state.set_zoom_step(resolved.zoom_step_pct as f32 / 100.0);
     state.set_sidebar_visible(resolved.sidebar_visible);
     let initial_prefs = loaded_prefs.prefs;
+    crate::i18n::set_language(initial_prefs.language());
     state.always_apply_color = initial_prefs.always_apply_color.unwrap_or(false);
     state.hdr_tone_map = initial_prefs.hdr_tone_map.unwrap_or(false);
     state.rendering_intent =
@@ -448,7 +449,13 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
                     })
                 },
             ) {
-                eprintln!("peekaboo-gui: 无法创建基准窗口 (failed to create bare window): {err}");
+                eprintln!(
+                    "{}",
+                    crate::fmt!(
+                        "peekaboo-gui: 无法创建基准窗口 (failed to create bare window): {err}",
+                        err = err
+                    )
+                );
                 std::process::exit(1);
             }
             cx.activate(true);
@@ -458,7 +465,7 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("秒看 — Peekaboo".into()),
+                    title: Some(crate::i18n::tr("秒看 — Peekaboo").into()),
                     appears_transparent: true,
                     traffic_light_position: None,
                 }),
@@ -517,7 +524,13 @@ pub fn run(args: crate::Args) -> Result<(), Box<dyn Error>> {
                 })
             },
         ) {
-            eprintln!("peekaboo-gui: 无法创建窗口 (failed to create window): {err}");
+            eprintln!(
+                "{}",
+                crate::fmt!(
+                    "peekaboo-gui: 无法创建窗口 (failed to create window): {err}",
+                    err = err
+                )
+            );
             std::process::exit(1);
         }
         cx.activate(true);
@@ -1035,9 +1048,9 @@ impl ShellView {
             directories: true,
             multiple: true,
             prompt: Some(if directories_only {
-                "选择图片文件夹".into()
+                crate::i18n::tr("选择图片文件夹").into()
             } else {
-                "打开图片或文件夹".into()
+                crate::i18n::tr("打开图片或文件夹").into()
             }),
         };
         let rx = cx.prompt_for_paths(options);
@@ -1082,7 +1095,7 @@ impl ShellView {
                 self.request_open(first, cx);
             } else {
                 self.state
-                    .set_open_error(Some(format!("'{}' 中没有支持的图片", dir.display())));
+                    .set_open_error(Some(crate::fmt!("'{}' 中没有支持的图片", dir.display())));
             }
         } else if let Some(file) = image {
             self.record_recent_path(&file);
@@ -1226,7 +1239,7 @@ impl ShellView {
         )
     }
 
-    /// Secondary "清空最近记录" control that requires an explicit confirmation click.
+    /// Secondary crate::i18n::tr("清空最近记录") control that requires an explicit confirmation click.
     fn clear_recent_control(
         &self,
         in_modal: bool,
@@ -1242,7 +1255,7 @@ impl ShellView {
                 .gap(px(theme::SPACE_2))
                 .child(self.sidebar_action_scoped(
                     id_prefix,
-                    "确认清空？",
+                    crate::i18n::tr("确认清空？"),
                     true,
                     in_modal,
                     cx,
@@ -1250,7 +1263,7 @@ impl ShellView {
                 ))
                 .child(self.sidebar_action_scoped(
                     "recent-clear-cancel",
-                    "取消",
+                    crate::i18n::tr("取消"),
                     true,
                     in_modal,
                     cx,
@@ -1263,7 +1276,7 @@ impl ShellView {
         } else {
             self.sidebar_action_scoped(
                 id_prefix,
-                "清空最近记录",
+                crate::i18n::tr("清空最近记录"),
                 true,
                 in_modal,
                 cx,
@@ -1340,6 +1353,22 @@ impl ShellView {
         if let Err(err) = self.prefs.save() {
             eprintln!("peekaboo-gui: could not save preferences: {err}");
         }
+    }
+
+    /// Applies a settings language override and persists it for next launch (UXH-04).
+    fn apply_language(
+        &mut self,
+        language: crate::i18n::Language,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.language = Some(language.token().to_string());
+        crate::i18n::set_language(language);
+        crate::settings::invalidate_tables();
+        if let Err(err) = self.prefs.save() {
+            eprintln!("peekaboo-gui: could not save preferences: {err}");
+        }
+        cx.notify();
     }
 
     /// Recomputes the active palette from the appearance override and OS window
@@ -1587,8 +1616,10 @@ impl ShellView {
             Some(path) => self.start_compare(path, cx),
             None => {
                 self.compare_error = Some(
-                    "没有可对比的第二张图片：用 --compare PATH 指定，或打开含多张图片的文件夹"
-                        .to_string(),
+                    crate::i18n::tr(
+                        "没有可对比的第二张图片：用 --compare PATH 指定，或打开含多张图片的文件夹",
+                    )
+                    .to_string(),
                 );
                 cx.notify();
             }
@@ -1599,7 +1630,8 @@ impl ShellView {
     fn cycle_compare_b(&mut self, cx: &mut Context<Self>) {
         let candidates = self.compare_candidates();
         if candidates.is_empty() {
-            self.compare_error = Some("当前文件夹没有第二张可对比的图片".to_string());
+            self.compare_error =
+                Some(crate::i18n::tr("当前文件夹没有第二张可对比的图片").to_string());
             cx.notify();
             return;
         }
@@ -1641,7 +1673,7 @@ impl ShellView {
             .as_ref()
             .is_some_and(|info| same_path(Path::new(&info.path), &path))
         {
-            self.compare_error = Some("对比图 B 不能与当前图片相同".to_string());
+            self.compare_error = Some(crate::i18n::tr("对比图 B 不能与当前图片相同").to_string());
             cx.notify();
             return;
         }
@@ -2134,7 +2166,7 @@ impl ShellView {
                 }
             }
             if command == Command::ClearEdits {
-                self.edit_message = Some(format!(
+                self.edit_message = Some(crate::fmt!(
                     "已清除全部编辑 · 按 Z 或 {}Z 撤销",
                     primary_mod_label()
                 ));
@@ -2192,13 +2224,15 @@ impl ShellView {
             return;
         }
         let Some(strip) = self.state.strip() else {
-            self.slideshow.message = Some("幻灯片需要先打开一个文件夹或图库中的图片".to_string());
+            self.slideshow.message =
+                Some(crate::i18n::tr("幻灯片需要先打开一个文件夹或图库中的图片").to_string());
             cx.notify();
             return;
         };
         let len = strip.len();
         if len < 2 {
-            self.slideshow.message = Some("当前列表不足两张图片，无法播放幻灯片".to_string());
+            self.slideshow.message =
+                Some(crate::i18n::tr("当前列表不足两张图片，无法播放幻灯片").to_string());
             cx.notify();
             return;
         }
@@ -3029,7 +3063,7 @@ impl ShellView {
         };
         let instruction = self.agent_instruction.trim().to_string();
         if instruction.is_empty() {
-            self.agent = AgentPanelState::Error("请输入改图指令".to_string());
+            self.agent = AgentPanelState::Error(crate::i18n::tr("请输入改图指令").to_string());
             cx.notify();
             return;
         }
@@ -4195,7 +4229,7 @@ impl ShellView {
                 .flex_shrink_0()
                 .text_size(px(theme::TYPE_CAPTION))
                 .text_color(rgb(self.palette.text_secondary))
-                .child(format!("图墙 · {count} 张")),
+                .child(crate::fmt!("图墙 · {count} 张", count = count)),
         );
         header = header.child(
             div()
@@ -4246,7 +4280,9 @@ impl ShellView {
             div()
                 .text_size(px(theme::TYPE_CAPTION))
                 .text_color(rgb(self.palette.text_tertiary))
-                .child("直接输入以按文件名 / 目录 / 格式 / 相机搜索…")
+                .child(crate::i18n::tr(
+                    "直接输入以按文件名 / 目录 / 格式 / 相机搜索…",
+                ))
         } else {
             div()
                 .flex()
@@ -4297,7 +4333,9 @@ impl ShellView {
                     .flex_shrink_0()
                     .text_size(px(theme::TYPE_MICRO))
                     .text_color(rgb(self.palette.text_tertiary))
-                    .child("L0 元数据 · 可运行 peekaboo index refresh 丰富搜索"),
+                    .child(crate::i18n::tr(
+                        "L0 元数据 · 可运行 peekaboo index refresh 丰富搜索",
+                    )),
             );
         }
 
@@ -4328,7 +4366,7 @@ impl ShellView {
                     .bg(rgb(self.palette.bg_panel))
                     .text_size(px(theme::TYPE_MICRO))
                     .text_color(rgb(self.palette.text_secondary))
-                    .child("无法显示")
+                    .child(crate::i18n::tr("无法显示"))
                     .into_any_element(),
                 None => div()
                     .size_full()
@@ -4466,7 +4504,7 @@ impl ShellView {
                                 div()
                                     .text_size(px(theme::TYPE_MICRO))
                                     .text_color(rgb(self.palette.text_secondary))
-                                    .child("松手关闭预览 · 短按打开原图"),
+                                    .child(crate::i18n::tr("松手关闭预览 · 短按打开原图")),
                             ),
                     ),
             );
@@ -4523,7 +4561,7 @@ impl ShellView {
                 self.strip_requested = Some((dir.clone(), scope));
                 self.strip_epoch = self.strip_epoch.wrapping_add(1);
                 let epoch = self.strip_epoch;
-                self.scan_status = Some(format!("正在扫描…{}", scope.label()));
+                self.scan_status = Some(crate::fmt!("正在扫描…{}", scope.label()));
                 self.thumb_pipeline.reset_folder();
                 let bg_dir = dir.clone();
                 let sort_mode = self.prefs.sort_mode();
@@ -5207,7 +5245,7 @@ impl ShellView {
                             let block = self.state.mosaic_block_for(rect);
                             match self.state.add_mosaic(rect, block) {
                                 Ok(()) => {
-                                    self.edit_message = Some(format!(
+                                    self.edit_message = Some(crate::fmt!(
                                         "已加马赛克 {}×{}（块 {}px · {}档）· 再按 M 继续，文字密码请用 B 黑条",
                                         rect.width,
                                         rect.height,
@@ -5219,8 +5257,9 @@ impl ShellView {
                             }
                         }
                         None => {
-                            self.edit_message =
-                                Some("选区太小，请拖出一个更大的区域再打码".to_string());
+                            self.edit_message = Some(
+                                crate::i18n::tr("选区太小，请拖出一个更大的区域再打码").to_string(),
+                            );
                         }
                     }
                     self.paint_dirty(window, cx);
@@ -5233,22 +5272,26 @@ impl ShellView {
                     match selection {
                         Some(rect) => {
                             let color_name = match color {
-                                RedactColor::Black => "黑条",
-                                RedactColor::White => "白条",
+                                RedactColor::Black => crate::i18n::tr("黑条"),
+                                RedactColor::White => crate::i18n::tr("白条"),
                             };
                             match self.state.add_redact(rect, color) {
                                 Ok(()) => {
-                                    self.edit_message = Some(format!(
+                                    self.edit_message = Some(crate::fmt!(
                                         "已加{}遮挡 {}×{}（不保留块均值）· 可继续涂下一块，Esc 退出",
-                                        color_name, rect.width, rect.height
+                                        color_name,
+                                        rect.width,
+                                        rect.height
                                     ));
                                 }
                                 Err(err) => self.edit_message = Some(err),
                             }
                         }
                         None => {
-                            self.edit_message =
-                                Some("遮挡区域太小，请拖出一个完整覆盖敏感内容的矩形".to_string());
+                            self.edit_message = Some(
+                                crate::i18n::tr("遮挡区域太小，请拖出一个完整覆盖敏感内容的矩形")
+                                    .to_string(),
+                            );
                         }
                     }
                     self.paint_dirty(window, cx);
@@ -5269,9 +5312,10 @@ impl ShellView {
                         )
                     }));
                     self.edit_message = Some(if selection.is_some() {
-                        "选好了：按 Enter 或点「应用裁剪」，Esc 取消重选".to_string()
+                        crate::i18n::tr("选好了：按 Enter 或点「应用裁剪」，Esc 取消重选")
+                            .to_string()
                     } else {
-                        "在画面上拖拽框选要保留的区域".to_string()
+                        crate::i18n::tr("在画面上拖拽框选要保留的区域").to_string()
                     });
                     cx.notify();
                     return;
@@ -5505,13 +5549,13 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child("目录"),
+                            .child(crate::i18n::tr("目录")),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_MICRO))
                             .text_color(rgb(self.palette.text_tertiary))
-                            .child("图片数"),
+                            .child(crate::i18n::tr("图片数")),
                     ),
             )
             .child(
@@ -5653,7 +5697,7 @@ impl ShellView {
                     .rounded_sm()
                     .text_size(px(theme::TYPE_MICRO))
                     .text_color(rgb(self.palette.text_tertiary))
-                    .child("全盘图库仅支持 macOS")
+                    .child(crate::i18n::tr("全盘图库仅支持 macOS"))
                     .into_any_element();
             }
             return div()
@@ -5673,9 +5717,9 @@ impl ShellView {
                     this.refresh_scan_cache(cx);
                 }))
                 .child(if self.spotlight_cache.is_valid(Instant::now()) {
-                    "刷新"
+                    crate::i18n::tr("刷新")
                 } else {
-                    "重新扫描"
+                    crate::i18n::tr("重新扫描")
                 })
                 .into_any_element();
         }
@@ -5713,7 +5757,10 @@ impl ShellView {
                     ),
                 )
             }
-            None => ("秒看".to_string(), titlebar_subtitle(None, position)),
+            None => (
+                crate::i18n::tr("秒看").to_string(),
+                titlebar_subtitle(None, position),
+            ),
         };
         let mut left = div()
             .flex()
@@ -5762,7 +5809,7 @@ impl ShellView {
         if layout.show_scan_feedback {
             right = right.child(self.scan_feedback(cx));
         }
-        right = right.child(self.open_button("titlebar-open", "打开", false, cx));
+        right = right.child(self.open_button("titlebar-open", crate::i18n::tr("打开"), false, cx));
         if layout.show_edit_sidebar_button {
             right = right.child(self.edit_sidebar_button(cx));
         }
@@ -5770,9 +5817,9 @@ impl ShellView {
             right = right.child(self.toolbar_button(
                 "toggle-sidebar",
                 if self.state.sidebar_visible() {
-                    "收起"
+                    crate::i18n::tr("收起")
                 } else {
-                    "信息"
+                    crate::i18n::tr("信息")
                 },
                 Command::ToggleSidebar,
                 cx,
@@ -5781,15 +5828,19 @@ impl ShellView {
         right = right.child(self.toolbar_button(
             "toggle-slideshow",
             if self.slideshow.is_active() {
-                "停止幻灯片"
+                crate::i18n::tr("停止幻灯片")
             } else {
-                "幻灯片"
+                crate::i18n::tr("幻灯片")
             },
             Command::ToggleSlideshow,
             cx,
         ));
-        right =
-            right.child(self.toolbar_button("open-settings", "设置", Command::OpenSettings, cx));
+        right = right.child(self.toolbar_button(
+            "open-settings",
+            crate::i18n::tr("设置"),
+            Command::OpenSettings,
+            cx,
+        ));
         if layout.show_overflow_button {
             right = right.child(self.overflow_button(cx));
         }
@@ -5837,7 +5888,7 @@ impl ShellView {
             .text_color(rgb(self.palette.text_primary))
             .hover(|style| style.bg(rgb(self.palette.state_hover)))
             .active(|style| style.bg(rgb(self.palette.state_pressed)))
-            .child("目录");
+            .child(crate::i18n::tr("目录"));
         focusable_action(
             button,
             !self.settings_open,
@@ -5871,7 +5922,7 @@ impl ShellView {
             .text_color(rgb(self.palette.text_primary))
             .hover(|style| style.bg(rgb(self.palette.state_hover)))
             .active(|style| style.bg(rgb(self.palette.state_pressed)))
-            .child("编辑");
+            .child(crate::i18n::tr("编辑"));
         focusable_action(
             button,
             !self.settings_open,
@@ -5998,9 +6049,9 @@ impl ShellView {
                         Workspace::Wall => "overflow-workspace-wall",
                     },
                     match workspace {
-                        Workspace::Simple => "简洁工作区",
-                        Workspace::Browse => "浏览工作区",
-                        Workspace::Wall => "图墙工作区",
+                        Workspace::Simple => crate::i18n::tr("简洁工作区"),
+                        Workspace::Browse => crate::i18n::tr("浏览工作区"),
+                        Workspace::Wall => crate::i18n::tr("图墙工作区"),
                     },
                     current_workspace == Some(workspace),
                     cx,
@@ -6015,9 +6066,9 @@ impl ShellView {
             items.push(self.overflow_menu_row(
                 "overflow-source-tree",
                 if self.tree_visible {
-                    "隐藏目录树"
+                    crate::i18n::tr("隐藏目录树")
                 } else {
-                    "显示目录树"
+                    crate::i18n::tr("显示目录树")
                 },
                 self.tree_visible,
                 cx,
@@ -6048,7 +6099,7 @@ impl ShellView {
             if current_scope == ScanScope::Library && cfg!(target_os = "macos") {
                 items.push(self.overflow_menu_row(
                     "overflow-refresh-library",
-                    "刷新全盘图库",
+                    crate::i18n::tr("刷新全盘图库"),
                     false,
                     cx,
                     |this, window, cx| {
@@ -6062,9 +6113,9 @@ impl ShellView {
             items.push(self.overflow_menu_row(
                 "overflow-toggle-info",
                 if self.state.sidebar_visible() {
-                    "收起信息栏"
+                    crate::i18n::tr("收起信息栏")
                 } else {
-                    "显示信息栏"
+                    crate::i18n::tr("显示信息栏")
                 },
                 self.state.sidebar_visible(),
                 cx,
@@ -6244,7 +6295,14 @@ impl ShellView {
         let margins_on = settings.margins;
         controls = controls.child(focusable_action(
             chip(
-                format!("页边距：{}", if margins_on { "开" } else { "关" }),
+                crate::fmt!(
+                    "页边距：{}",
+                    if margins_on {
+                        crate::i18n::tr("开")
+                    } else {
+                        crate::i18n::tr("关")
+                    }
+                ),
                 margins_on,
             )
             .id("print-preview-margins"),
@@ -6256,7 +6314,14 @@ impl ShellView {
         let captions_on = settings.captions;
         controls = controls.child(focusable_action(
             chip(
-                format!("文件名：{}", if captions_on { "开" } else { "关" }),
+                crate::fmt!(
+                    "文件名：{}",
+                    if captions_on {
+                        crate::i18n::tr("开")
+                    } else {
+                        crate::i18n::tr("关")
+                    }
+                ),
                 captions_on,
             )
             .id("print-preview-captions"),
@@ -6271,7 +6336,8 @@ impl ShellView {
             .flex_row()
             .items_center()
             .gap(px(theme::SPACE_2));
-        let prev_button = chip("‹ 上一页".to_string(), false).id("print-preview-prev");
+        let prev_button =
+            chip(crate::i18n::tr("‹ 上一页").to_string(), false).id("print-preview-prev");
         if page_index > 0 {
             nav = nav.child(focusable_action(
                 prev_button,
@@ -6287,9 +6353,10 @@ impl ShellView {
             div()
                 .text_size(px(theme::TYPE_CAPTION))
                 .text_color(rgb(self.palette.text_secondary))
-                .child(format!("第 {} / {} 页", page_index + 1, page_count)),
+                .child(crate::fmt!("第 {} / {} 页", page_index + 1, page_count)),
         );
-        let next_button = chip("下一页 ›".to_string(), false).id("print-preview-next");
+        let next_button =
+            chip(crate::i18n::tr("下一页 ›").to_string(), false).id("print-preview-next");
         if page_index + 1 < page_count {
             nav = nav.child(focusable_action(
                 next_button,
@@ -6337,7 +6404,7 @@ impl ShellView {
                     div()
                         .text_size(px(theme::PRINT_FAILED_SIZE))
                         .text_color(rgb(theme::PRINT_FAILED_TEXT))
-                        .child("无法解码"),
+                        .child(crate::i18n::tr("无法解码")),
                 );
             }
             page_children.push(cell.into_any_element());
@@ -6381,21 +6448,27 @@ impl ShellView {
             crate::print_pdf::Paper::A4 => "A4",
             crate::print_pdf::Paper::Letter => "Letter",
         };
-        let mut summary = format!(
+        let mut summary = crate::fmt!(
             "{included} 张图片 · {page_count} 页 · 纸张 {paper_label} · {}",
-            settings.preset.label()
+            settings.preset.label(),
+            included = included,
+            page_count = page_count,
+            paper_label = paper_label
         );
         if skipped > 0 {
-            summary.push_str(&format!(
+            summary.push_str(&crate::fmt!(
                 " · 已略过 {skipped} 张（上限 {} 张）",
-                crate::print_layout::MAX_LAYOUT_IMAGES
+                crate::print_layout::MAX_LAYOUT_IMAGES,
+                skipped = skipped
             ));
         }
         let hint = if self.print_render_in_flight {
-            "正在生成打印布局…".to_string()
+            crate::i18n::tr("正在生成打印布局…").to_string()
         } else {
-            "预览只用有界缩略图；确认后才会生成多页 PDF 并打开打印流程，源文件不会被修改。"
-                .to_string()
+            crate::i18n::tr(
+                "预览只用有界缩略图；确认后才会生成多页 PDF 并打开打印流程，源文件不会被修改。",
+            )
+            .to_string()
         };
 
         let cancel = div()
@@ -6413,14 +6486,14 @@ impl ShellView {
             .text_size(px(theme::TYPE_CAPTION))
             .text_color(rgb(self.palette.text_primary))
             .hover(|style| style.bg(rgb(self.palette.state_hover)))
-            .child("取消");
+            .child(crate::i18n::tr("取消"));
         let cancel = focusable_action(cancel, true, self.palette.accent, cx, |this, window, cx| {
             this.close_print_preview(window, cx)
         });
         let print_label = if included > 0 {
-            format!("打印 {page_count} 页")
+            crate::fmt!("打印 {page_count} 页", page_count = page_count)
         } else {
-            "打印".to_string()
+            crate::i18n::tr("打印").to_string()
         };
         let print_button = div()
             .id("print-preview-commit")
@@ -6489,7 +6562,7 @@ impl ShellView {
                                             .text_size(px(theme::TYPE_HEADING))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(self.palette.text_primary))
-                                            .child("打印预览"),
+                                            .child(crate::i18n::tr("打印预览")),
                                     )
                                     .child(
                                         div()
@@ -6502,7 +6575,7 @@ impl ShellView {
                                 div()
                                     .text_size(px(theme::TYPE_CAPTION))
                                     .text_color(rgb(self.palette.text_secondary))
-                                    .child("关闭 Esc"),
+                                    .child(crate::i18n::tr("关闭 Esc")),
                             ),
                     )
                     .child(
@@ -6587,7 +6660,7 @@ impl ShellView {
             .text_size(px(theme::TYPE_CAPTION))
             .text_color(rgb(self.palette.text_secondary))
             .hover(|style| style.bg(rgb(self.palette.state_hover)))
-            .child("关闭 Esc");
+            .child(crate::i18n::tr("关闭 Esc"));
         focusable_action(button, true, self.palette.accent, cx, |this, window, cx| {
             this.close_settings(window, cx);
         })
@@ -6654,7 +6727,7 @@ impl ShellView {
                     .text_size(px(theme::TYPE_HEADING))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(self.palette.text_primary))
-                    .child("设置"),
+                    .child(crate::i18n::tr("设置")),
             )
             .children(items)
             .into_any_element()
@@ -6715,11 +6788,22 @@ impl ShellView {
     fn settings_interface(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
             self.settings_card(
-                "界面外观",
-                Some("默认跟随系统；无论选浅色还是深色，图片画布背景始终保持深色。"),
+                crate::i18n::tr("界面语言"),
+                Some(crate::i18n::tr("选择界面显示语言；默认跟随操作系统区域设置，重启后保持。")),
+                vec![self.settings_choice_group(
+                    "settings-language",
+                    settings::languages(),
+                    self.prefs.language(),
+                    cx,
+                    |this, language, window, cx| this.apply_language(language, window, cx),
+                )],
+            ),
+            self.settings_card(
+                crate::i18n::tr("界面外观"),
+                Some(crate::i18n::tr("默认跟随系统；无论选浅色还是深色，图片画布背景始终保持深色。")),
                 vec![self.settings_choice_group(
                     "settings-appearance",
-                    &settings::APPEARANCES,
+                    settings::appearances(),
                     self.prefs.appearance(),
                     cx,
                     |this, appearance, window, cx| {
@@ -6728,20 +6812,20 @@ impl ShellView {
                 )],
             ),
             self.settings_card(
-                "缩略图栏",
-                Some("浏览同文件夹图片的缩略图条。"),
+                crate::i18n::tr("缩略图栏"),
+                Some(crate::i18n::tr("浏览同文件夹图片的缩略图条。")),
                 vec![
                     self.settings_toggle_row(
                         "settings-strip-visible",
-                        "显示缩略图栏",
-                        "关闭后只保留画布，按 S 可随时切换",
+                        crate::i18n::tr("显示缩略图栏"),
+                        crate::i18n::tr("关闭后只保留画布，按 S 可随时切换"),
                         self.state.strip_visible(),
                         cx,
                         |this, window, cx| this.dispatch(Command::ToggleStrip, window, cx),
                     ),
                     self.settings_choice_group(
                         "settings-strip-position",
-                        &settings::STRIP_POSITIONS,
+                        settings::strip_positions(),
                         self.state.strip_position(),
                         cx,
                         |this, position, window, cx| {
@@ -6751,25 +6835,25 @@ impl ShellView {
                 ],
             ),
             self.settings_card(
-                "信息栏",
-                Some("右侧的信息、EXIF、直方图与编辑面板。"),
+                crate::i18n::tr("信息栏"),
+                Some(crate::i18n::tr("右侧的信息、EXIF、直方图与编辑面板。")),
                 vec![self.settings_toggle_row(
                     "settings-sidebar-visible",
-                    "显示信息栏",
-                    "关闭后画布占满窗口，按 Tab 可随时切换",
+                    crate::i18n::tr("显示信息栏"),
+                    crate::i18n::tr("关闭后画布占满窗口，按 Tab 可随时切换"),
                     self.state.sidebar_visible(),
                     cx,
                     |this, window, cx| this.dispatch(Command::ToggleSidebar, window, cx),
                 )],
             ),
             self.settings_card(
-                "色彩显示",
-                Some("显示器色彩配置变化时只重建派生图块，原始图块与磁盘缓存保持不变。"),
+                crate::i18n::tr("色彩显示"),
+                Some(crate::i18n::tr("显示器色彩配置变化时只重建派生图块，原始图块与磁盘缓存保持不变。")),
                 vec![
                     self.settings_toggle_row(
                         "settings-always-apply-color",
-                        "始终应用显示器色彩转换",
-                        "默认仅对嵌入 ICC 的广色域图片转换；开启后未标记图片也按显示器配置转换",
+                        crate::i18n::tr("始终应用显示器色彩转换"),
+                        crate::i18n::tr("默认仅对嵌入 ICC 的广色域图片转换；开启后未标记图片也按显示器配置转换"),
                         self.prefs.always_apply_color.unwrap_or(false),
                         cx,
                         |this, _window, cx| {
@@ -6784,8 +6868,8 @@ impl ShellView {
                     ),
                     self.settings_toggle_row(
                         "settings-hdr-tone-map",
-                        "HDR 色调映射到 SDR（默认关闭）",
-                        "仅对 PQ / HLG 标记的图片生效，在派生图块中压缩高光；不支持的传递函数保持原样",
+                        crate::i18n::tr("HDR 色调映射到 SDR（默认关闭）"),
+                        crate::i18n::tr("仅对 PQ / HLG 标记的图片生效，在派生图块中压缩高光；不支持的传递函数保持原样"),
                         self.prefs.hdr_tone_map.unwrap_or(false),
                         cx,
                         |this, _window, cx| {
@@ -6800,7 +6884,7 @@ impl ShellView {
                     ),
                     self.settings_choice_group(
                         "settings-rendering-intent",
-                        &settings::RENDERING_INTENTS,
+                        settings::rendering_intents(),
                         self.state.rendering_intent,
                         cx,
                         |this, intent, _window, cx| {
@@ -6814,8 +6898,8 @@ impl ShellView {
                     ),
                     self.settings_toggle_row(
                         "settings-low-data",
-                        "低流量模式（关闭预取）",
-                        "一键关闭相邻图片的预解码与磁盘缓存预热，并立即释放预取配额",
+                        crate::i18n::tr("低流量模式（关闭预取）"),
+                        crate::i18n::tr("一键关闭相邻图片的预解码与磁盘缓存预热，并立即释放预取配额"),
                         self.prefs.low_data.unwrap_or(false),
                         cx,
                         |this, _window, cx| {
@@ -6832,12 +6916,12 @@ impl ShellView {
                 ],
             ),
             self.settings_card(
-                "沉浸全屏",
-                Some("隐藏标题栏和侧栏，只保留画布。"),
+                crate::i18n::tr("沉浸全屏"),
+                Some(crate::i18n::tr("隐藏标题栏和侧栏，只保留画布。")),
                 vec![self.settings_toggle_row(
                     "settings-immersive",
-                    "沉浸式全屏",
-                    "进入后把指针移到窗口顶部可临时唤出工具栏",
+                    crate::i18n::tr("沉浸式全屏"),
+                    crate::i18n::tr("进入后把指针移到窗口顶部可临时唤出工具栏"),
                     self.state.immersive(),
                     cx,
                     |this, window, cx| {
@@ -6853,22 +6937,22 @@ impl ShellView {
         let layout = self.prefs.print_layout_settings();
         vec![
             self.settings_card(
-                "多图打印布局",
+                crate::i18n::tr("多图打印布局"),
                 Some(
-                    "按 ⌘⌥P（Windows / Linux 为 Ctrl+Alt+P）打开打印预览：把当前列表中的图片按所选版式排成多页，确认后再打印。每张图片只做有界缩略图解码，源文件只读。",
+                    crate::i18n::tr("按 ⌘⌥P（Windows / Linux 为 Ctrl+Alt+P）打开打印预览：把当前列表中的图片按所选版式排成多页，确认后再打印。每张图片只做有界缩略图解码，源文件只读。"),
                 ),
                 vec![
                     self.settings_choice_group(
                         "settings-print-layout",
-                        &settings::PRINT_LAYOUTS,
+                        settings::print_layouts(),
                         layout.preset,
                         cx,
                         |this, preset, window, cx| this.apply_print_layout(preset, window, cx),
                     ),
                     self.settings_toggle_row(
                         "settings-print-layout-margins",
-                        "页边距",
-                        "开启后保留页边距与较宽间距；关闭则无页边距，仅留细缝",
+                        crate::i18n::tr("页边距"),
+                        crate::i18n::tr("开启后保留页边距与较宽间距；关闭则无页边距，仅留细缝"),
                         layout.margins,
                         cx,
                         |this, window, cx| {
@@ -6878,8 +6962,8 @@ impl ShellView {
                     ),
                     self.settings_toggle_row(
                         "settings-print-layout-captions",
-                        "文件名说明",
-                        "在每张图片下方预留说明条并打印文件名；非拉丁字符在 PDF 中显示为 ?",
+                        crate::i18n::tr("文件名说明"),
+                        crate::i18n::tr("在每张图片下方预留说明条并打印文件名；非拉丁字符在 PDF 中显示为 ?"),
                         layout.captions,
                         cx,
                         |this, window, cx| {
@@ -6889,7 +6973,7 @@ impl ShellView {
                     ),
                     self.sidebar_action_scoped(
                         "settings-print-preview",
-                        "打开打印预览…",
+                        crate::i18n::tr("打开打印预览…"),
                         self.state.info.is_some(),
                         true,
                         cx,
@@ -6948,23 +7032,23 @@ impl ShellView {
         let (zoom_min, zoom_max) = self.state.zoom_bounds_pct();
         vec![
             self.settings_card(
-                "滚轮与触控板",
-                Some("选择滚轮 / 双指滚动在画布上的作用；按 W 可在三种模式间快速切换。双指捏合始终缩放，不受此模式影响。"),
+                crate::i18n::tr("滚轮与触控板"),
+                Some(crate::i18n::tr("选择滚轮 / 双指滚动在画布上的作用；按 W 可在三种模式间快速切换。双指捏合始终缩放，不受此模式影响。")),
                 vec![self.settings_choice_group(
                     "settings-scroll-mode",
-                    &settings::SCROLL_MODES,
+                    settings::scroll_modes(),
                     self.state.scroll_mode(),
                     cx,
                     |this, mode, window, cx| this.apply_scroll_mode(mode, window, cx),
                 )],
             ),
             self.settings_card(
-                "缩放范围",
-                Some("设置允许的最小与最大缩放倍率；所有滚轮、捏合与快捷键缩放都限制在此范围内。"),
+                crate::i18n::tr("缩放范围"),
+                Some(crate::i18n::tr("设置允许的最小与最大缩放倍率；所有滚轮、捏合与快捷键缩放都限制在此范围内。")),
                 vec![
                     self.settings_choice_group(
                         "settings-zoom-min",
-                        &settings::ZOOM_MIN_CHOICES,
+                        settings::zoom_min_choices(),
                         zoom_min,
                         cx,
                         |this, min, window, cx| {
@@ -6974,7 +7058,7 @@ impl ShellView {
                     ),
                     self.settings_choice_group(
                         "settings-zoom-max",
-                        &settings::ZOOM_MAX_CHOICES,
+                        settings::zoom_max_choices(),
                         zoom_max,
                         cx,
                         |this, max, window, cx| {
@@ -6985,33 +7069,33 @@ impl ShellView {
                 ],
             ),
             self.settings_card(
-                "缩放步进",
-                Some("按 + / − 时的指数倍率；滚轮、捏合与快捷键缩放都以指针为中心。"),
+                crate::i18n::tr("缩放步进"),
+                Some(crate::i18n::tr("按 + / − 时的指数倍率；滚轮、捏合与快捷键缩放都以指针为中心。")),
                 vec![self.settings_choice_group(
                     "settings-zoom-step",
-                    &settings::ZOOM_STEP_CHOICES,
+                    settings::zoom_step_choices(),
                     (self.state.zoom_step() * 100.0).round() as u32,
                     cx,
                     |this, step, window, cx| this.apply_zoom_step(step, window, cx),
                 )],
             ),
             self.settings_card(
-                "手势速查",
+                crate::i18n::tr("手势速查"),
                 None,
                 vec![
-                    self.info_row("滚轮 / 双指滚动", "按上方所选模式".to_string()).into_any_element(),
-                    self.info_row("双指捏合", "以指针为中心连续缩放".to_string()).into_any_element(),
+                    self.info_row(crate::i18n::tr("滚轮 / 双指滚动"), crate::i18n::tr("按上方所选模式").to_string()).into_any_element(),
+                    self.info_row(crate::i18n::tr("双指捏合"), crate::i18n::tr("以指针为中心连续缩放").to_string()).into_any_element(),
                     self.info_row(
-                        "缩放",
-                        "+ / − 键（以指针为中心），或按住修饰键滚动".to_string(),
+                        crate::i18n::tr("缩放"),
+                        crate::i18n::tr("+ / − 键（以指针为中心），或按住修饰键滚动").to_string(),
                     )
                     .into_any_element(),
-                    self.info_row("双击画布", "适应窗口 ↔ 1:1 实际大小".to_string()).into_any_element(),
-                    self.info_row("上一个缩放", "0 键（回到最近一次缩放切换前）".to_string())
+                    self.info_row(crate::i18n::tr("双击画布"), crate::i18n::tr("适应窗口 ↔ 1:1 实际大小").to_string()).into_any_element(),
+                    self.info_row(crate::i18n::tr("上一个缩放"), crate::i18n::tr("0 键（回到最近一次缩放切换前）").to_string())
                         .into_any_element(),
-                    self.info_row("平移", "拖拽画布，或按方向键".to_string()).into_any_element(),
-                    self.info_row("适应 / 1:1", "空格 / 1".to_string()).into_any_element(),
-                    self.info_row("动画帧", "⌥空格 播放/暂停，⌥← / ⌥→ 逐帧".to_string())
+                    self.info_row(crate::i18n::tr("平移"), crate::i18n::tr("拖拽画布，或按方向键").to_string()).into_any_element(),
+                    self.info_row(crate::i18n::tr("适应 / 1:1"), crate::i18n::tr("空格 / 1").to_string()).into_any_element(),
+                    self.info_row(crate::i18n::tr("动画帧"), crate::i18n::tr("⌥空格 播放/暂停，⌥← / ⌥→ 逐帧").to_string())
                         .into_any_element(),
                 ],
             ),
@@ -7021,49 +7105,49 @@ impl ShellView {
     fn settings_browsing(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![
             self.settings_card(
-                "扫描范围",
-                Some("决定缩略图栏列出哪些图片；更改后会重新扫描当前文件夹。"),
+                crate::i18n::tr("扫描范围"),
+                Some(crate::i18n::tr("决定缩略图栏列出哪些图片；更改后会重新扫描当前文件夹。")),
                 vec![self.settings_choice_group(
                     "settings-scan-scope",
-                    &settings::SCAN_SCOPES,
+                    settings::scan_scopes(),
                     self.state.scan_scope(),
                     cx,
                     |this, scope, window, cx| this.apply_scan_scope(scope, window, cx),
                 )],
             ),
             self.settings_card(
-                "归类方式",
-                Some("缩略图栏中的排列方式。"),
+                crate::i18n::tr("归类方式"),
+                Some(crate::i18n::tr("缩略图栏中的排列方式。")),
                 vec![self.settings_choice_group(
                     "settings-grouping",
-                    &settings::GROUPINGS,
+                    settings::groupings(),
                     self.state.grouping(),
                     cx,
                     |this, grouping, window, cx| this.apply_grouping(grouping, window, cx),
                 )],
             ),
             self.settings_card(
-                "排序方式",
+                crate::i18n::tr("排序方式"),
                 Some(
-                    "与 peekaboo list --sort、MCP list_images 共用同一套排序规则（默认自然顺序）。",
+                    crate::i18n::tr("与 peekaboo list --sort、MCP list_images 共用同一套排序规则（默认自然顺序）。"),
                 ),
                 vec![self.settings_choice_group(
                     "settings-sort-mode",
-                    &settings::SORT_MODES,
+                    settings::sort_modes(),
                     self.prefs.sort_mode(),
                     cx,
                     |this, mode, window, cx| this.apply_sort_mode(mode, window, cx),
                 )],
             ),
             self.settings_card(
-                "幻灯片播放",
+                crate::i18n::tr("幻灯片播放"),
                 Some(
-                    "按 Y 进入全屏自动播放；空格暂停/继续，←/→ 切换，Esc 退出；窗口失焦或图片解码失败会自动暂停并给出提示。",
+                    crate::i18n::tr("按 Y 进入全屏自动播放；空格暂停/继续，←/→ 切换，Esc 退出；窗口失焦或图片解码失败会自动暂停并给出提示。"),
                 ),
                 vec![
                     self.settings_choice_group(
                         "settings-slideshow-interval",
-                        &settings::SLIDESHOW_INTERVALS,
+                        settings::slideshow_intervals(),
                         self.prefs
                             .slideshow_interval_secs
                             .unwrap_or(crate::slideshow::DEFAULT_INTERVAL_SECS),
@@ -7074,8 +7158,8 @@ impl ShellView {
                     ),
                     self.settings_toggle_row(
                         "settings-slideshow-loop",
-                        "循环播放",
-                        "播完最后一张后回到第一张，不循环则播完自动退出全屏",
+                        crate::i18n::tr("循环播放"),
+                        crate::i18n::tr("播完最后一张后回到第一张，不循环则播完自动退出全屏"),
                         self.prefs.slideshow_loop.unwrap_or(true),
                         cx,
                         |this, window, cx| {
@@ -7085,8 +7169,8 @@ impl ShellView {
                     ),
                     self.settings_toggle_row(
                         "settings-slideshow-random",
-                        "随机顺序",
-                        "每轮随机排列且不重复地浏览当前列表",
+                        crate::i18n::tr("随机顺序"),
+                        crate::i18n::tr("每轮随机排列且不重复地浏览当前列表"),
                         self.prefs.slideshow_random.unwrap_or(false),
                         cx,
                         |this, window, cx| {
@@ -7107,7 +7191,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                    .child("还没有最近打开记录")
+                    .child(crate::i18n::tr("还没有最近打开记录"))
                     .into_any_element(),
             );
         } else {
@@ -7131,23 +7215,27 @@ impl ShellView {
             );
         }
         vec![self.settings_card(
-            "最近打开",
-            Some("只保存在本机；点击条目打开，点右侧 × 移除单条；失效记录不再自动删除。"),
+            crate::i18n::tr("最近打开"),
+            Some(crate::i18n::tr(
+                "只保存在本机；点击条目打开，点右侧 × 移除单条；失效记录不再自动删除。",
+            )),
             children,
         )]
     }
 
     fn settings_associations(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         vec![self.settings_card(
-            "默认查看器",
-            Some("不会在安装或启动时修改系统默认应用；需要时由系统设置处理。"),
+            crate::i18n::tr("默认查看器"),
+            Some(crate::i18n::tr(
+                "不会在安装或启动时修改系统默认应用；需要时由系统设置处理。",
+            )),
             vec![
                 div()
                     .flex()
                     .flex_row()
                     .child(self.sidebar_action_scoped(
                         "settings-default-viewer",
-                        "设为默认查看器…",
+                        crate::i18n::tr("设为默认查看器…"),
                         true,
                         true,
                         cx,
@@ -7173,13 +7261,16 @@ impl ShellView {
         match stats {
             Some(stats) => {
                 usage.push(
-                    self.info_row("缓存目录", display_path_short(&root.unwrap_or_default()))
-                        .into_any_element(),
+                    self.info_row(
+                        crate::i18n::tr("缓存目录"),
+                        display_path_short(&root.unwrap_or_default()),
+                    )
+                    .into_any_element(),
                 );
                 usage.push(
                     self.info_row(
-                        "索引",
-                        format!(
+                        crate::i18n::tr("索引"),
+                        crate::fmt!(
                             "{} / {} · {} 项",
                             mib(stats.index.bytes),
                             mib(stats.index.cap_bytes),
@@ -7190,8 +7281,8 @@ impl ShellView {
                 );
                 usage.push(
                     self.info_row(
-                        "缩略图（JPEG）",
-                        format!(
+                        crate::i18n::tr("缩略图（JPEG）"),
+                        crate::fmt!(
                             "{} / {} · {} 项",
                             mib(stats.thumbs.bytes),
                             mib(stats.thumbs.cap_bytes),
@@ -7202,8 +7293,8 @@ impl ShellView {
                 );
                 usage.push(
                     self.info_row(
-                        "图块与格式代理",
-                        format!(
+                        crate::i18n::tr("图块与格式代理"),
+                        crate::fmt!(
                             "{} / {} · {} 项",
                             mib(stats.tiles.bytes),
                             mib(stats.tiles.cap_bytes),
@@ -7213,7 +7304,7 @@ impl ShellView {
                     .into_any_element(),
                 );
                 usage.push(
-                    self.info_row("合计", mib(stats.total_bytes))
+                    self.info_row(crate::i18n::tr("合计"), mib(stats.total_bytes))
                         .into_any_element(),
                 );
             }
@@ -7221,64 +7312,68 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                    .child("缓存目录不可用")
+                    .child(crate::i18n::tr("缓存目录不可用"))
                     .into_any_element(),
             ),
         }
         let mut children: Vec<AnyElement> = vec![self.settings_card(
-            "缓存占用",
-            Some("三个目录各自有上限，超出后按最近最少使用清理；图块另有 7 天有效期。删除整个缓存目录也是安全的，不会触碰原图。"),
+            crate::i18n::tr("缓存占用"),
+            Some(crate::i18n::tr("三个目录各自有上限，超出后按最近最少使用清理；图块另有 7 天有效期。删除整个缓存目录也是安全的，不会触碰原图。")),
             usage,
         )];
         children.push(self.settings_card(
-            "一键清理",
-            Some("只清理缓存，不修改、移动或删除任何原始图片。"),
+            crate::i18n::tr("一键清理"),
+            Some(crate::i18n::tr(
+                "只清理缓存，不修改、移动或删除任何原始图片。",
+            )),
             vec![
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(theme::SPACE_2))
-                    .child(self.sidebar_action_scoped(
-                        "settings-cache-clear-index",
-                        "清空索引",
-                        true,
-                        true,
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(theme::SPACE_2))
+                        .child(self.sidebar_action_scoped(
+                            "settings-cache-clear-index",
+                            crate::i18n::tr("清空索引"),
+                            true,
+                            true,
+                            cx,
+                            |this, _window, cx| this.purge_cache_kind(CacheKind::Index, cx),
+                        ))
+                        .child(self.sidebar_action_scoped(
+                            "settings-cache-clear-thumbs",
+                            crate::i18n::tr("清空缩略图"),
+                            true,
+                            true,
+                            cx,
+                            |this, _window, cx| this.purge_cache_kind(CacheKind::Thumbs, cx),
+                        ))
+                        .child(self.sidebar_action_scoped(
+                            "settings-cache-clear-tiles",
+                            crate::i18n::tr("清空图块"),
+                            true,
+                            true,
+                            cx,
+                            |this, _window, cx| this.purge_cache_kind(CacheKind::Tiles, cx),
+                        ))
+                        .into_any_element(),
+                    self.settings_toggle_row(
+                        "settings-clear-tiles-on-exit",
+                        crate::i18n::tr("退出时清空图块缓存"),
+                        crate::i18n::tr(
+                            "关闭应用时删除已生成的 512 px 图块和格式代理；原图与索引不受影响",
+                        ),
+                        self.prefs.clear_tiles_on_exit.unwrap_or(false),
                         cx,
-                        |this, _window, cx| this.purge_cache_kind(CacheKind::Index, cx),
-                    ))
-                    .child(self.sidebar_action_scoped(
-                        "settings-cache-clear-thumbs",
-                        "清空缩略图",
-                        true,
-                        true,
-                        cx,
-                        |this, _window, cx| this.purge_cache_kind(CacheKind::Thumbs, cx),
-                    ))
-                    .child(self.sidebar_action_scoped(
-                        "settings-cache-clear-tiles",
-                        "清空图块",
-                        true,
-                        true,
-                        cx,
-                        |this, _window, cx| this.purge_cache_kind(CacheKind::Tiles, cx),
-                    ))
-                    .into_any_element(),
-                self.settings_toggle_row(
-                    "settings-clear-tiles-on-exit",
-                    "退出时清空图块缓存",
-                    "关闭应用时删除已生成的 512 px 图块和格式代理；原图与索引不受影响",
-                    self.prefs.clear_tiles_on_exit.unwrap_or(false),
-                    cx,
-                    |this, _window, cx| {
-                        let next = !this.prefs.clear_tiles_on_exit.unwrap_or(false);
-                        this.prefs.clear_tiles_on_exit = Some(next);
-                        if let Err(err) = this.prefs.save() {
-                            eprintln!("peekaboo-gui: could not save cache preference: {err}");
-                        }
-                        cx.notify();
-                    },
-                ),
-            ],
+                        |this, _window, cx| {
+                            let next = !this.prefs.clear_tiles_on_exit.unwrap_or(false);
+                            this.prefs.clear_tiles_on_exit = Some(next);
+                            if let Err(err) = this.prefs.save() {
+                                eprintln!("peekaboo-gui: could not save cache preference: {err}");
+                            }
+                            cx.notify();
+                        },
+                    ),
+                ],
         ));
         if let Some(note) = &self.cache_note {
             children.push(
@@ -7296,19 +7391,19 @@ impl ShellView {
         let root = match peekaboo_core::cache_root() {
             Ok(root) => root,
             Err(err) => {
-                self.cache_note = Some(format!("无法定位缓存目录：{err}"));
+                self.cache_note = Some(crate::fmt!("无法定位缓存目录：{err}", err = err));
                 cx.notify();
                 return;
             }
         };
         self.cache_note = Some(match peekaboo_core::purge_cache(&root, kind) {
-            Ok(report) => format!(
+            Ok(report) => crate::fmt!(
                 "已清理 {}：{} 项，释放 {:.1} MiB",
                 kind.label(),
                 report.removed,
                 report.freed_bytes as f64 / (1024.0 * 1024.0)
             ),
-            Err(err) => format!("清理 {} 失败：{err}", kind.label()),
+            Err(err) => crate::fmt!("清理 {} 失败：{err}", kind.label(), err = err),
         });
         cx.notify();
     }
@@ -7316,28 +7411,28 @@ impl ShellView {
     fn settings_about(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let config_path = crate::prefs::preferences_path()
             .map(|path| display_path_short(&path))
-            .unwrap_or_else(|err| format!("不可用：{err}"));
+            .unwrap_or_else(|err| crate::fmt!("不可用：{err}", err = err));
         vec![
             self.settings_card(
-                "秒看 Peekaboo",
+                crate::i18n::tr("秒看 Peekaboo"),
                 None,
                 vec![
-                    self.info_row("版本", env!("CARGO_PKG_VERSION").to_string()).into_any_element(),
-                    self.info_row("偏好设置文件", config_path).into_any_element(),
-                    self.info_row("隐私", "只保存在本机 · 无遥测、无联网".to_string())
+                    self.info_row(crate::i18n::tr("版本"), env!("CARGO_PKG_VERSION").to_string()).into_any_element(),
+                    self.info_row(crate::i18n::tr("偏好设置文件"), config_path).into_any_element(),
+                    self.info_row(crate::i18n::tr("隐私"), crate::i18n::tr("只保存在本机 · 无遥测、无联网").to_string())
                         .into_any_element(),
                 ],
             ),
             self.settings_card(
-                "恢复默认设置",
-                Some("恢复缩略图栏、信息栏、滚轮模式、扫描范围、归类方式和窗口位置；不会清除最近打开记录。"),
+                crate::i18n::tr("恢复默认设置"),
+                Some(crate::i18n::tr("恢复缩略图栏、信息栏、滚轮模式、扫描范围、归类方式和窗口位置；不会清除最近打开记录。")),
                 vec![
                     div()
                         .flex()
                         .flex_row()
                         .child(self.sidebar_action_scoped(
                             "settings-reset",
-                            "恢复默认设置",
+                            crate::i18n::tr("恢复默认设置"),
                             true,
                             true,
                             cx,
@@ -7630,9 +7725,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "ocr-run",
                 if running {
-                    "识别中…"
+                    crate::i18n::tr("识别中…")
                 } else {
-                    "提取文字"
+                    crate::i18n::tr("提取文字")
                 },
                 has_image && !running && ocr_ready,
                 cx,
@@ -7641,7 +7736,7 @@ impl ShellView {
         if running {
             controls = controls.child(self.sidebar_action(
                 "ocr-cancel",
-                "取消",
+                crate::i18n::tr("取消"),
                 true,
                 cx,
                 |this, _window, cx| this.cancel_ocr(cx),
@@ -7651,7 +7746,7 @@ impl ShellView {
             let text = result.text.clone();
             controls = controls.child(self.sidebar_action(
                 "ocr-copy",
-                "复制文字",
+                crate::i18n::tr("复制文字"),
                 !text.is_empty(),
                 cx,
                 move |_this, _window, cx| {
@@ -7669,7 +7764,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_BODY))
                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                    .child("未打开图片"),
+                    .child(crate::i18n::tr("未打开图片")),
             );
         } else if let Some(reason) = &ocr_quarantine {
             body = body.child(
@@ -7681,13 +7776,15 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.status_warn))
-                            .child("本地 OCR 插件已隔离（连续崩溃）"),
+                            .child(crate::i18n::tr("本地 OCR 插件已隔离（连续崩溃）")),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child("在终端运行 `peekaboo pack reset ocr` 后点「刷新」重新启用。"),
+                            .child(crate::i18n::tr(
+                                "在终端运行 `peekaboo pack reset ocr` 后点「刷新」重新启用。",
+                            )),
                     )
                     .child(
                         div()
@@ -7706,9 +7803,9 @@ impl ShellView {
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_tertiary))
                             .child(if cfg!(target_os = "macos") {
-                                "本地 Apple Vision 识别 · 点击后运行"
+                                crate::i18n::tr("本地 Apple Vision 识别 · 点击后运行")
                             } else {
-                                "本地 Windows OCR 识别 · 点击后运行"
+                                crate::i18n::tr("本地 Windows OCR 识别 · 点击后运行")
                             }),
                     );
                 }
@@ -7717,7 +7814,7 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child("正在识别当前图片…"),
+                            .child(crate::i18n::tr("正在识别当前图片…")),
                     );
                 }
                 OcrPanelState::Ready(result) => {
@@ -7732,7 +7829,7 @@ impl ShellView {
                                 .text_size(px(theme::TYPE_CAPTION))
                                 .font_family(theme::FONT_MONO)
                                 .text_color(rgb(self.palette.text_secondary))
-                                .child(format!(
+                                .child(crate::fmt!(
                                     "识别到 {} 行 · {} 字",
                                     lines,
                                     result.text.chars().count()
@@ -7807,7 +7904,11 @@ impl ShellView {
             .items_center()
             .child(self.sidebar_action(
                 "retouch-run",
-                if running { "修复中…" } else { "AI 修复" },
+                if running {
+                    crate::i18n::tr("修复中…")
+                } else {
+                    crate::i18n::tr("AI 修复")
+                },
                 has_image && !running && ready,
                 cx,
                 |this, _window, cx| this.start_retouch(cx),
@@ -7815,7 +7916,7 @@ impl ShellView {
         if running {
             controls = controls.child(self.sidebar_action(
                 "retouch-cancel",
-                "取消",
+                crate::i18n::tr("取消"),
                 true,
                 cx,
                 |this, _window, cx| this.cancel_retouch(cx),
@@ -7828,7 +7929,7 @@ impl ShellView {
             self.palette.border_subtle
         };
         let prompt_text = if self.retouch_prompt.is_empty() {
-            "点击输入提示词（Enter 确认）".to_string()
+            crate::i18n::tr("点击输入提示词（Enter 确认）").to_string()
         } else {
             self.retouch_prompt.clone()
         };
@@ -7855,8 +7956,8 @@ impl ShellView {
             .child(prompt_text);
 
         let selection_label = match self.state.view_selection() {
-            Some(rect) => format!("选区 {}×{} @ ({}, {})", rect.w, rect.h, rect.x, rect.y),
-            None => "未选区（整张图）".to_string(),
+            Some(rect) => crate::fmt!("选区 {}×{} @ ({}, {})", rect.w, rect.h, rect.x, rect.y),
+            None => crate::i18n::tr("未选区（整张图）").to_string(),
         };
         let mut body = div()
             .flex()
@@ -7877,7 +7978,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                    .child("未打开图片"),
+                    .child(crate::i18n::tr("未打开图片")),
             );
         } else if let Some(reason) = &quarantine {
             body = body.child(
@@ -7889,7 +7990,7 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.status_warn))
-                            .child("本地 AI 修复插件已隔离（连续崩溃）"),
+                            .child(crate::i18n::tr("本地 AI 修复插件已隔离（连续崩溃）")),
                     )
                     .child(
                         div()
@@ -7908,13 +8009,15 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child("未配置本地 AI 修复后端 · 不联网、不下载模型"),
+                            .child(crate::i18n::tr(
+                                "未配置本地 AI 修复后端 · 不联网、不下载模型",
+                            )),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_MICRO))
                             .text_color(rgb(self.palette.text_tertiary_accessible))
-                            .child(format!(
+                            .child(crate::fmt!(
                                 "设置 PEEKABOO_RETOUCH_BIN 指向本地可执行文件，参见 {}",
                                 retouch::RETOUCH_INSTALL_HINT
                             )),
@@ -7927,7 +8030,9 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_tertiary))
-                            .child("消除 / 修复 / 改字 · 结果另存为新 PNG，源文件不变"),
+                            .child(crate::i18n::tr(
+                                "消除 / 修复 / 改字 · 结果另存为新 PNG，源文件不变",
+                            )),
                     );
                 }
                 RetouchPanelState::Running(control) => {
@@ -7937,9 +8042,13 @@ impl ShellView {
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
                             .child(if stage.is_empty() {
-                                format!("本地后端运行中… {percent}%")
+                                crate::fmt!("本地后端运行中… {percent}%", percent = percent)
                             } else {
-                                format!("本地后端运行中… {percent}% · {stage}")
+                                crate::fmt!(
+                                    "本地后端运行中… {percent}% · {stage}",
+                                    percent = percent,
+                                    stage = stage
+                                )
                             }),
                     );
                 }
@@ -7950,7 +8059,7 @@ impl ShellView {
                             div()
                                 .text_size(px(theme::TYPE_CAPTION))
                                 .text_color(rgb(self.palette.status_ok))
-                                .child(format!(
+                                .child(crate::fmt!(
                                     "已生成 {}（{} KB）",
                                     output
                                         .file_name()
@@ -7961,7 +8070,7 @@ impl ShellView {
                         )
                         .child(self.sidebar_action(
                             "retouch-open-result",
-                            "打开结果",
+                            crate::i18n::tr("打开结果"),
                             true,
                             cx,
                             move |this, _window, cx| this.request_open(open_target.clone(), cx),
@@ -7995,7 +8104,7 @@ impl ShellView {
             self.palette.border_subtle
         };
         let instruction_text = if self.agent_instruction.is_empty() {
-            "点击输入改图指令（Enter 确认）".to_string()
+            crate::i18n::tr("点击输入改图指令（Enter 确认）").to_string()
         } else {
             self.agent_instruction.clone()
         };
@@ -8029,9 +8138,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "agent-plan",
                 if running {
-                    "规划中…"
+                    crate::i18n::tr("规划中…")
                 } else {
-                    "生成方案"
+                    crate::i18n::tr("生成方案")
                 },
                 has_image && !running && ready,
                 cx,
@@ -8040,7 +8149,7 @@ impl ShellView {
         if running {
             controls = controls.child(self.sidebar_action(
                 "agent-cancel",
-                "取消",
+                crate::i18n::tr("取消"),
                 true,
                 cx,
                 |this, _window, cx| this.cancel_agent(cx),
@@ -8049,7 +8158,7 @@ impl ShellView {
         if matches!(self.agent, AgentPanelState::Ready(_)) {
             controls = controls.child(self.sidebar_action(
                 "agent-apply",
-                "应用方案",
+                crate::i18n::tr("应用方案"),
                 true,
                 cx,
                 |this, _window, cx| this.apply_agent_plan(cx),
@@ -8068,7 +8177,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                    .child("未打开图片"),
+                    .child(crate::i18n::tr("未打开图片")),
             );
         } else if let Some(reason) = &quarantine {
             body = body.child(
@@ -8080,7 +8189,7 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.status_warn))
-                            .child("本地 AI 对话插件已隔离（连续崩溃）"),
+                            .child(crate::i18n::tr("本地 AI 对话插件已隔离（连续崩溃）")),
                     )
                     .child(
                         div()
@@ -8099,13 +8208,15 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child("未配置本地 AI 对话后端 · 不联网、不下载模型"),
+                            .child(crate::i18n::tr(
+                                "未配置本地 AI 对话后端 · 不联网、不下载模型",
+                            )),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_MICRO))
                             .text_color(rgb(self.palette.text_tertiary_accessible))
-                            .child(format!(
+                            .child(crate::fmt!(
                                 "设置 PEEKABOO_AGENT_BIN 指向本地可执行文件，参见 {}",
                                 agent::AGENT_INSTALL_HINT
                             )),
@@ -8118,7 +8229,9 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_tertiary))
-                            .child("自然语言 → 可撤销编辑方案 · 仅调用本地模型"),
+                            .child(crate::i18n::tr(
+                                "自然语言 → 可撤销编辑方案 · 仅调用本地模型",
+                            )),
                     );
                 }
                 AgentPanelState::Running(_) => {
@@ -8126,7 +8239,7 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child("本地后端正在规划编辑步骤…"),
+                            .child(crate::i18n::tr("本地后端正在规划编辑步骤…")),
                     );
                 }
                 AgentPanelState::Ready(plan) => {
@@ -8154,7 +8267,7 @@ impl ShellView {
                             div()
                                 .text_size(px(theme::TYPE_MICRO))
                                 .text_color(rgb(self.palette.text_tertiary_accessible))
-                                .child("应用后可一次撤销；导出仍只写新文件"),
+                                .child(crate::i18n::tr("应用后可一次撤销；导出仍只写新文件")),
                         );
                 }
                 AgentPanelState::Error(message) => {
@@ -8232,9 +8345,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "upscale-run",
                 if running {
-                    "处理中…"
+                    crate::i18n::tr("处理中…")
                 } else {
-                    "开始处理"
+                    crate::i18n::tr("开始处理")
                 },
                 has_image && !running && ready,
                 cx,
@@ -8243,7 +8356,7 @@ impl ShellView {
         if running {
             controls = controls.child(self.sidebar_action(
                 "upscale-cancel",
-                "取消",
+                crate::i18n::tr("取消"),
                 true,
                 cx,
                 |this, _window, cx| this.cancel_upscale(cx),
@@ -8262,7 +8375,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                    .child("未打开图片"),
+                    .child(crate::i18n::tr("未打开图片")),
             );
         } else if let Some(reason) = &quarantine {
             body = body.child(
@@ -8274,7 +8387,7 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.status_warn))
-                            .child("本地放大/降噪插件已隔离（连续崩溃）"),
+                            .child(crate::i18n::tr("本地放大/降噪插件已隔离（连续崩溃）")),
                     )
                     .child(
                         div()
@@ -8293,13 +8406,13 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child("未配置本地放大/降噪后端 · 不联网、不下载模型"),
+                            .child(crate::i18n::tr("未配置本地放大/降噪后端 · 不联网、不下载模型")),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_MICRO))
                             .text_color(rgb(self.palette.text_tertiary_accessible))
-                            .child(format!(
+                            .child(crate::fmt!(
                                 "运行 bash packs/upscale/build.sh，或设置 PEEKABOO_UPSCALE_BIN（参见 {}）",
                                 upscale::UPSCALE_INSTALL_HINT
                             )),
@@ -8312,7 +8425,9 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_tertiary))
-                            .child("按需单张处理 · 不承诺实时逐帧放大；结果另存新 PNG"),
+                            .child(crate::i18n::tr(
+                                "按需单张处理 · 不承诺实时逐帧放大；结果另存新 PNG",
+                            )),
                     );
                 }
                 UpscalePanelState::Running(control) => {
@@ -8322,9 +8437,13 @@ impl ShellView {
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
                             .child(if stage.is_empty() {
-                                format!("本地后端处理中… {percent}%")
+                                crate::fmt!("本地后端处理中… {percent}%", percent = percent)
                             } else {
-                                format!("本地后端处理中… {percent}% · {stage}")
+                                crate::fmt!(
+                                    "本地后端处理中… {percent}% · {stage}",
+                                    percent = percent,
+                                    stage = stage
+                                )
                             }),
                     );
                 }
@@ -8335,7 +8454,7 @@ impl ShellView {
                             div()
                                 .text_size(px(theme::TYPE_CAPTION))
                                 .text_color(rgb(self.palette.status_ok))
-                                .child(format!(
+                                .child(crate::fmt!(
                                     "已生成 {}（{} ms · {}）",
                                     output
                                         .file_name()
@@ -8347,7 +8466,7 @@ impl ShellView {
                         )
                         .child(self.sidebar_action(
                             "upscale-open-result",
-                            "打开结果",
+                            crate::i18n::tr("打开结果"),
                             true,
                             cx,
                             move |this, _window, cx| this.request_open(open_target.clone(), cx),
@@ -8412,9 +8531,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "bgremove-run",
                 if running {
-                    "处理中…"
+                    crate::i18n::tr("处理中…")
                 } else {
-                    "去除背景"
+                    crate::i18n::tr("去除背景")
                 },
                 has_image && !running && ready,
                 cx,
@@ -8423,7 +8542,7 @@ impl ShellView {
         if running {
             controls = controls.child(self.sidebar_action(
                 "bgremove-cancel",
-                "取消",
+                crate::i18n::tr("取消"),
                 true,
                 cx,
                 |this, _window, cx| this.cancel_bgremove(cx),
@@ -8442,7 +8561,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                    .child("未打开图片"),
+                    .child(crate::i18n::tr("未打开图片")),
             );
         } else if let Some(reason) = &quarantine {
             body = body.child(
@@ -8454,7 +8573,7 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.status_warn))
-                            .child("本地去除背景插件已隔离（连续崩溃）"),
+                            .child(crate::i18n::tr("本地去除背景插件已隔离（连续崩溃）")),
                     )
                     .child(
                         div()
@@ -8473,13 +8592,13 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child("未配置本地去除背景后端 · 不联网、不下载模型"),
+                            .child(crate::i18n::tr("未配置本地去除背景后端 · 不联网、不下载模型")),
                     )
                     .child(
                         div()
                             .text_size(px(theme::TYPE_MICRO))
                             .text_color(rgb(self.palette.text_tertiary_accessible))
-                            .child(format!(
+                            .child(crate::fmt!(
                                 "运行 bash packs/bgremove-rembg/build.sh（rembg U2-Net，全平台）或 bash packs/bgremove/build.sh（macOS），或设置 PEEKABOO_BGREMOVE_BIN（参见 {}）",
                                 bgremove::BGREMOVE_INSTALL_HINT
                             )),
@@ -8492,7 +8611,9 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_tertiary))
-                            .child("按需单张处理 · 不承诺实时逐帧抠图；结果另存新 PNG"),
+                            .child(crate::i18n::tr(
+                                "按需单张处理 · 不承诺实时逐帧抠图；结果另存新 PNG",
+                            )),
                     );
                 }
                 BgRemovePanelState::Running(control) => {
@@ -8502,9 +8623,13 @@ impl ShellView {
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
                             .child(if stage.is_empty() {
-                                format!("本地后端处理中… {percent}%")
+                                crate::fmt!("本地后端处理中… {percent}%", percent = percent)
                             } else {
-                                format!("本地后端处理中… {percent}% · {stage}")
+                                crate::fmt!(
+                                    "本地后端处理中… {percent}% · {stage}",
+                                    percent = percent,
+                                    stage = stage
+                                )
                             }),
                     );
                 }
@@ -8515,7 +8640,7 @@ impl ShellView {
                             div()
                                 .text_size(px(theme::TYPE_CAPTION))
                                 .text_color(rgb(self.palette.status_ok))
-                                .child(format!(
+                                .child(crate::fmt!(
                                     "已生成 {}（{} ms · {}）",
                                     output
                                         .file_name()
@@ -8527,7 +8652,7 @@ impl ShellView {
                         )
                         .child(self.sidebar_action(
                             "bgremove-open-result",
-                            "打开结果",
+                            crate::i18n::tr("打开结果"),
                             true,
                             cx,
                             move |this, _window, cx| this.request_open(open_target.clone(), cx),
@@ -8564,13 +8689,17 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_secondary))
-                    .child("本地 OCR 插件未安装 · 识别完全离线，图片不上传"),
+                    .child(crate::i18n::tr(
+                        "本地 OCR 插件未安装 · 识别完全离线，图片不上传",
+                    )),
             )
             .child(
                 div()
                     .text_size(px(theme::TYPE_MICRO))
                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                    .child("在源码根目录运行构建脚本即可安装，无需联网下载"),
+                    .child(crate::i18n::tr(
+                        "在源码根目录运行构建脚本即可安装，无需联网下载",
+                    )),
             )
             .child(div().flex().justify_end().child(self.sidebar_action(
                 id,
@@ -8611,7 +8740,7 @@ impl ShellView {
                 .justify_end()
                 .child(self.sidebar_action(
                     "packs-refresh",
-                    "刷新",
+                    crate::i18n::tr("刷新"),
                     true,
                     cx,
                     |this, _window, cx| this.refresh_packs(cx),
@@ -8631,17 +8760,19 @@ impl ShellView {
                     div()
                         .text_size(px(theme::TYPE_CAPTION))
                         .text_color(rgb(self.palette.text_tertiary_accessible))
-                        .child("未安装本地扩展插件 · 看图、浏览与编辑不依赖插件，均可正常使用"),
+                        .child(crate::i18n::tr(
+                            "未安装本地扩展插件 · 看图、浏览与编辑不依赖插件，均可正常使用",
+                        )),
                 )
                 .child(self.ocr_install_hint_block("packs-copy-install-hint", cx));
         } else {
             let rows = self.packs.packs.iter().map(|pack| {
                 let (status, status_color) = if pack.available {
-                    ("可用", self.palette.status_ok)
+                    (crate::i18n::tr("可用"), self.palette.status_ok)
                 } else if pack.quarantined {
-                    ("已隔离", self.palette.status_warn)
+                    (crate::i18n::tr("已隔离"), self.palette.status_warn)
                 } else {
-                    ("不可用", self.palette.text_tertiary)
+                    (crate::i18n::tr("不可用"), self.palette.text_tertiary)
                 };
                 let mut row = div()
                     .flex()
@@ -8695,7 +8826,7 @@ impl ShellView {
 
     fn toggle_edit_tool(&mut self, tool: EditTool, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.info.is_none() {
-            self.edit_message = Some("先打开一张图片再编辑".to_string());
+            self.edit_message = Some(crate::i18n::tr("先打开一张图片再编辑").to_string());
             cx.notify();
             return;
         }
@@ -8709,16 +8840,17 @@ impl ShellView {
         self.edit_drag_start = None;
         self.state.set_pending_crop_overlay(None);
         self.edit_message = Some(match tool {
-            EditTool::Crop => "裁剪：在图片上拖拽框选保留区域".to_string(),
-            EditTool::Mosaic => format!(
+            EditTool::Crop => crate::i18n::tr("裁剪：在图片上拖拽框选保留区域").to_string(),
+            EditTool::Mosaic => crate::fmt!(
                 "马赛克（{}档）：拖拽打码，按 U 换粗细；文字密码建议用 B 黑条遮挡",
                 self.state.mosaic_level().label()
             ),
-            EditTool::Redact(RedactColor::Black) => {
-                "黑条遮挡（防 AI 猜测）：拖拽框住密码/号码/人脸，松手生效，可连续涂多块".to_string()
-            }
+            EditTool::Redact(RedactColor::Black) => crate::i18n::tr(
+                "黑条遮挡（防 AI 猜测）：拖拽框住密码/号码/人脸，松手生效，可连续涂多块",
+            )
+            .to_string(),
             EditTool::Redact(RedactColor::White) => {
-                "白条遮挡：拖拽框住敏感区域，松手生效，可连续涂多块".to_string()
+                crate::i18n::tr("白条遮挡：拖拽框住敏感区域，松手生效，可连续涂多块").to_string()
             }
         });
         cx.notify();
@@ -8855,7 +8987,8 @@ impl ShellView {
     fn apply_pending_crop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window);
         let Some(rect) = self.edit_selection else {
-            self.edit_message = Some("请先在画面上拖拽框选要保留的区域".to_string());
+            self.edit_message =
+                Some(crate::i18n::tr("请先在画面上拖拽框选要保留的区域").to_string());
             cx.notify();
             return;
         };
@@ -8865,9 +8998,10 @@ impl ShellView {
                 self.state.focus_crop_region(rect);
                 self.edit_selection = None;
                 self.edit_tool = None;
-                self.edit_message = Some(format!(
+                self.edit_message = Some(crate::fmt!(
                     "已裁剪为 {}×{}（原图未改，可撤销）",
-                    rect.width, rect.height
+                    rect.width,
+                    rect.height
                 ));
             }
             Err(err) => self.edit_message = Some(err),
@@ -8894,7 +9028,7 @@ impl ShellView {
         let paper = crate::print_pdf::Paper::from_env();
         let settings = self.prefs.print_layout_settings();
         let Some(preview) = crate::print_preview::PrintPreview::new(paths, settings, paper) else {
-            self.edit_message = Some("未打开图片，无法生成打印预览".to_string());
+            self.edit_message = Some(crate::i18n::tr("未打开图片，无法生成打印预览").to_string());
             cx.notify();
             return;
         };
@@ -9042,7 +9176,7 @@ impl ShellView {
             .unwrap_or_default();
         let limits = DecodeLimits::for_profile(self.state.profile);
         self.print_render_in_flight = true;
-        self.edit_message = Some("正在生成打印布局…".to_string());
+        self.edit_message = Some(crate::i18n::tr("正在生成打印布局…").to_string());
         self.clear_print_preview();
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
@@ -9060,10 +9194,10 @@ impl ShellView {
                             crate::platform_print::run_layout_print(&file.path, &original);
                         let mut notes: Vec<String> = Vec::new();
                         if file.failed > 0 {
-                            notes.push(format!("{} 张图片无法解码，已留灰块占位", file.failed));
+                            notes.push(crate::fmt!("{} 张图片无法解码，已留灰块占位", file.failed));
                         }
                         if file.skipped > 0 {
-                            notes.push(format!(
+                            notes.push(crate::fmt!(
                                 "仅包含前 {} 张，共 {} 张",
                                 file.included,
                                 file.included + file.skipped
@@ -9100,7 +9234,7 @@ impl ShellView {
     /// composed and removed on return. The source image is never modified.
     fn print_current(&mut self, fit: bool, cx: &mut Context<Self>) {
         if self.state.info.is_none() {
-            self.edit_message = Some("未打开图片".to_string());
+            self.edit_message = Some(crate::i18n::tr("未打开图片").to_string());
             cx.notify();
             return;
         }
@@ -9143,7 +9277,7 @@ impl ShellView {
             }
         };
         self.export_in_flight = true;
-        self.edit_message = Some("正在导出编辑副本…".to_string());
+        self.edit_message = Some(crate::i18n::tr("正在导出编辑副本…").to_string());
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
             let result = cx
@@ -9163,14 +9297,14 @@ impl ShellView {
                 view.edit_message = Some(match result {
                     Ok(exported) => {
                         view.refresh_strip_after_export();
-                        format!(
+                        crate::fmt!(
                             "已导出 {}（{}×{}），原图未改",
                             exported.path.display(),
                             exported.width,
                             exported.height
                         )
                     }
-                    Err(err) => format!("导出失败：{err}"),
+                    Err(err) => crate::fmt!("导出失败：{err}", err = err),
                 });
                 cx.notify();
             });
@@ -9415,7 +9549,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                    .child("还没有最近打开记录"),
+                    .child(crate::i18n::tr("还没有最近打开记录")),
             );
         } else {
             body = body.child(
@@ -9451,9 +9585,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "edit-crop",
                 if crop_active {
-                    "退出裁剪"
+                    crate::i18n::tr("退出裁剪")
                 } else {
-                    "裁剪 C"
+                    crate::i18n::tr("裁剪 C")
                 },
                 has_image,
                 cx,
@@ -9462,9 +9596,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "edit-mosaic",
                 if self.edit_tool == Some(EditTool::Mosaic) {
-                    "退出打码"
+                    crate::i18n::tr("退出打码")
                 } else {
-                    "马赛克 M"
+                    crate::i18n::tr("马赛克 M")
                 },
                 has_image,
                 cx,
@@ -9473,9 +9607,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "edit-export",
                 if self.export_in_flight {
-                    "导出中…"
+                    crate::i18n::tr("导出中…")
                 } else {
-                    "导出副本"
+                    crate::i18n::tr("导出副本")
                 },
                 has_image && !self.export_in_flight,
                 cx,
@@ -9488,9 +9622,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "edit-redact-black",
                 if black_active {
-                    "黑条遮挡中…"
+                    crate::i18n::tr("黑条遮挡中…")
                 } else {
-                    "黑条 B"
+                    crate::i18n::tr("黑条 B")
                 },
                 has_image,
                 cx,
@@ -9499,9 +9633,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "edit-redact-white",
                 if white_active {
-                    "白条遮挡中…"
+                    crate::i18n::tr("白条遮挡中…")
                 } else {
-                    "白条 ⇧B"
+                    crate::i18n::tr("白条 ⇧B")
                 },
                 has_image,
                 cx,
@@ -9509,7 +9643,7 @@ impl ShellView {
             ))
             .child(self.sidebar_action(
                 "edit-mosaic-level",
-                format!("粗细:{}", self.state.mosaic_level().label()),
+                crate::fmt!("粗细:{}", self.state.mosaic_level().label()),
                 true,
                 cx,
                 |this, window, cx| this.dispatch(Command::CycleMosaicLevel, window, cx),
@@ -9520,14 +9654,14 @@ impl ShellView {
             .gap(px(theme::SPACE_2))
             .child(self.sidebar_action(
                 "edit-bright-down",
-                "亮度 −",
+                crate::i18n::tr("亮度 −"),
                 has_image && adjust.brightness > -100,
                 cx,
                 |this, window, cx| this.dispatch(Command::BrightnessDown, window, cx),
             ))
             .child(self.sidebar_action(
                 "edit-bright-up",
-                "亮度 +",
+                crate::i18n::tr("亮度 +"),
                 has_image && adjust.brightness < 100,
                 cx,
                 |this, window, cx| this.dispatch(Command::BrightnessUp, window, cx),
@@ -9535,9 +9669,9 @@ impl ShellView {
             .child(self.sidebar_action(
                 "edit-grayscale",
                 if adjust.grayscale {
-                    "彩色 T"
+                    crate::i18n::tr("彩色 T")
                 } else {
-                    "灰度 T"
+                    crate::i18n::tr("灰度 T")
                 },
                 has_image,
                 cx,
@@ -9549,21 +9683,21 @@ impl ShellView {
             .gap(px(theme::SPACE_2))
             .child(self.sidebar_action(
                 "edit-contrast-down",
-                "对比 −",
+                crate::i18n::tr("对比 −"),
                 has_image && adjust.contrast > -100,
                 cx,
                 |this, window, cx| this.dispatch(Command::ContrastDown, window, cx),
             ))
             .child(self.sidebar_action(
                 "edit-contrast-up",
-                "对比 +",
+                crate::i18n::tr("对比 +"),
                 has_image && adjust.contrast < 100,
                 cx,
                 |this, window, cx| this.dispatch(Command::ContrastUp, window, cx),
             ))
             .child(self.sidebar_action(
                 "edit-clear",
-                "清除 X",
+                crate::i18n::tr("清除 X"),
                 self.state.edits_active(),
                 cx,
                 |this, window, cx| this.dispatch(Command::ClearEdits, window, cx),
@@ -9574,14 +9708,14 @@ impl ShellView {
             .gap(px(theme::SPACE_2))
             .child(self.sidebar_action(
                 "edit-undo",
-                format!("撤销 {}Z", primary_mod_label()),
+                crate::fmt!("撤销 {}Z", primary_mod_label()),
                 self.state.can_undo_edit(),
                 cx,
                 |this, window, cx| this.dispatch(Command::UndoEdit, window, cx),
             ))
             .child(self.sidebar_action(
                 "edit-redo",
-                format!("重做 {}Z", shift_primary_mod_label()),
+                crate::fmt!("重做 {}Z", shift_primary_mod_label()),
                 self.state.can_redo_edit(),
                 cx,
                 |this, window, cx| this.dispatch(Command::RedoEdit, window, cx),
@@ -9589,7 +9723,7 @@ impl ShellView {
         if has_selection {
             row3 = row3.child(self.sidebar_action(
                 "edit-apply-crop",
-                "应用裁剪",
+                crate::i18n::tr("应用裁剪"),
                 true,
                 cx,
                 |this, window, cx| this.apply_pending_crop(window, cx),
@@ -9598,7 +9732,7 @@ impl ShellView {
         if self.edit_tool.is_some() {
             row3 = row3.child(self.sidebar_action(
                 "edit-cancel-tool",
-                "取消 Esc",
+                crate::i18n::tr("取消 Esc"),
                 true,
                 cx,
                 |this, _window, cx| this.cancel_edit_tool(cx),
@@ -9610,14 +9744,14 @@ impl ShellView {
             .gap(px(theme::SPACE_2))
             .child(self.sidebar_action(
                 "edit-rotate",
-                "旋转 R",
+                crate::i18n::tr("旋转 R"),
                 has_image,
                 cx,
                 |this, window, cx| this.dispatch(Command::RotateCw, window, cx),
             ))
             .child(self.sidebar_action(
                 "edit-shortcut-hint",
-                "快捷键 ?",
+                crate::i18n::tr("快捷键 ?"),
                 true,
                 cx,
                 |this, _window, cx| this.trigger_shortcuts_hint(cx),
@@ -9636,10 +9770,10 @@ impl ShellView {
             let crop_info = self
                 .state
                 .last_crop()
-                .map(|rect| format!(" · 裁剪后 {}×{}", rect.width, rect.height))
+                .map(|rect| crate::fmt!(" · 裁剪后 {}×{}", rect.width, rect.height))
                 .unwrap_or_default();
             let retained = if self.state.edits_active() {
-                " · 未导出，切图自动保留"
+                crate::i18n::tr(" · 未导出，切图自动保留")
             } else {
                 ""
             };
@@ -9647,7 +9781,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_secondary))
-                    .child(format!(
+                    .child(crate::fmt!(
                         "亮度 {:+} · 对比度 {:+} · 已编辑 {} 项{}{}",
                         adjust.brightness,
                         adjust.contrast,
@@ -9669,13 +9803,17 @@ impl ShellView {
             div()
                 .text_size(px(theme::TYPE_MICRO))
                 .text_color(rgb(self.palette.text_tertiary_accessible))
-                .child("黑/白条遮挡不泄露块均值，防模型/OCR 猜测；文字、密码、二维码优先用黑条"),
+                .child(crate::i18n::tr(
+                    "黑/白条遮挡不泄露块均值，防模型/OCR 猜测；文字、密码、二维码优先用黑条",
+                )),
         )
         .child(
             div()
                 .text_size(px(theme::TYPE_MICRO))
                 .text_color(rgb(self.palette.text_tertiary_accessible))
-                .child("非破坏性编辑 · 导出为新文件（…-edited.png/jpg），不覆盖原图"),
+                .child(crate::i18n::tr(
+                    "非破坏性编辑 · 导出为新文件（…-edited.png/jpg），不覆盖原图",
+                )),
         )
         .into_any_element()
     }
@@ -9713,7 +9851,7 @@ impl ShellView {
                     .child(message)
                     .child(self.sidebar_action(
                         "retry-render-errors",
-                        "重试",
+                        crate::i18n::tr("重试"),
                         true,
                         cx,
                         |this, _window, cx| {
@@ -9738,10 +9876,10 @@ impl ShellView {
                     .border_color(rgb(self.palette.hist_red))
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_primary))
-                    .child(format!("直方图生成失败：{message}"))
+                    .child(crate::fmt!("直方图生成失败：{message}", message = message))
                     .child(self.sidebar_action(
                         "retry-histogram",
-                        "重试",
+                        crate::i18n::tr("重试"),
                         true,
                         cx,
                         |this, _window, cx| {
@@ -9771,10 +9909,13 @@ impl ShellView {
     /// recovery guidance. Never shows CLI flags or `0 / 0` strip counters.
     fn welcome_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let guidance = self.state.open_error().map(welcome::open_error_guidance);
-        let title = guidance.as_ref().map(|g| g.title).unwrap_or("秒看");
+        let title = guidance
+            .as_ref()
+            .map(|g| g.title)
+            .unwrap_or(crate::i18n::tr("秒看"));
         let descriptions: Vec<String> = match &guidance {
             Some(g) => vec![g.reason.clone(), g.action.to_string()],
-            None => vec!["清晰、轻量地查看图片".to_string()],
+            None => vec![crate::i18n::tr("清晰、轻量地查看图片").to_string()],
         };
         let has_recents = !self.prefs.recent.is_empty();
         let mut panel = div()
@@ -9825,8 +9966,18 @@ impl ShellView {
                     .items_center()
                     .gap(px(theme::SPACE_2))
                     .mt(px(theme::SPACE_2))
-                    .child(self.welcome_primary_button("empty-open-files", "打开图片…", false, cx))
-                    .child(self.open_button("empty-open-folder", "打开文件夹…", true, cx)),
+                    .child(self.welcome_primary_button(
+                        "empty-open-files",
+                        crate::i18n::tr("打开图片…"),
+                        false,
+                        cx,
+                    ))
+                    .child(self.open_button(
+                        "empty-open-folder",
+                        crate::i18n::tr("打开文件夹…"),
+                        true,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -9837,7 +9988,7 @@ impl ShellView {
                         rgb(self.palette.text_tertiary_accessible)
                     })
                     .child(if self.drop_active {
-                        "松开即可打开图片或文件夹"
+                        crate::i18n::tr("松开即可打开图片或文件夹")
                     } else {
                         welcome::welcome_hint(has_recents)
                     }),
@@ -9851,7 +10002,7 @@ impl ShellView {
                         .max_w(px(theme::DROP_ZONE_SIZE_W))
                         .text_size(px(theme::TYPE_CAPTION))
                         .text_color(rgb(self.palette.text_secondary))
-                        .child("最近打开"),
+                        .child(crate::i18n::tr("最近打开")),
                 )
                 .child(
                     div()
@@ -9936,7 +10087,7 @@ impl ShellView {
                     .border_color(rgb(self.palette.border_subtle))
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_secondary))
-                    .child("预览 · 正在准备高清瓦片…"),
+                    .child(crate::i18n::tr("预览 · 正在准备高清瓦片…")),
             );
         }
 
@@ -10018,7 +10169,7 @@ impl ShellView {
                             .pr(px(theme::SPACE_1))
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child("缩放"),
+                            .child(crate::i18n::tr("缩放")),
                     )
                     .child(self.toolbar_button("zoom-out", "−", Command::ZoomOut, cx))
                     .child(
@@ -10032,7 +10183,12 @@ impl ShellView {
                     )
                     .child(self.toolbar_button("zoom-in", "+", Command::ZoomIn, cx))
                     .child(self.toolbar_button("zoom-actual", "1:1", Command::ActualSize, cx))
-                    .child(self.toolbar_button("zoom-fit", "适应", Command::Fit, cx)),
+                    .child(self.toolbar_button(
+                        "zoom-fit",
+                        crate::i18n::tr("适应"),
+                        Command::Fit,
+                        cx,
+                    )),
             );
         }
 
@@ -10043,18 +10199,20 @@ impl ShellView {
                     .message
                     .clone()
                     .unwrap_or_else(|| match self.slideshow.playback() {
-                        crate::slideshow::PlaybackState::Playing => format!(
+                        crate::slideshow::PlaybackState::Playing => crate::fmt!(
                             "幻灯片 · {} 秒/张 · 空格暂停 · ←/→ 切换 · Esc 退出",
                             self.slideshow.options.interval_secs
                         ),
                         _ => match self.slideshow.pause_reason() {
                             Some(crate::slideshow::PauseReason::Blur) => {
-                                "幻灯片已暂停（窗口失焦） · 空格继续 · Esc 退出".to_string()
+                                crate::i18n::tr("幻灯片已暂停（窗口失焦） · 空格继续 · Esc 退出")
+                                    .to_string()
                             }
                             Some(crate::slideshow::PauseReason::DecodeError) => {
-                                "幻灯片已暂停（解码失败） · 空格继续 · Esc 退出".to_string()
+                                crate::i18n::tr("幻灯片已暂停（解码失败） · 空格继续 · Esc 退出")
+                                    .to_string()
                             }
-                            _ => "幻灯片已暂停 · 空格继续 · Esc 退出".to_string(),
+                            _ => crate::i18n::tr("幻灯片已暂停 · 空格继续 · Esc 退出").to_string(),
                         },
                     });
             canvas = canvas.child(
@@ -10180,11 +10338,11 @@ impl ShellView {
         if inspect_visible && (self.state.compare_active() || self.compare_error.is_some()) {
             let config = self.state.compare_config();
             let label = if let Some(err) = &self.compare_error {
-                format!("A/B 对比：{err}")
+                crate::fmt!("A/B 对比：{err}", err = err)
             } else if self.compare_pending.is_some() || !self.state.compare_ready() {
-                "A/B 对比 · 正在载入 B…".to_string()
+                crate::i18n::tr("A/B 对比 · 正在载入 B…").to_string()
             } else {
-                let mut text = format!("A/B 对比 · 左 A 右 B · {}", config.mode.label());
+                let mut text = crate::fmt!("A/B 对比 · 左 A 右 B · {}", config.mode.label());
                 if let Some(b_info) = self.state.compare_info() {
                     let a_dims = self
                         .state
@@ -10192,7 +10350,7 @@ impl ShellView {
                         .as_ref()
                         .map(|info| (info.width, info.height));
                     if a_dims != Some((b_info.width, b_info.height)) {
-                        text.push_str(&format!(
+                        text.push_str(&crate::fmt!(
                             " · 尺寸 {}×{} / {}×{}",
                             a_dims.map_or(0, |d| d.0),
                             a_dims.map_or(0, |d| d.1),
@@ -10208,12 +10366,12 @@ impl ShellView {
                     if let Some(summary) = &self.compare_diff_summary {
                         text.push_str(&format!(" · {}", summary.label()));
                     } else if let Some(err) = &self.compare_diff_error {
-                        text.push_str(&format!(" · 差异统计失败：{err}"));
+                        text.push_str(&crate::fmt!(" · 差异统计失败：{err}", err = err));
                     } else {
-                        text.push_str(" · 正在统计差异…");
+                        text.push_str(crate::i18n::tr(" · 正在统计差异…"));
                     }
                 } else {
-                    text.push_str(" · D 差异高亮");
+                    text.push_str(crate::i18n::tr(" · D 差异高亮"));
                 }
                 text
             };
@@ -10243,7 +10401,7 @@ impl ShellView {
                             .child(
                                 div()
                                     .text_color(rgb(self.palette.text_tertiary_accessible))
-                                    .child("⇧D 布局 · ⇧←/→ 分割线 · A 退出"),
+                                    .child(crate::i18n::tr("⇧D 布局 · ⇧←/→ 分割线 · A 退出")),
                             ),
                     ),
             );
@@ -10308,7 +10466,10 @@ impl ShellView {
                             .border_color(rgb(self.palette.border_strong))
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_secondary))
-                            .child(format!("通道 · {}（V 切换）", self.state.channel().label())),
+                            .child(crate::fmt!(
+                                "通道 · {}（V 切换）",
+                                self.state.channel().label()
+                            )),
                     ),
             );
         }
@@ -10329,22 +10490,19 @@ impl ShellView {
         }
 
         if overlay_plan.shortcut_hint {
-            let undo_hint = format!("{}Z 撤销", primary_mod_label());
+            let undo_hint = crate::fmt!("{}Z 撤销", primary_mod_label());
             let hint = match self.edit_tool {
-                Some(EditTool::Crop) => format!(
-                    "裁剪：在图片上拖拽框选 · Enter / 点「应用裁剪」确认 · Esc 取消 · {undo_hint}"
-                ),
-                Some(EditTool::Mosaic) => format!(
+                Some(EditTool::Crop) => crate::fmt!(
+                    "裁剪：在图片上拖拽框选 · Enter / 点「应用裁剪」确认 · Esc 取消 · {undo_hint}", undo_hint = undo_hint),
+                Some(EditTool::Mosaic) => crate::fmt!(
                     "马赛克（{}档 · U 换粗细）：拖拽区域松手打码 · 文字/密码请改用 B 黑条遮挡 · Esc 退出",
                     self.state.mosaic_level().label()
                 ),
-                Some(EditTool::Redact(RedactColor::Black)) => format!(
-                    "黑条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · {undo_hint}"
-                ),
-                Some(EditTool::Redact(RedactColor::White)) => format!(
-                    "白条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · {undo_hint}"
-                ),
-                None => "空格适应 · 1 原尺寸 · R 旋转 · C 裁剪 · M 马赛克 · B 黑条 · L 放大镜 · O 小地图 · V 通道 · A 对比 · Tab 详情 · Esc 隐藏提示"
+                Some(EditTool::Redact(RedactColor::Black)) => crate::fmt!(
+                    "黑条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · {undo_hint}", undo_hint = undo_hint),
+                Some(EditTool::Redact(RedactColor::White)) => crate::fmt!(
+                    "白条遮挡：拖拽盖住敏感区域松手即生效（可连续涂多块）· Esc 退出 · {undo_hint}", undo_hint = undo_hint),
+                None => crate::i18n::tr("空格适应 · 1 原尺寸 · R 旋转 · C 裁剪 · M 马赛克 · B 黑条 · L 放大镜 · O 小地图 · V 通道 · A 对比 · Tab 详情 · Esc 隐藏提示")
                     .to_string(),
             };
             let hint_left = if minimap_visible {
@@ -10395,22 +10553,24 @@ impl ShellView {
                     .flex()
                     .flex_col()
                     .gap(px(theme::SPACE_2))
-                    .child(self.info_row("尺寸", format!("{width} × {height}")))
-                    .child(self.info_row("格式", format))
-                    .child(self.info_row("大小", format_bytes(bytes)))
-                    .child(self.info_row("色彩", color));
+                    .child(self.info_row(crate::i18n::tr("尺寸"), format!("{width} × {height}")))
+                    .child(self.info_row(crate::i18n::tr("格式"), format))
+                    .child(self.info_row(crate::i18n::tr("大小"), format_bytes(bytes)))
+                    .child(self.info_row(crate::i18n::tr("色彩"), color));
                 if let Some(v1) = &v1 {
                     if let Some(bits) = v1.color.bits_per_channel {
-                        body = body.child(self.info_row("位深", format!("{bits} bit/ch")));
+                        body = body.child(
+                            self.info_row(crate::i18n::tr("位深"), format!("{bits} bit/ch")),
+                        );
                     }
                     if v1.color.icc_present == Some(true) {
                         body = body.child(self.info_row(
-                            "色彩空间",
+                            crate::i18n::tr("色彩空间"),
                             format!(
                                 "{}{}{}",
                                 v1.color.space.as_deref().unwrap_or("ICC"),
                                 if v1.color.wide_gamut == Some(true) {
-                                    " · 广色域"
+                                    crate::i18n::tr(" · 广色域")
                                 } else {
                                     ""
                                 },
@@ -10425,17 +10585,21 @@ impl ShellView {
                             body = body.child(self.info_row("ICC", name.clone()));
                         }
                         if let Some(transfer) = &v1.color.transfer {
-                            body = body.child(self.info_row("传递函数", transfer.clone()));
+                            body = body.child(
+                                self.info_row(crate::i18n::tr("传递函数"), transfer.clone()),
+                            );
                         }
                     }
                     if let Some(orientation) = v1.orientation {
-                        body = body.child(self.info_row("方向", format!("EXIF {orientation}")));
+                        body = body.child(
+                            self.info_row(crate::i18n::tr("方向"), format!("EXIF {orientation}")),
+                        );
                     }
                 }
                 if self.animation.is_animated() {
                     body = body.child(self.info_row(
-                        "动画",
-                        format!(
+                        crate::i18n::tr("动画"),
+                        crate::fmt!(
                             "{} / {} 帧（⌥空格 播放/暂停，⌥←/→ 逐帧）",
                             self.animation.frame_number(),
                             self.animation.total()
@@ -10447,7 +10611,7 @@ impl ShellView {
             None => div()
                 .text_size(px(theme::TYPE_BODY))
                 .text_color(rgb(self.palette.text_tertiary_accessible))
-                .child("未打开图片")
+                .child(crate::i18n::tr("未打开图片"))
                 .into_any_element(),
         };
 
@@ -10474,25 +10638,27 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_tertiary))
-                            .child(format!("上限 {} MB", budget.total_mb)),
+                            .child(crate::fmt!("上限 {} MB", budget.total_mb)),
                     ),
             )
             .child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_secondary))
-                    .child(format!(
+                    .child(crate::fmt!(
                         "瓦片缓存 {} MB · 缩略图缓存 {} MB",
-                        budget.tile_cache_mb, budget.thumbnail_cache_mb
+                        budget.tile_cache_mb,
+                        budget.thumbnail_cache_mb
                     )),
             )
             .child(
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_secondary))
-                    .child(format!(
+                    .child(crate::fmt!(
                         "解码缓冲 {} MB · 界面外壳 {} MB",
-                        budget.decode_buffers_mb, budget.ui_shell_mb
+                        budget.decode_buffers_mb,
+                        budget.ui_shell_mb
                     )),
             );
         if let Some(stats) = self.state.thumbnail_cache_stats() {
@@ -10501,7 +10667,7 @@ impl ShellView {
                     .text_size(px(theme::TYPE_CAPTION))
                     .font_family(theme::FONT_MONO)
                     .text_color(rgb(self.palette.text_tertiary))
-                    .child(format!(
+                    .child(crate::fmt!(
                         "缩略图已缓存 {} 张 · {:.1} / {} MB",
                         stats.entries,
                         stats.used_bytes as f64 / (1024.0 * 1024.0),
@@ -10510,7 +10676,8 @@ impl ShellView {
             );
         }
 
-        let shortcut_rows = SHORTCUTS.iter().map(|shortcut| {
+        let all_shortcuts = shortcuts();
+        let shortcut_rows = all_shortcuts.iter().map(|shortcut| {
             div()
                 .flex()
                 .flex_row()
@@ -10533,23 +10700,27 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_secondary))
-                    .child("缩略图栏、信息栏、滚轮模式、扫描范围、文件关联和恢复默认都在设置里。"),
+                    .child(crate::i18n::tr(
+                        "缩略图栏、信息栏、滚轮模式、扫描范围、文件关联和恢复默认都在设置里。",
+                    )),
             )
             .child(self.sidebar_action(
                 "sidebar-open-settings",
-                "打开设置… ,",
+                crate::i18n::tr("打开设置… ,"),
                 true,
                 cx,
                 |this, window, cx| this.toggle_settings(window, cx),
             ));
 
         let mut sections: Vec<AnyElement> = vec![
-            self.section("编辑", self.edit_section_body(cx))
+            self.section(crate::i18n::tr("编辑"), self.edit_section_body(cx))
                 .into_any_element(),
-            self.section("最近打开", self.recent_section_body(cx))
+            self.section(crate::i18n::tr("最近打开"), self.recent_section_body(cx))
                 .into_any_element(),
-            self.section("设置", settings_body).into_any_element(),
-            self.section("图像信息", info_body).into_any_element(),
+            self.section(crate::i18n::tr("设置"), settings_body)
+                .into_any_element(),
+            self.section(crate::i18n::tr("图像信息"), info_body)
+                .into_any_element(),
         ];
         if let Some(exif) = self.state.exif() {
             let rows = exif
@@ -10571,45 +10742,54 @@ impl ShellView {
         }
         if let Some(hist) = &self.state.histogram {
             sections.push(
-                self.section("直方图", self.histogram_body(hist))
+                self.section(crate::i18n::tr("直方图"), self.histogram_body(hist))
                     .into_any_element(),
             );
         } else if let Some(err) = self.state.histogram_error() {
             sections.push(
-                self.section("直方图", self.info_row("错误", err.to_string()))
-                    .into_any_element(),
+                self.section(
+                    crate::i18n::tr("直方图"),
+                    self.info_row(crate::i18n::tr("错误"), err.to_string()),
+                )
+                .into_any_element(),
             );
         }
         if self.state.show_debug() {
-            sections.push(self.section("内存预算", budget_body).into_any_element());
+            sections.push(
+                self.section(crate::i18n::tr("内存预算"), budget_body)
+                    .into_any_element(),
+            );
         }
         sections.push(
-            self.section("文字识别", self.ocr_section_body(cx))
+            self.section(crate::i18n::tr("文字识别"), self.ocr_section_body(cx))
                 .into_any_element(),
         );
         sections.push(
-            self.section("AI 修复", self.retouch_section_body(cx))
+            self.section(crate::i18n::tr("AI 修复"), self.retouch_section_body(cx))
                 .into_any_element(),
         );
         sections.push(
-            self.section("AI 对话改图", self.agent_section_body(cx))
-                .into_any_element(),
-        );
-        sections.push(
-            self.section("放大 / 降噪", self.upscale_section_body(cx))
-                .into_any_element(),
-        );
-        sections.push(
-            self.section("去除背景", self.bgremove_section_body(cx))
-                .into_any_element(),
-        );
-        sections.push(
-            self.section("本地插件", self.packs_section_body(cx))
+            self.section(crate::i18n::tr("AI 对话改图"), self.agent_section_body(cx))
                 .into_any_element(),
         );
         sections.push(
             self.section(
-                "快捷键",
+                crate::i18n::tr("放大 / 降噪"),
+                self.upscale_section_body(cx),
+            )
+            .into_any_element(),
+        );
+        sections.push(
+            self.section(crate::i18n::tr("去除背景"), self.bgremove_section_body(cx))
+                .into_any_element(),
+        );
+        sections.push(
+            self.section(crate::i18n::tr("本地插件"), self.packs_section_body(cx))
+                .into_any_element(),
+        );
+        sections.push(
+            self.section(
+                crate::i18n::tr("快捷键"),
                 div()
                     .flex()
                     .flex_col()
@@ -10661,7 +10841,7 @@ impl ShellView {
                         div()
                             .text_size(px(theme::TYPE_CAPTION))
                             .text_color(rgb(self.palette.text_tertiary))
-                            .child("原图只读 · 修改导出为副本"),
+                            .child(crate::i18n::tr("原图只读 · 修改导出为副本")),
                     ),
             )
     }
@@ -10682,15 +10862,16 @@ impl ShellView {
                 "0 / 0".to_string(),
                 self.state
                     .strip_error()
-                    .map(|err| format!("无法读取文件夹：{err}")),
+                    .map(|err| crate::fmt!("无法读取文件夹：{err}", err = err)),
             ),
             None if self.scan_status.is_some() => ("0 / 0".to_string(), self.scan_status.clone()),
-            None if self.state.folder().is_some() => {
-                ("0 / 0".to_string(), Some("读取文件夹…".to_string()))
-            }
+            None if self.state.folder().is_some() => (
+                "0 / 0".to_string(),
+                Some(crate::i18n::tr("读取文件夹…").to_string()),
+            ),
             None => (
                 "0 / 0".to_string(),
-                Some("打开文件夹后，这里会显示其中的图片".to_string()),
+                Some(crate::i18n::tr("打开文件夹后，这里会显示其中的图片").to_string()),
             ),
         };
 
@@ -10720,7 +10901,7 @@ impl ShellView {
                 div()
                     .text_size(px(theme::TYPE_CAPTION))
                     .text_color(rgb(self.palette.text_tertiary))
-                    .child("缩略图"),
+                    .child(crate::i18n::tr("缩略图")),
             )
             .child(
                 div()
@@ -10748,7 +10929,7 @@ impl ShellView {
                     .on_click(cx.listener(|this, _event: &ClickEvent, _window, cx| {
                         this.retry_failed_thumbnails(cx);
                     }))
-                    .child(format!("重试失败 {}", self.thumb_pipeline.failed_len())),
+                    .child(crate::fmt!("重试失败 {}", self.thumb_pipeline.failed_len())),
             );
         }
 
@@ -10799,7 +10980,7 @@ impl ShellView {
                                 div()
                                     .text_size(px(theme::TYPE_MICRO))
                                     .text_color(rgb(self.palette.text_secondary))
-                                    .child("失败"),
+                                    .child(crate::i18n::tr("失败")),
                             )
                             .into_any_element(),
                         None => div()
@@ -10865,7 +11046,7 @@ impl ShellView {
                                     .into_any_element()
                             } else {
                                 let label = if group.folder.is_empty() {
-                                    "根目录".to_string()
+                                    crate::i18n::tr("根目录").to_string()
                                 } else {
                                     group.folder.clone()
                                 };
@@ -11309,7 +11490,7 @@ impl ShellView {
             return div()
                 .text_size(px(theme::TYPE_BODY))
                 .text_color(rgb(self.palette.text_tertiary))
-                .child("未识别到文字")
+                .child(crate::i18n::tr("未识别到文字"))
                 .into_any_element();
         }
         div()
@@ -11396,13 +11577,13 @@ impl ShellView {
                     .font_family(theme::FONT_MONO)
                     .text_color(rgb(self.palette.text_tertiary))
                     .child(if hist.approximate {
-                        format!(
+                        crate::fmt!(
                             "抽样 {} 像素 · 峰值 {:.1} MB",
                             hist.sampled_pixels,
                             hist.peak_bytes as f64 / (1024.0 * 1024.0)
                         )
                     } else {
-                        format!(
+                        crate::fmt!(
                             "{} 像素 · 峰值 {:.1} MB",
                             hist.sampled_pixels,
                             hist.peak_bytes as f64 / (1024.0 * 1024.0)
@@ -11737,20 +11918,25 @@ fn titlebar_layout(viewport_w: f32) -> TitlebarLayout {
 
 fn ocr_install_copy_label(copied_at: Option<Instant>, now: Instant) -> &'static str {
     match copied_at {
-        Some(at) if now.saturating_duration_since(at) < Duration::from_secs(3) => "已复制构建命令",
-        _ => "复制构建命令",
+        Some(at) if now.saturating_duration_since(at) < Duration::from_secs(3) => {
+            crate::i18n::tr("已复制构建命令")
+        }
+        _ => crate::i18n::tr("复制构建命令"),
     }
 }
 
 fn ocr_error_display(message: &str) -> String {
     if message.contains("quarantined") {
-        "本地 OCR 插件已隔离（连续崩溃），在终端运行 `peekaboo pack reset ocr` 后点「刷新」重试。"
+        crate::i18n::tr("本地 OCR 插件已隔离（连续崩溃），在终端运行 `peekaboo pack reset ocr` 后点「刷新」重试。")
             .to_string()
     } else if message.contains("not installed") {
-        "本地 OCR 插件未安装，暂时无法提取文字。可在下方「本地插件」页复制构建命令安装。"
-            .to_string()
+        crate::i18n::tr(
+            "本地 OCR 插件未安装，暂时无法提取文字。可在下方「本地插件」页复制构建命令安装。",
+        )
+        .to_string()
     } else if message.contains("missing or not executable") {
-        "本地 OCR 插件文件缺失或不可执行，请在「本地插件」页点击「刷新」重新检查。".to_string()
+        crate::i18n::tr("本地 OCR 插件文件缺失或不可执行，请在「本地插件」页点击「刷新」重新检查。")
+            .to_string()
     } else {
         message.to_string()
     }
@@ -11759,17 +11945,22 @@ fn ocr_error_display(message: &str) -> String {
 /// User-facing guidance for local retouch failures (PLUG-03).
 fn retouch_error_display(message: &str) -> String {
     if message.contains("quarantined") {
-        "本地 AI 修复插件已隔离（连续崩溃），可运行 `peekaboo pack reset retouch` 后重试。"
-            .to_string()
+        crate::i18n::tr(
+            "本地 AI 修复插件已隔离（连续崩溃），可运行 `peekaboo pack reset retouch` 后重试。",
+        )
+        .to_string()
     } else if message.contains("is not installed") {
-        "未配置本地 AI 修复后端。设置 PEEKABOO_RETOUCH_BIN 指向本地可执行文件即可使用，不联网、不下载模型。"
+        crate::i18n::tr("未配置本地 AI 修复后端。设置 PEEKABOO_RETOUCH_BIN 指向本地可执行文件即可使用，不联网、不下载模型。")
             .to_string()
     } else if message.contains("missing or not executable") {
-        "本地 AI 修复后端不存在或不可执行，请检查 PEEKABOO_RETOUCH_BIN 路径后重试。".to_string()
+        crate::i18n::tr(
+            "本地 AI 修复后端不存在或不可执行，请检查 PEEKABOO_RETOUCH_BIN 路径后重试。",
+        )
+        .to_string()
     } else if message.contains("timed out") {
-        "本地 AI 修复超时，已终止后端进程；原图和画布未改动。".to_string()
+        crate::i18n::tr("本地 AI 修复超时，已终止后端进程；原图和画布未改动。").to_string()
     } else if message.contains("cancelled") {
-        "已取消本地 AI 修复；原图和画布未改动。".to_string()
+        crate::i18n::tr("已取消本地 AI 修复；原图和画布未改动。").to_string()
     } else {
         message.to_string()
     }
@@ -11778,17 +11969,20 @@ fn retouch_error_display(message: &str) -> String {
 /// User-facing guidance for local chat-edit failures (PLUG-04).
 fn agent_error_display(message: &str) -> String {
     if message.contains("quarantined") {
-        "本地 AI 对话插件已隔离（连续崩溃），可运行 `peekaboo pack reset agent` 后重试。"
-            .to_string()
+        crate::i18n::tr(
+            "本地 AI 对话插件已隔离（连续崩溃），可运行 `peekaboo pack reset agent` 后重试。",
+        )
+        .to_string()
     } else if message.contains("is not installed") {
-        "未配置本地 AI 对话后端。设置 PEEKABOO_AGENT_BIN 指向本地模型可执行文件即可使用，不联网、不下载模型。"
+        crate::i18n::tr("未配置本地 AI 对话后端。设置 PEEKABOO_AGENT_BIN 指向本地模型可执行文件即可使用，不联网、不下载模型。")
             .to_string()
     } else if message.contains("missing or not executable") {
-        "本地 AI 对话后端不存在或不可执行，请检查 PEEKABOO_AGENT_BIN 路径后重试。".to_string()
+        crate::i18n::tr("本地 AI 对话后端不存在或不可执行，请检查 PEEKABOO_AGENT_BIN 路径后重试。")
+            .to_string()
     } else if message.contains("timed out") {
-        "本地 AI 对话规划超时，已终止后端进程；画布未改动。".to_string()
+        crate::i18n::tr("本地 AI 对话规划超时，已终止后端进程；画布未改动。").to_string()
     } else if message.contains("cancelled") {
-        "已取消本地 AI 对话规划；画布未改动。".to_string()
+        crate::i18n::tr("已取消本地 AI 对话规划；画布未改动。").to_string()
     } else {
         message.to_string()
     }
@@ -11797,17 +11991,22 @@ fn agent_error_display(message: &str) -> String {
 /// User-facing guidance for local background removal failures (M4-03).
 fn bgremove_error_display(message: &str) -> String {
     if message.contains("quarantined") {
-        "本地去除背景插件已隔离（连续崩溃），可运行 `peekaboo pack reset bgremove` 后重试。"
-            .to_string()
+        crate::i18n::tr(
+            "本地去除背景插件已隔离（连续崩溃），可运行 `peekaboo pack reset bgremove` 后重试。",
+        )
+        .to_string()
     } else if message.contains("is not installed") {
-        "未配置本地去除背景后端。运行 `bash packs/bgremove-rembg/build.sh`（rembg U2-Net，全平台）或 `bash packs/bgremove/build.sh`（macOS），或设置 PEEKABOO_BGREMOVE_BIN，不联网、不下载模型。"
+        crate::i18n::tr("未配置本地去除背景后端。运行 `bash packs/bgremove-rembg/build.sh`（rembg U2-Net，全平台）或 `bash packs/bgremove/build.sh`（macOS），或设置 PEEKABOO_BGREMOVE_BIN，不联网、不下载模型。")
             .to_string()
     } else if message.contains("missing or not executable") {
-        "本地去除背景后端不存在或不可执行，请检查 PEEKABOO_BGREMOVE_BIN 路径后重试。".to_string()
+        crate::i18n::tr(
+            "本地去除背景后端不存在或不可执行，请检查 PEEKABOO_BGREMOVE_BIN 路径后重试。",
+        )
+        .to_string()
     } else if message.contains("timed out") {
-        "本地去除背景超时，已终止后端进程；原图和画布未改动。".to_string()
+        crate::i18n::tr("本地去除背景超时，已终止后端进程；原图和画布未改动。").to_string()
     } else if message.contains("cancelled") {
-        "已取消本地去除背景；原图和画布未改动。".to_string()
+        crate::i18n::tr("已取消本地去除背景；原图和画布未改动。").to_string()
     } else {
         message.to_string()
     }
@@ -11816,17 +12015,22 @@ fn bgremove_error_display(message: &str) -> String {
 /// User-facing guidance for local enhancement failures (M4-02).
 fn upscale_error_display(message: &str) -> String {
     if message.contains("quarantined") {
-        "本地放大/降噪插件已隔离（连续崩溃），可运行 `peekaboo pack reset upscale` 后重试。"
-            .to_string()
+        crate::i18n::tr(
+            "本地放大/降噪插件已隔离（连续崩溃），可运行 `peekaboo pack reset upscale` 后重试。",
+        )
+        .to_string()
     } else if message.contains("is not installed") {
-        "未配置本地放大/降噪后端。运行 `bash packs/upscale/build.sh` 或设置 PEEKABOO_UPSCALE_BIN，不联网、不下载模型。"
+        crate::i18n::tr("未配置本地放大/降噪后端。运行 `bash packs/upscale/build.sh` 或设置 PEEKABOO_UPSCALE_BIN，不联网、不下载模型。")
             .to_string()
     } else if message.contains("missing or not executable") {
-        "本地放大/降噪后端不存在或不可执行，请检查 PEEKABOO_UPSCALE_BIN 路径后重试。".to_string()
+        crate::i18n::tr(
+            "本地放大/降噪后端不存在或不可执行，请检查 PEEKABOO_UPSCALE_BIN 路径后重试。",
+        )
+        .to_string()
     } else if message.contains("timed out") {
-        "本地放大/降噪超时，已终止后端进程；原图和画布未改动。".to_string()
+        crate::i18n::tr("本地放大/降噪超时，已终止后端进程；原图和画布未改动。").to_string()
     } else if message.contains("cancelled") {
-        "已取消本地放大/降噪；原图和画布未改动。".to_string()
+        crate::i18n::tr("已取消本地放大/降噪；原图和画布未改动。").to_string()
     } else {
         message.to_string()
     }
@@ -11941,22 +12145,28 @@ fn scan_explanation(
     has_folder: bool,
 ) -> (String, Option<(String, ScanScope)>) {
     if !has_folder {
-        return ("打开文件夹后，这里会显示其中的图片".to_string(), None);
+        return (
+            crate::i18n::tr("打开文件夹后，这里会显示其中的图片").to_string(),
+            None,
+        );
     }
-    let mut parts = vec!["此文件夹没有支持的图片".to_string()];
+    let mut parts = vec![crate::i18n::tr("此文件夹没有支持的图片").to_string()];
     let mut action = None;
     if scope == ScanScope::Folder && stats.subfolders > 0 {
-        parts.push(format!("另有 {} 个子文件夹未扫描", stats.subfolders));
-        action = Some(("包含子文件夹".to_string(), ScanScope::Recursive));
+        parts.push(crate::fmt!("另有 {} 个子文件夹未扫描", stats.subfolders));
+        action = Some((
+            crate::i18n::tr("包含子文件夹").to_string(),
+            ScanScope::Recursive,
+        ));
     }
     if stats.skipped_unsupported > 0 {
-        parts.push(format!(
+        parts.push(crate::fmt!(
             "{} 个文件因格式不支持未显示",
             stats.skipped_unsupported
         ));
     }
     if stats.unreadable_dirs > 0 {
-        parts.push(format!("{} 个目录无法读取", stats.unreadable_dirs));
+        parts.push(crate::fmt!("{} 个目录无法读取", stats.unreadable_dirs));
     }
     (parts.join(" · "), action)
 }
@@ -12018,13 +12228,13 @@ mod tests {
         let window_menu_title = if cfg!(target_os = "macos") {
             "Window"
         } else {
-            "窗口"
+            crate::i18n::tr("窗口")
         };
         assert!(menus.iter().any(|m| m.name.as_ref() == window_menu_title));
         assert!(menus.iter().all(|m| !m.items.is_empty()));
         assert!(menus[0].items.iter().any(|item| matches!(
             item,
-            MenuItem::Action { name, .. } if name.as_ref() == "设置…"
+            MenuItem::Action { name, .. } if name.as_ref() == crate::i18n::tr("设置…")
         )));
         let bindings = menu_key_bindings();
         // KeyBinding::new panics on malformed syntax, so reaching here validates them all.
@@ -12048,7 +12258,7 @@ mod tests {
         assert!(bindings.len() >= 20);
         assert!(menus[4].items.iter().any(|item| matches!(
             item,
-            MenuItem::Action { name, .. } if name.as_ref() == "简洁工作区"
+            MenuItem::Action { name, .. } if name.as_ref() == crate::i18n::tr("简洁工作区")
         )));
     }
 
@@ -12084,14 +12294,17 @@ mod tests {
     #[test]
     fn ocr_plugin_copy_feedback_and_error_messages_are_user_friendly() {
         let now = Instant::now();
-        assert_eq!(ocr_install_copy_label(None, now), "复制构建命令");
+        assert_eq!(
+            ocr_install_copy_label(None, now),
+            crate::i18n::tr("复制构建命令")
+        );
         assert_eq!(
             ocr_install_copy_label(Some(now), now + Duration::from_millis(2900)),
-            "已复制构建命令"
+            crate::i18n::tr("已复制构建命令")
         );
         assert_eq!(
             ocr_install_copy_label(Some(now), now + Duration::from_secs(3)),
-            "复制构建命令"
+            crate::i18n::tr("复制构建命令")
         );
 
         let missing = plugins::run_ocr_with_binary(
@@ -12102,11 +12315,16 @@ mod tests {
         )
         .unwrap_err();
         assert!(missing.contains("not installed"));
-        assert!(ocr_error_display(&missing).contains("本地 OCR 插件未安装"));
-        assert!(
-            ocr_error_display("OCR pack 'ocr' binary 'x' is missing or not executable")
-                .contains("重新检查")
-        );
+        assert!(crate::i18n::contains_any(
+            &ocr_error_display(&missing),
+            "本地 OCR 插件未安装",
+            "local OCR pack is not installed"
+        ));
+        assert!(crate::i18n::contains_any(
+            &ocr_error_display("OCR pack 'ocr' binary 'x' is missing or not executable"),
+            "重新检查",
+            "Refresh"
+        ));
         assert_eq!(ocr_error_display("timeout after 10s"), "timeout after 10s");
     }
 
@@ -12118,17 +12336,20 @@ mod tests {
         assert_eq!(RetouchMode::ALL.len(), 3);
         assert!(!RetouchMode::Erase.default_prompt().is_empty());
 
-        assert!(
-            retouch_error_display("local retouch backend 'retouch' is not installed")
-                .contains("不联网")
-        );
+        assert!(crate::i18n::contains_any(
+            &retouch_error_display("local retouch backend 'retouch' is not installed"),
+            "不联网",
+            "no network"
+        ));
         assert!(
             retouch_error_display("retouch quarantined: crashed 3 times")
                 .contains("pack reset retouch")
         );
-        assert!(
-            retouch_error_display("retouch timed out after 180000 ms").contains("原图和画布未改动")
-        );
+        assert!(crate::i18n::contains_any(
+            &retouch_error_display("retouch timed out after 180000 ms"),
+            "原图和画布未改动",
+            "unchanged"
+        ));
         assert_eq!(
             retouch_error_display("custom backend error"),
             "custom backend error"
@@ -12137,13 +12358,19 @@ mod tests {
 
     #[test]
     fn agent_error_display_is_user_friendly() {
-        assert!(
-            agent_error_display("local agent backend 'agent' is not installed").contains("不联网")
-        );
+        assert!(crate::i18n::contains_any(
+            &agent_error_display("local agent backend 'agent' is not installed"),
+            "不联网",
+            "no network"
+        ));
         assert!(
             agent_error_display("agent quarantined: crashed 3 times").contains("pack reset agent")
         );
-        assert!(agent_error_display("agent timed out after 120000 ms").contains("画布未改动"));
+        assert!(crate::i18n::contains_any(
+            &agent_error_display("agent timed out after 120000 ms"),
+            "画布未改动",
+            "unchanged"
+        ));
         assert_eq!(
             agent_error_display("invalid edit plan: bad op"),
             "invalid edit plan: bad op"
@@ -12160,10 +12387,11 @@ mod tests {
             bgremove_error_display("bgremove quarantined: crashed 3 times")
                 .contains("pack reset bgremove")
         );
-        assert!(
-            bgremove_error_display("background removal timed out after 180000 ms")
-                .contains("原图和画布未改动")
-        );
+        assert!(crate::i18n::contains_any(
+            &bgremove_error_display("background removal timed out after 180000 ms"),
+            "原图和画布未改动",
+            "unchanged"
+        ));
         assert_eq!(
             bgremove_error_display("custom backend error"),
             "custom backend error"
@@ -12180,10 +12408,11 @@ mod tests {
             upscale_error_display("upscale quarantined: crashed 3 times")
                 .contains("pack reset upscale")
         );
-        assert!(
-            upscale_error_display("enhancement timed out after 180000 ms")
-                .contains("原图和画布未改动")
-        );
+        assert!(crate::i18n::contains_any(
+            &upscale_error_display("enhancement timed out after 180000 ms"),
+            "原图和画布未改动",
+            "unchanged"
+        ));
         assert_eq!(
             upscale_error_display("custom backend error"),
             "custom backend error"
@@ -12271,12 +12500,24 @@ mod tests {
             unreadable_dirs: 1,
         };
         let (text, action) = scan_explanation(ScanScope::Folder, stats, true);
-        assert!(text.contains("另有 3 个子文件夹未扫描"), "{text}");
-        assert!(text.contains("2 个文件因格式不支持未显示"), "{text}");
-        assert!(text.contains("1 个目录无法读取"), "{text}");
+        assert!(
+            text.contains(&crate::fmt!("另有 {} 个子文件夹未扫描", 3)),
+            "{text}"
+        );
+        assert!(
+            text.contains(&crate::fmt!("{} 个文件因格式不支持未显示", 2)),
+            "{text}"
+        );
+        assert!(
+            text.contains(&crate::fmt!("{} 个目录无法读取", 1)),
+            "{text}"
+        );
         assert_eq!(
             action,
-            Some(("包含子文件夹".to_string(), ScanScope::Recursive))
+            Some((
+                crate::i18n::tr("包含子文件夹").to_string(),
+                ScanScope::Recursive
+            ))
         );
 
         let (text, action) = scan_explanation(ScanScope::Recursive, stats, true);
@@ -12284,7 +12525,10 @@ mod tests {
         assert_eq!(action, None);
 
         let (text, action) = scan_explanation(ScanScope::Folder, stats, false);
-        assert!(text.contains("打开文件夹后"), "{text}");
+        assert!(
+            crate::i18n::contains_any(&text, "打开文件夹后", "Open a folder"),
+            "{text}"
+        );
         assert_eq!(action, None);
     }
 
@@ -12311,7 +12555,7 @@ mod tests {
 
         let file_menu = app_menus()
             .into_iter()
-            .find(|menu| menu.name == "文件")
+            .find(|menu| menu.name == crate::i18n::tr("文件"))
             .expect("file menu");
         let labels: Vec<String> = file_menu
             .items
@@ -12322,15 +12566,21 @@ mod tests {
             })
             .collect();
         assert!(
-            labels.iter().any(|label| label.contains("打印…")),
+            labels
+                .iter()
+                .any(|label| label.contains(crate::i18n::tr("打印…"))),
             "{labels:?}"
         );
         assert!(
-            labels.iter().any(|label| label.contains("按实际大小打印…")),
+            labels
+                .iter()
+                .any(|label| label.contains(crate::i18n::tr("按实际大小打印…"))),
             "{labels:?}"
         );
         assert!(
-            labels.iter().any(|label| label.contains("打印布局…")),
+            labels
+                .iter()
+                .any(|label| label.contains(crate::i18n::tr("打印布局…"))),
             "{labels:?}"
         );
     }

@@ -3925,7 +3925,9 @@ title = "GUI interface language layer: extract hardcoded zh strings, ship EN/ZH"
 milestone = "M2"
 area = "app"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
 source = "Human-use review 2027-01-01; blocking for global promotion (GEO-05 audiences)"
 acceptance = [
   "User-facing strings in crates/peekaboo-app are extracted into a resource layer (no literals in widget code, enforced like the theme-token check)",

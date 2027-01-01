@@ -23,6 +23,7 @@ mod control;
 mod display_color;
 mod edit_export;
 mod frame_coalesce;
+mod i18n;
 mod macos_imageio;
 mod macos_print;
 mod neighbour_prefetch;
@@ -664,6 +665,33 @@ mod tests {
         assert!(focus_geom.0 >= 2.0 && focus_geom.1 >= 2.0);
         let disabled_opacity = theme::DISABLED_OPACITY;
         assert!((0.0..1.0).contains(&disabled_opacity));
+    }
+
+    #[test]
+    fn both_locales_longest_strings_fit_design_token_layouts() {
+        // UXH-04: the settings content column is SETTINGS_SIZE_W - SETTINGS_NAV_WIDTH
+        // (580 px). At the body font token it fits >= 40 characters per line; detail
+        // copy wraps to at most 6 lines, and short menu/label strings stay on one line.
+        let content_px = theme::SETTINGS_SIZE_W - theme::SETTINGS_NAV_WIDTH;
+        let chars_per_line = (content_px / theme::TYPE_BODY) as usize;
+        assert!(chars_per_line >= 40, "content column too narrow");
+        let max_wrapped = chars_per_line * 6;
+        for (zh, en) in crate::i18n::CATALOG {
+            assert!(zh.chars().count() <= max_wrapped, "zh overflow: {zh}");
+            assert!(en.chars().count() <= max_wrapped, "en overflow: {en}");
+            if zh.chars().count() <= 10 {
+                assert!(
+                    en.chars().count() <= 48,
+                    "single-line label overflow: {zh} -> {en}"
+                );
+            }
+        }
+        // Design-token contrast floors hold for both palettes; locale selection
+        // never alters palette tokens.
+        for palette in [theme::PALETTE_DARK, theme::PALETTE_LIGHT] {
+            assert!(contrast_ratio(palette.text_secondary, palette.bg_panel) >= 4.5);
+            assert!(contrast_ratio(palette.text_primary, palette.bg_panel) >= 4.5);
+        }
     }
 
     #[test]

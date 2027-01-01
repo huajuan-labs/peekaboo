@@ -152,11 +152,14 @@ pub fn build_pdf(
 ) -> Result<Vec<u8>, String> {
     let pixels = u64::from(width) * u64::from(height);
     if width == 0 || height == 0 || pixels > MAX_PRINT_PIXELS {
-        return Err(format!("打印图像尺寸超出 {MAX_PRINT_PIXELS} 像素上限"));
+        return Err(crate::fmt!(
+            "打印图像尺寸超出 {MAX_PRINT_PIXELS} 像素上限",
+            MAX_PRINT_PIXELS = MAX_PRINT_PIXELS
+        ));
     }
     let expected = (pixels as usize) * 3;
     if rgb.len() != expected {
-        return Err("打印图像 RGB 像素不足".to_string());
+        return Err(crate::i18n::tr("打印图像 RGB 像素不足").to_string());
     }
     let copies = options.copies.clamp(1, 99);
     let layout = layout(options, width, height);
@@ -166,10 +169,10 @@ pub fn build_pdf(
     let mut compressed = ZlibEncoder::new(Vec::new(), Compression::fast());
     compressed
         .write_all(rgb)
-        .map_err(|err| format!("无法压缩打印图像：{err}"))?;
+        .map_err(|err| crate::fmt!("无法压缩打印图像：{err}", err = err))?;
     let image_stream = compressed
         .finish()
-        .map_err(|err| format!("无法完成打印图像压缩：{err}"))?;
+        .map_err(|err| crate::fmt!("无法完成打印图像压缩：{err}", err = err))?;
 
     // Object numbering: 1 catalog, 2 pages, 3..(3+copies) page objects,
     // then image XObject and content stream shared by every page.
@@ -246,7 +249,7 @@ pub fn build_pdf(
     );
 
     if out.len() > MAX_PDF_BYTES {
-        return Err("打印 PDF 超过 64 MiB 上限".to_string());
+        return Err(crate::i18n::tr("打印 PDF 超过 64 MiB 上限").to_string());
     }
     let xref_offset = out.len();
     out.extend_from_slice(format!("xref\n0 {}\n", total_objects + 1).as_bytes());
@@ -266,15 +269,19 @@ pub fn build_pdf(
 
 /// Load a read-only image path as bounded RGB8 samples for PDF printing.
 pub fn load_rgb_for_print(path: &std::path::Path) -> Result<(Vec<u8>, u32, u32), String> {
-    let reader =
-        image::ImageReader::open(path).map_err(|err| format!("无法读取打印图像：{err}"))?;
+    let reader = image::ImageReader::open(path)
+        .map_err(|err| crate::fmt!("无法读取打印图像：{err}", err = err))?;
     let (width, height) = reader
         .into_dimensions()
-        .map_err(|err| format!("无法读取打印图像尺寸：{err}"))?;
+        .map_err(|err| crate::fmt!("无法读取打印图像尺寸：{err}", err = err))?;
     if u64::from(width) * u64::from(height) > MAX_PRINT_PIXELS {
-        return Err(format!("打印图像超出 {MAX_PRINT_PIXELS} 像素上限"));
+        return Err(crate::fmt!(
+            "打印图像超出 {MAX_PRINT_PIXELS} 像素上限",
+            MAX_PRINT_PIXELS = MAX_PRINT_PIXELS
+        ));
     }
-    let decoded = image::open(path).map_err(|err| format!("无法解码打印图像：{err}"))?;
+    let decoded =
+        image::open(path).map_err(|err| crate::fmt!("无法解码打印图像：{err}", err = err))?;
     let rgb = decoded.to_rgb8();
     Ok((rgb.into_raw(), width, height))
 }

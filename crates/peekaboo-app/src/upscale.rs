@@ -51,9 +51,9 @@ impl UpscaleMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Denoise => "降噪",
-            Self::Upscale { .. } => "放大",
-            Self::Deblur => "去模糊",
+            Self::Denoise => crate::i18n::tr("降噪"),
+            Self::Upscale { .. } => crate::i18n::tr("放大"),
+            Self::Deblur => crate::i18n::tr("去模糊"),
         }
     }
 

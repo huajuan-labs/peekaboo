@@ -48,9 +48,9 @@ impl BackgroundFill {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Transparent => "透明",
-            Self::White => "白底",
-            Self::Black => "黑底",
+            Self::Transparent => crate::i18n::tr("透明"),
+            Self::White => crate::i18n::tr("白底"),
+            Self::Black => crate::i18n::tr("黑底"),
         }
     }
 

@@ -60,18 +60,25 @@ impl PlanAction {
     /// Short Chinese label for the sidebar preview.
     pub fn label(&self) -> String {
         match self {
-            Self::Core(EditOp::Crop { .. }) => "裁剪".to_string(),
+            Self::Core(EditOp::Crop { .. }) => crate::i18n::tr("裁剪").to_string(),
             Self::Core(EditOp::Adjust {
                 brightness,
                 contrast,
                 grayscale,
-            }) => format!("调整（亮度 {brightness} / 对比 {contrast} / 灰度 {grayscale}）"),
-            Self::Core(EditOp::Mosaic { block, .. }) => format!("马赛克（{block}px）"),
-            Self::Core(EditOp::Redact { color, .. }) => format!(
+            }) => crate::fmt!(
+                "调整（亮度 {brightness} / 对比 {contrast} / 灰度 {grayscale}）",
+                brightness = brightness,
+                contrast = contrast,
+                grayscale = grayscale
+            ),
+            Self::Core(EditOp::Mosaic { block, .. }) => {
+                crate::fmt!("马赛克（{block}px）", block = block)
+            }
+            Self::Core(EditOp::Redact { color, .. }) => crate::fmt!(
                 "遮挡（{}）",
                 match color {
-                    RedactColor::Black => "黑色",
-                    RedactColor::White => "白色",
+                    RedactColor::Black => crate::i18n::tr("黑色"),
+                    RedactColor::White => crate::i18n::tr("白色"),
                 }
             ),
             Self::Retouch { mode, .. } => format!("AI {}", mode.label()),
@@ -609,7 +616,7 @@ mod tests {
         let plan = parse_agent_line(line, 100, 100).unwrap();
         assert_eq!(plan.explanation, "crop then blur");
         assert_eq!(plan.actions.len(), 5);
-        assert_eq!(plan.actions[0].label(), "裁剪");
+        assert_eq!(plan.actions[0].label(), crate::i18n::tr("裁剪"));
         assert_eq!(
             plan.actions[4],
             PlanAction::Retouch {

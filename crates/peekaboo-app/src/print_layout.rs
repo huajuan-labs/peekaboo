@@ -61,7 +61,7 @@ impl LayoutPreset {
     ];
 
     /// Stable on-disk token.
-    pub const fn token(self) -> &'static str {
+    pub fn token(self) -> &'static str {
         match self {
             Self::OneUp => "1-up",
             Self::TwoUp => "2-up",
@@ -77,22 +77,22 @@ impl LayoutPreset {
     }
 
     /// Short UI label.
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::OneUp => "1 张 / 页",
-            Self::TwoUp => "2 张 / 页",
-            Self::FourUp => "4 张 / 页",
-            Self::ContactSheet => "3×3 联系表",
+            Self::OneUp => crate::i18n::tr("1 张 / 页"),
+            Self::TwoUp => crate::i18n::tr("2 张 / 页"),
+            Self::FourUp => crate::i18n::tr("4 张 / 页"),
+            Self::ContactSheet => crate::i18n::tr("3×3 联系表"),
         }
     }
 
     /// One-line explanation shown next to the label.
-    pub const fn detail(self) -> &'static str {
+    pub fn detail(self) -> &'static str {
         match self {
-            Self::OneUp => "每页一张，保持原有单图版式",
-            Self::TwoUp => "每页两张并排，横向纸张",
-            Self::FourUp => "每页 2×2 四张，横向纸张",
-            Self::ContactSheet => "每页 3×3 九张缩略图，适合整卷联系表",
+            Self::OneUp => crate::i18n::tr("每页一张，保持原有单图版式"),
+            Self::TwoUp => crate::i18n::tr("每页两张并排，横向纸张"),
+            Self::FourUp => crate::i18n::tr("每页 2×2 四张，横向纸张"),
+            Self::ContactSheet => crate::i18n::tr("每页 3×3 九张缩略图，适合整卷联系表"),
         }
     }
 

@@ -94,7 +94,8 @@ unsafe fn msg_rect(receiver: *const c_void, selector: *const c_void, rect: NSRec
 }
 
 fn nsstring(text: &str) -> Result<*const c_void, String> {
-    let bytes = CString::new(text).map_err(|_| "打印标题包含非法字符".to_string())?;
+    let bytes =
+        CString::new(text).map_err(|_| crate::i18n::tr("打印标题包含非法字符").to_string())?;
     let value = unsafe {
         msg1(
             class(b"NSString\0").cast_const(),
@@ -103,7 +104,7 @@ fn nsstring(text: &str) -> Result<*const c_void, String> {
         )
     };
     if value.is_null() {
-        Err("无法创建打印标题".to_string())
+        Err(crate::i18n::tr("无法创建打印标题").to_string())
     } else {
         Ok(value.cast_const())
     }
@@ -115,7 +116,7 @@ pub fn run_print_panel(req: &PrintRequest<'_>) -> Result<bool, String> {
     let path = req
         .path
         .to_str()
-        .ok_or_else(|| "打印路径不是合法的 UTF-8".to_string())?;
+        .ok_or_else(|| crate::i18n::tr("打印路径不是合法的 UTF-8").to_string())?;
     unsafe {
         let pool = msg0(
             msg0(class(b"NSAutoreleasePool\0").cast_const(), sel(b"alloc\0")).cast_const(),
@@ -146,7 +147,7 @@ fn prepare_print_operation(req: &PrintRequest<'_>, path: &str) -> Result<*mut c_
         )
     };
     if image.is_null() {
-        return Err("无法读取打印图像".to_string());
+        return Err(crate::i18n::tr("无法读取打印图像").to_string());
     }
     unsafe { msg0(image.cast_const(), sel(b"autorelease\0")) };
 
@@ -167,7 +168,7 @@ fn prepare_print_operation(req: &PrintRequest<'_>, path: &str) -> Result<*mut c_
         )
     };
     if view.is_null() {
-        return Err("无法创建打印视图".to_string());
+        return Err(crate::i18n::tr("无法创建打印视图").to_string());
     }
     unsafe {
         msg0(view.cast_const(), sel(b"autorelease\0"));
@@ -184,7 +185,7 @@ fn prepare_print_operation(req: &PrintRequest<'_>, path: &str) -> Result<*mut c_
         msg0(shared.cast_const(), sel(b"copy\0"))
     };
     if info.is_null() {
-        return Err("无法获取打印设置".to_string());
+        return Err(crate::i18n::tr("无法获取打印设置").to_string());
     }
     unsafe { msg0(info.cast_const(), sel(b"autorelease\0")) };
     // NSPrintFitPagination = 1, NSPrintClipPagination = 0.
@@ -214,7 +215,7 @@ fn prepare_print_operation(req: &PrintRequest<'_>, path: &str) -> Result<*mut c_
         )
     };
     if operation.is_null() {
-        return Err("无法创建打印任务".to_string());
+        return Err(crate::i18n::tr("无法创建打印任务").to_string());
     }
     unsafe {
         msg1(
@@ -271,11 +272,11 @@ pub fn run_pdf_print_panel(pdf_path: &Path) -> Result<bool, String> {
 /// smoke-tested without blocking on user interaction.
 fn prepare_pdf_print_operation(pdf_path: &Path) -> Result<*mut c_void, String> {
     if !load_pdfkit() {
-        return Err("PDFKit 不可用".to_string());
+        return Err(crate::i18n::tr("PDFKit 不可用").to_string());
     }
     let path = pdf_path
         .to_str()
-        .ok_or_else(|| "打印文件路径不是合法的 UTF-8".to_string())?;
+        .ok_or_else(|| crate::i18n::tr("打印文件路径不是合法的 UTF-8").to_string())?;
     unsafe {
         let url = msg1(
             class(b"NSURL\0").cast_const(),
@@ -283,7 +284,7 @@ fn prepare_pdf_print_operation(pdf_path: &Path) -> Result<*mut c_void, String> {
             nsstring(path)?,
         );
         if url.is_null() {
-            return Err("无法创建打印文件 URL".to_string());
+            return Err(crate::i18n::tr("无法创建打印文件 URL").to_string());
         }
         let document = msg1(
             msg0(class(b"PDFDocument\0").cast_const(), sel(b"alloc\0")).cast_const(),
@@ -291,7 +292,7 @@ fn prepare_pdf_print_operation(pdf_path: &Path) -> Result<*mut c_void, String> {
             url.cast_const(),
         );
         if document.is_null() {
-            return Err("无法读取打印布局 PDF".to_string());
+            return Err(crate::i18n::tr("无法读取打印布局 PDF").to_string());
         }
         msg0(document.cast_const(), sel(b"autorelease\0"));
 
@@ -304,7 +305,7 @@ fn prepare_pdf_print_operation(pdf_path: &Path) -> Result<*mut c_void, String> {
             sel(b"copy\0"),
         );
         if info.is_null() {
-            return Err("无法获取打印设置".to_string());
+            return Err(crate::i18n::tr("无法获取打印设置").to_string());
         }
         msg0(info.cast_const(), sel(b"autorelease\0"));
 
@@ -320,12 +321,12 @@ fn prepare_pdf_print_operation(pdf_path: &Path) -> Result<*mut c_void, String> {
             0u8,
         );
         if operation.is_null() {
-            return Err("无法创建打印任务".to_string());
+            return Err(crate::i18n::tr("无法创建打印任务").to_string());
         }
         msg1(
             operation.cast_const(),
             sel(b"setJobTitle:\0"),
-            nsstring("Peekaboo 布局打印")?,
+            nsstring(crate::i18n::tr("Peekaboo 布局打印"))?,
         );
         Ok(operation)
     }
