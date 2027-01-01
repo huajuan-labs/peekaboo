@@ -3516,7 +3516,7 @@ title = "strip_metadata option on write paths"
 milestone = "M2"
 area = "core"
 priority = "P1"
-status = "in_progress"
+status = "done"
 session = "user@cubebox-"
 claimed_at = "2027-01-01"
 verified_at = "2027-01-01"
@@ -3528,6 +3528,7 @@ acceptance = [
   "Batch receipts record whether metadata was stripped",
 ]
 verify = ["cargo test -p peekaboo-core", "cargo test -p peekaboo-cli", "python3 dev-loop/dev_loop.py lint"]
+commit = "6b479b1"
 
 [[requirement]]
 id = "AGENT-08"
