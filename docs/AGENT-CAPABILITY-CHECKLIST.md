@@ -60,7 +60,7 @@ Peekaboo 的现有设计几乎完整覆盖了「看图/定位」的程序化侧�
 | 程序化校验 | 改完无法证明改对 | `compare_images`、`measure_diff`、`histogram`、`measure_stats`、Image Info Schema v1 一致性测试 | ✅ 已覆盖 | — |
 | 编辑前视觉确认 | 自然语言→像素定位偏差不该直接落盘 | MCP `batch` 无 dry-run（权限由宿主授予），CLI 有 dry-run | ⚠️ 部分覆盖 | AGENT-03 |
 | 编辑后视觉回看 | 改完模型看不到结果，闭环断在第三步 | 无 image content 回传，需落盘再读 | ❌ 关键缺口 | **AGENT-01 (P0)** |
-| 目录变更感知 | 等待外部工具产出新图的截图管道 | `watch` 仅发出"新文件"事件 | ⚠️ 事件类型窄 | **AGENT-08 (P1)** |
+| 目录变更感知 | 等待外部工具产出新图的截图管道 | `watch` 发出 `event_type: created/modified/deleted`、`event_id`、`timestamp`，保持 `event: "image"` 向后兼容 | ✅ 已覆盖 | ~~AGENT-08~~ |
 | 长任务进度 | 大批量处理无中间反馈 | 协议 `2024-11-05`、仅 tools，无 resources/prompts/progress | ⚠️ P2 | **AGENT-10 (P2)** |
 
 ---

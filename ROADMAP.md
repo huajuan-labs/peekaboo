@@ -155,7 +155,7 @@ Multimodal agent perception / grounding / editing / verification gaps, with acce
 - [x] P1: `AGENT-05` annotation
 - [x] P1: `AGENT-06` perceptual hash dedup
 - [x] P1: `AGENT-07` strip_metadata
-- [ ] P1: `AGENT-08` typed watch events
+- [x] P1: `AGENT-08` typed watch events
 - [ ] P2: `AGENT-09` WebP/AVIF output + animated frames, `AGENT-10` MCP progress/resources, `AGENT-11` Linux OCR bridge
 
 ## Agent editing architecture (2027-01-01)

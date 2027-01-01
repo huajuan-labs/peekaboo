@@ -248,10 +248,27 @@ after each event. No background threads, child processes or daemons: on SIGINT/S
 `--max-events` / `--timeout` is reached the process exits cleanly with code 0.
 
 - On startup emits `{"event":"ready","dir":…,"existing":N,"schema_version":1}` with the current
-  image count, then `{"event":"image","image":{…ImageInfo…},"schema_version":1}` for each new image.
+  image count, then emits `image` events carrying typed metadata (AGENT-08):
+
+  ```json
+  {"event":"image","event_type":"created","event_id":"9f2c…-000001","timestamp":"2027-01-01T02:30:00.123Z","timestamp_ms":1798763400123,"image":{"path":"…","format":"png","width":16,"height":12,"color_type":"Rgb8","bytes":123},"schema_version":1}
+  ```
+
+- **Typed fields and backward compatibility.** `event_type` is `"created"`, `"modified"` or
+  `"deleted"` (computed by diffing `(size, mtime_ns)` fingerprints against the previous snapshot).
+  `event_id` is a stream-unique deterministic string `<fnv1a64(path) hex>-<sequence:06>`.
+  `timestamp` is RFC 3339 UTC and `timestamp_ms` is Unix epoch milliseconds. `event` stays `"image"`,
+  `image` stays the header-only `ImageInfo` object (last known header info for `deleted` events, no
+  pixel decode), and `schema_version` stays `1`: existing consumers that match `event == "image"`
+  and ignore extra fields are unaffected.
+- **Polling cost.** Files whose `(size, mtime_ns)` fingerprint is unchanged are never reopened or
+  re-inspected — only a directory-entry metadata stat is read. Files whose header is still being
+  written are retried on the next tick rather than producing a false `deleted` event. The loop sleeps
+  between ticks (never past the remaining `--timeout` budget) and runs in the foreground with no
+  threads, daemons or child processes.
 - `--interval MS` — poll interval, default `500` ms (minimum 10 ms).
-- `--once` — skip the baseline, emit current images as `image` events and exit.
-- `--max-events N` — exit after emitting `N` `image` events.
+- `--once` — skip the baseline, emit current images as `event_type: "created"` `image` events and exit.
+- `--max-events N` — exit after emitting `N` `image` events of any `event_type`.
 - `--timeout MS` — exit after `MS` milliseconds.
 
 ### `peekaboo scan <ROOT>... [--layers l0,l1,l2] [--include PATTERN]... [--exclude PATTERN]... [--no-default-excludes] [--no-recursive] [--threads N] [--queue-capacity N] [--thumb-workers N] [--thumb-size N] [--profile lean|default|roomy] [--pretty]`

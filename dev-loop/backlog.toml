@@ -3536,7 +3536,11 @@ title = "Typed watch events (created / modified / deleted)"
 milestone = "M2"
 area = "cli"
 priority = "P1"
-status = "open"
+status = "in_progress"
+session = "user@cubebox-"
+claimed_at = "2027-01-01"
+verified_at = "2027-01-01"
+verified_head = "367fb27"
 source = "docs/AGENT-CAPABILITY-CHECKLIST.md §1 (验证)"
 acceptance = [
   "peekaboo watch emits event_type (created/modified/deleted) plus a stable event_id and timestamp while keeping header-only metadata",

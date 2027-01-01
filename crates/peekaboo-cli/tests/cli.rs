@@ -407,6 +407,91 @@ fn cli_watch_emits_json_events_and_exits_cleanly() {
 }
 
 #[test]
+fn cli_watch_emits_typed_created_modified_deleted_events_compatibly() {
+    let dir = std::env::temp_dir().join(format!("peekaboo-cli-watch-typed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_peekaboo");
+
+    use std::io::{BufRead, BufReader};
+    let mut child = Command::new(bin)
+        .args([
+            "watch",
+            dir.to_str().unwrap(),
+            "--interval",
+            "30",
+            "--max-events",
+            "3",
+            "--timeout",
+            "15000",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let read_image_ev = |reader: &mut BufReader<std::process::ChildStdout>| {
+        loop {
+            let mut l = String::new();
+            let n = reader.read_line(&mut l).unwrap();
+            assert!(n > 0, "watch exited early");
+            let v: Value = serde_json::from_str(l.trim()).unwrap();
+            if v["event"] == "image" {
+                break v;
+            }
+        }
+    };
+
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let ready: Value = serde_json::from_str(line.trim()).unwrap();
+    assert_eq!(ready["event"], "ready");
+    assert_eq!(ready["existing"], 0);
+
+    // 1) created
+    let watched = dir.join("live.png");
+    image::RgbImage::from_pixel(16, 12, image::Rgb([1, 2, 3]))
+        .save(&watched)
+        .unwrap();
+    let created = read_image_ev(&mut reader);
+    // 2) modified (different dimensions -> different size + mtime)
+    image::RgbImage::from_pixel(40, 30, image::Rgb([5, 6, 7]))
+        .save(&watched)
+        .unwrap();
+    let modified = read_image_ev(&mut reader);
+    // 3) deleted
+    std::fs::remove_file(&watched).unwrap();
+    let deleted = read_image_ev(&mut reader);
+
+    drop(reader);
+    assert!(child.wait().unwrap().success());
+
+    for (ev, expected_type) in [
+        (&created, "created"),
+        (&modified, "modified"),
+        (&deleted, "deleted"),
+    ] {
+        assert_eq!(ev["event"], "image", "legacy consumers key off event=image");
+        assert_eq!(ev["event_type"], expected_type);
+        assert_eq!(ev["schema_version"], 1);
+        assert_eq!(ev["image"]["path"], watched.display().to_string());
+        assert!(ev["timestamp"].as_str().is_some_and(|s| s.ends_with('Z')));
+        assert!(ev["timestamp_ms"].as_u64().unwrap() > 0);
+        let id = ev["event_id"].as_str().unwrap();
+        assert!(id.split('-').count() == 2, "stable formatted id: {id}");
+    }
+    assert_eq!(created["image"]["width"], 16);
+    assert_eq!(modified["image"]["width"], 40);
+    // Deleted event still carries last known header-only metadata.
+    assert_eq!(deleted["image"]["width"], 40);
+    assert_ne!(created["event_id"], modified["event_id"]);
+    assert_ne!(modified["event_id"], deleted["event_id"]);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn cli_batch_dry_run_and_opt_in_execution() {
     let dir = std::env::temp_dir().join(format!("peekaboo-cli-batch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
