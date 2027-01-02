@@ -4055,7 +4055,14 @@ title = "Automated usability walkthrough and visual polish review against fixed 
 milestone = "M2"
 area = "app"
 priority = "P1"
-status = "open"
+status = "done"
+session = "agent-01"
+claimed_at = "2027-01-02"
+verified_at = "2027-01-02"
+verified_head = "ca49c0a"
+done_at = "2027-01-02"
+commit = "ca49c0a"
+notes = "Fully automated offline walkthrough over the fixed task set (5 tasks, 4 structural checks); VIEWING.md capability matrix refreshed to revision 3; print parity triaged as UXH-12, optional human session as POOL-08; no fabricated participant data."
 source = "UX review 2027-01-01; ADR 0005 requires human-facing acceptance, not only cargo test + benchmarks; acceptance scope changed to fully automated on 2027-01-02 by product decision (no human sessions, no fabricated participant data)"
 acceptance = [
   "A fixed task set (open an arbitrary image, find and compare two versions, crop/annotate/redact and export a copy, browse a large folder, print) is documented with target step counts and completion times in docs/ux/task-set.md",
