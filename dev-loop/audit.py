@@ -457,6 +457,12 @@ def check_geo_03() -> None:
     subprocess.run([sys.executable, str(ROOT / "dev-loop" / "geo_check.py")], cwd=ROOT, check=True)
 
 
+def check_geo_01() -> None:
+    """llms.txt / llms-full.txt must be reproducible from the canonical README fact card."""
+    subprocess.run([sys.executable, str(ROOT / "dev-loop" / "gen_llms.py"), "--check"], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, str(ROOT / "dev-loop" / "geo_check.py"), "--with-llms"], cwd=ROOT, check=True)
+
+
 def main() -> None:
     if "--self-test" in sys.argv:
         self_test()
@@ -475,6 +481,7 @@ def main() -> None:
     check_readme_sync()
     check_uxh_04()
     check_geo_03()
+    check_geo_01()
     print("audit OK")
 
 

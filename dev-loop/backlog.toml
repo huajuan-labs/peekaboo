@@ -3801,7 +3801,11 @@ acceptance = [
   "Fact card (name Peekaboo/秒看, version, Apache-2.0, stack, measured numbers) matches README and CHANGELOG exactly; every link returns 200",
   "Files are refreshed on each release; robots.txt does not block them",
 ]
-verify = ["python3 -c \"from pathlib import Path; assert Path('llms.txt').is_file()\"", "python3 dev-loop/dev_loop.py lint"]
+verify = [
+  "python3 dev-loop/gen_llms.py --check",
+  "python3 dev-loop/geo_check.py --with-llms",
+  "python3 dev-loop/dev_loop.py lint",
+]
 
 [[requirement]]
 id = "GEO-02"

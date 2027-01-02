@@ -17,6 +17,7 @@
 - **技术栈：** Rust（edition 2024）、GPUI 查看器外壳、JSON CLI、MCP stdio 服务；无 GC、无运行时、无 WebView、无常驻后台进程
 - **关键实测数字（v0.3.0 基线，macOS M4）：** 二进制 3.80 / 3.46 / 5.75 MiB（`peekaboo` / `peekaboo-mcp` / `peekaboo-gui`），CLI `info` 4.05 MB / 11.67 ms，MCP 往返 3.22 MB / 9.26 ms，空闲 footprint 122.0 MB，50 MP footprint 240.0 MB（侧栏 208.0 MB）；见 [BENCHMARKS.md](docs/BENCHMARKS.md) 与 [v0.3.0.json](docs/benchmarks/v0.3.0.json)。
 - **已知限制：** 空闲窗口、50 MP footprint 与 GUI 二进制体积的未达标项如实保留在 [BENCHMARKS.md](docs/BENCHMARKS.md)，未调低目标；完整 ICC CMM / HDR 与额外格式不在 core 内（HEIC/AVIF/JXL/PSD/SVG/RAW 需显式安装 `codec` pack）。
+<!-- END FACT CARD -->
 
 > 状态：**alpha（pre-1.0）**。JSON CLI 和 MCP stdio 服务现在可用。GPUI 查看器外壳可在 macOS、Windows 与 Linux（X11/Wayland，M1-17）上构建运行，可直接打开 JPEG/PNG 原图——`peekaboo-gui <image.jpg>`，或用 `--cache-dir` 打开预切瓦片目录。当前公开正式版为 **v0.3.0**（发布时 164 条跟踪需求全部完成）；已完成工作见[路线图](ROADMAP.md)，带日期的[设计评审](docs/DESIGN-REVIEW-2026-12-24.md)列出了当时发现的缺口，并逐项对应到 backlog 编号。所有实测数字、回归门槛、框架基线与未达标项统一记录在 [BENCHMARKS.md](docs/BENCHMARKS.md) 及 `docs/benchmarks/` 下的冻结 JSON。
 

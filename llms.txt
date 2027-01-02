@@ -1,0 +1,50 @@
+# Peekaboo (秒看)
+
+> Peekaboo (秒看) is a tiny, clean, agent-native image viewer written in Rust: a JSON CLI, an MCP stdio server and an optional GPUI viewer shell sharing one bounded, offline core. No background daemon, no telemetry, no network without explicit opt-in. Canonical source: https://github.com/huajuan-labs/peekaboo (release v0.3.0, Apache-2.0).
+
+### Fact card
+
+- **Name:** Peekaboo (秒看)
+- **Definition:** A tiny, clean, agent-native image viewer written in Rust.
+- **Current release:** **v0.3.0** — **Apache-2.0** (see [CHANGELOG.md](CHANGELOG.md))
+- **Status:** **alpha (pre-1.0)**; JSON CLI and MCP stdio server usable today, GPUI viewer shell builds and runs on macOS, Windows and Linux (X11/Wayland)
+- **Stack:** Rust (edition 2024), GPUI viewer shell, JSON CLI, MCP stdio server; no GC, no runtime, no WebView, no background daemon
+- **Key measured numbers (v0.3.0 baseline, macOS M4):** binaries 3.80 / 3.46 / 5.75 MiB (`peekaboo` / `peekaboo-mcp` / `peekaboo-gui`), CLI `info` 4.05 MB / 11.67 ms, MCP round-trip 3.22 MB / 9.26 ms, idle footprint 122.0 MB, 50 MP footprint 240.0 MB (sidebar 208.0 MB); see [BENCHMARKS.md](docs/BENCHMARKS.md) and [v0.3.0.json](docs/benchmarks/v0.3.0.json).
+- **Known limitations:** recorded idle-window, 50 MP footprint and GUI binary-size misses are kept unlowered in [BENCHMARKS.md](docs/BENCHMARKS.md); full ICC CMM / HDR and extra codecs are absent from core (opt-in `codec` pack for HEIC/AVIF/JXL/PSD/SVG/RAW).
+
+## Overview
+
+- [README.md](README.md): EN overview, install and metrics
+- [README.zh-CN.md](README.zh-CN.md): ZH overview, same fact card
+- [CHANGELOG.md](CHANGELOG.md): Release history
+- [ROADMAP.md](ROADMAP.md): Milestones and backlog
+- [AGENTS.md](AGENTS.md): Contributor rules
+
+## Documentation
+
+- [docs/CLI.md](docs/CLI.md): JSON CLI contract
+- [docs/AGENT-NATIVE.md](docs/AGENT-NATIVE.md): MCP stdio tools and view state
+- [docs/AGENT-EDIT.md](docs/AGENT-EDIT.md): Non-destructive edit stack
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): Crates and memory budget
+- [docs/VIEWING.md](docs/VIEWING.md): Capability matrix
+- [docs/CODECS.md](docs/CODECS.md): Format tiers
+- [docs/PACKS.md](docs/PACKS.md): Offline sidecar packs
+- [docs/DESIGN-REVIEW-2026-12-24.md](docs/DESIGN-REVIEW-2026-12-24.md): UX review
+
+## Agent skill and machine entry
+
+- [skills/peekaboo/SKILL.md](skills/peekaboo/SKILL.md): Installable agent skill
+- [llms-full.txt](llms-full.txt): Full docs export
+
+## Measurements and acceptance
+
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md): Gates and baselines
+- [docs/benchmarks/v0.3.0.json](docs/benchmarks/v0.3.0.json): Frozen measurements
+- [docs/ux/task-set.md](docs/ux/task-set.md): Fixed task set
+- [docs/ux/walkthrough-report.md](docs/ux/walkthrough-report.md): Automated walkthrough
+- [dev-loop/backlog.toml](dev-loop/backlog.toml): Requirement ledger
+
+## Security and licensing
+
+- [LICENSE](LICENSE): Apache-2.0
+- [SECURITY.md](SECURITY.md): Threat model

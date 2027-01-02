@@ -10,7 +10,9 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,7 +35,9 @@ def fact_card(text: str, heading: str) -> str:
     if text.find(heading, start + 1) >= 0:
         fail(f"duplicate fact-card heading {heading!r}")
     rest = text[start + len(heading):]
-    end = min([p for p in (rest.find("\n## "), rest.find("\n</details>")) if p >= 0] or [len(rest)])
+    end = rest.find("<!-- END FACT CARD -->")
+    if end < 0:
+        fail(f"{heading} missing <!-- END FACT CARD --> marker")
     return rest[:end]
 
 
@@ -101,7 +105,7 @@ def check_naming() -> None:
     print(f"ok  GEO-03: canonical naming Peekaboo (秒看) across {checked} docs / skill / packaging files")
 
 
-def check_llms() -> None:
+def check_llms(remote: bool = False) -> None:
     llms = ROOT / "llms.txt"
     full = ROOT / "llms-full.txt"
     if not llms.is_file() or not full.is_file():
@@ -119,12 +123,22 @@ def check_llms() -> None:
     for needle in ("Peekaboo", "秒看", VERSION, "Apache-2.0", "3.80 / 3.46 / 5.75 MiB", "BENCHMARKS.md"):
         if needle not in text:
             fail(f"llms.txt fact card missing {needle!r}")
-    for url in LINK_RE.findall(text):
-        if url.startswith(("http://", "https://", "#")):
-            continue
+    links = [u for u in LINK_RE.findall(text) if not u.startswith(("http://", "https://", "#"))]
+    for url in links:
         target = (ROOT / url.split("#")[0]).resolve()
         if not target.is_file():
             fail(f"llms.txt link does not resolve: {url}")
+    if remote:
+        branch = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=ROOT, text=True).strip()
+        base = f"https://raw.githubusercontent.com/huajuan-labs/peekaboo/{branch}/"
+        for url in links:
+            req = urllib.request.Request(base + url.split("#")[0], method="HEAD")
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    if resp.status != 200:
+                        fail(f"raw URL returned {resp.status}: {url}")
+            except Exception as exc:
+                fail(f"raw URL check failed for {url}: {exc}")
     full_text = full.read_text(encoding="utf-8")
     if len(full_text) < 10000 or VERSION not in full_text or "Apache-2.0" not in full_text:
         fail("llms-full.txt is not a complete docs export")
@@ -137,11 +151,12 @@ def check_llms() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--with-llms", action="store_true", help="also validate GEO-01 machine-entry files")
+    parser.add_argument("--remote-check", action="store_true", help="HEAD every llms.txt raw URL on the current branch")
     args = parser.parse_args()
     check_readme_fact_cards()
     check_naming()
-    if args.with_llms:
-        check_llms()
+    if args.with_llms or args.remote_check:
+        check_llms(remote=args.remote_check)
     return 0
 
 

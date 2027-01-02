@@ -176,7 +176,7 @@ Deterministic-core + open-source-sidecar direction recorded in [ADR 0004](docs/a
 
 ## Generative engine optimization (2027-01-01)
 
-- [ ] P1: `GEO-01` `llms.txt` + `llms-full.txt` machine entry, `GEO-03` README fact card and EN/ZH naming consistency
+- [x] P1: `GEO-01` `llms.txt` + `llms-full.txt` machine entry, `GEO-03` README fact card and EN/ZH naming consistency
 - [ ] P2: `GEO-02` citable FAQ/comparison pages from measured numbers, `GEO-04` agent-skill marketplace packaging, `GEO-05` AI visibility baseline and hit tracking
 
 (Note: Google Search does not read `llms.txt` per its 2026-12 Search Central guidance; the GEO work is fact consistency and citable data, not keyword tricks.)

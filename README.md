@@ -17,6 +17,7 @@
 - **Stack:** Rust (edition 2024), GPUI viewer shell, JSON CLI, MCP stdio server; no GC, no runtime, no WebView, no background daemon
 - **Key measured numbers (v0.3.0 baseline, macOS M4):** binaries 3.80 / 3.46 / 5.75 MiB (`peekaboo` / `peekaboo-mcp` / `peekaboo-gui`), CLI `info` 4.05 MB / 11.67 ms, MCP round-trip 3.22 MB / 9.26 ms, idle footprint 122.0 MB, 50 MP footprint 240.0 MB (sidebar 208.0 MB); see [BENCHMARKS.md](docs/BENCHMARKS.md) and [v0.3.0.json](docs/benchmarks/v0.3.0.json).
 - **Known limitations:** recorded idle-window, 50 MP footprint and GUI binary-size misses are kept unlowered in [BENCHMARKS.md](docs/BENCHMARKS.md); full ICC CMM / HDR and extra codecs are absent from core (opt-in `codec` pack for HEIC/AVIF/JXL/PSD/SVG/RAW).
+<!-- END FACT CARD -->
 
 > Status: **alpha (pre-1.0)**. The JSON CLI and MCP stdio server are usable today. The GPUI viewer shell builds and runs on macOS, Windows and Linux (X11/Wayland, M1-17), and opens JPEG/PNG files directly — `peekaboo-gui <image.jpg>`, or a prepared tile directory with `--cache-dir`. The current public release is **v0.3.0** (all 164 tracked requirements done at release time); completed work is tracked in [ROADMAP.md](ROADMAP.md), and the dated [design review](docs/DESIGN-REVIEW-2026-12-24.md) lists the gaps it found, each mapped to a backlog id. All measured numbers, regression gates, framework floors and recorded target misses live in [BENCHMARKS.md](docs/BENCHMARKS.md) and the frozen JSON baselines under `docs/benchmarks/`.
 
