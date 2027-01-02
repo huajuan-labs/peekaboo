@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 peekaboo-core.workspace = true
 peekaboo-codecs.workspace = true
+peekaboo-url.workspace = true
 image.workspace = true
 flate2 = "1"
 serde.workspace = true

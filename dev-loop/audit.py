@@ -246,7 +246,7 @@ def check_m4_04(meta: dict) -> None:
             for marker in TELEMETRY_MARKERS:
                 if marker in code.lower():
                     fail(f"M4-04: telemetry/update-check marker '{marker}' in {path.relative_to(ROOT)}:{lineno}")
-    print("ok  M4-04: viewer crates offline, no telemetry or update checks, packs sidecar-free")
+    print("ok  M4-04: viewer crates offline, no telemetry or automatic update checks, packs sidecar-free")
 
 
 OCR_SWIFT = ROOT / "packs" / "ocr" / "peekaboo-ocr.swift"
@@ -463,6 +463,17 @@ def check_geo_01() -> None:
     subprocess.run([sys.executable, str(ROOT / "dev-loop" / "geo_check.py"), "--with-llms"], cwd=ROOT, check=True)
 
 
+def check_uxh_03() -> None:
+    """Release lookup must be user-initiated only, never scheduled by a timer."""
+    shell = (ROOT / "crates" / "peekaboo-app" / "src" / "shell.rs").read_text(encoding="utf-8")
+    if shell.count("this.explicit_release_lookup(cx)") != 1:
+        fail("UXH-03: release lookup must have exactly one explicit user-action entry point")
+    for lineno, line in enumerate(shell.splitlines(), 1):
+        if "explicit_release_lookup" in line and ("timer(" in line or "interval(" in line):
+            fail(f"UXH-03: automatic release lookup detected at shell.rs:{lineno}")
+    print("ok  UXH-03: release lookup is user-initiated only, no background timer")
+
+
 def main() -> None:
     if "--self-test" in sys.argv:
         self_test()
@@ -482,6 +493,7 @@ def main() -> None:
     check_uxh_04()
     check_geo_03()
     check_geo_01()
+    check_uxh_03()
     print("audit OK")
 
 

@@ -125,19 +125,20 @@ mod menu_actions {
             MenuAnimationToggle,
             MenuAnimationPrev,
             MenuAnimationNext,
-            MenuOpenPalette
+            MenuOpenPalette,
+            MenuCheckRelease
         ]
     );
 }
 
 pub use menu_actions::{
-    MenuActualSize, MenuAnimationNext, MenuAnimationPrev, MenuAnimationToggle, MenuClearEdits,
-    MenuCloseWindow, MenuCopyColor, MenuCopyImage, MenuCopyPath, MenuCrop, MenuExportCopy, MenuFit,
-    MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage, MenuOpen, MenuOpenFolder,
-    MenuOpenPalette, MenuOpenSettings, MenuPrevImage, MenuPrint, MenuPrintActualSize,
-    MenuPrintLayout, MenuQuit, MenuRedact, MenuRedo, MenuRevealInFinder, MenuRotate,
-    MenuToggleInfo, MenuToggleSlideshow, MenuToggleSourceTree, MenuToggleStrip, MenuUndo,
-    MenuWorkspaceBrowse, MenuWorkspaceSimple, MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
+    MenuActualSize, MenuAnimationNext, MenuAnimationPrev, MenuAnimationToggle, MenuCheckRelease,
+    MenuClearEdits, MenuCloseWindow, MenuCopyColor, MenuCopyImage, MenuCopyPath, MenuCrop,
+    MenuExportCopy, MenuFit, MenuFullscreen, MenuHide, MenuMinimize, MenuMosaic, MenuNextImage,
+    MenuOpen, MenuOpenFolder, MenuOpenPalette, MenuOpenSettings, MenuPrevImage, MenuPrint,
+    MenuPrintActualSize, MenuPrintLayout, MenuQuit, MenuRedact, MenuRedo, MenuRevealInFinder,
+    MenuRotate, MenuToggleInfo, MenuToggleSlideshow, MenuToggleSourceTree, MenuToggleStrip,
+    MenuUndo, MenuWorkspaceBrowse, MenuWorkspaceSimple, MenuWorkspaceWall, MenuZoomIn, MenuZoomOut,
 };
 
 /// Key bindings for menu items. GPUI derives each menu item's displayed shortcut from
@@ -179,6 +180,7 @@ pub(crate) fn menu_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-left", MenuAnimationPrev, None),
         KeyBinding::new("alt-right", MenuAnimationNext, None),
         KeyBinding::new("?", MenuOpenPalette, None),
+        KeyBinding::new("secondary-alt-u", MenuCheckRelease, None),
     ]
 }
 
@@ -269,10 +271,10 @@ pub(crate) fn app_menus() -> Vec<Menu> {
         },
         Menu {
             name: crate::i18n::tr("帮助").into(),
-            items: vec![MenuItem::action(
-                crate::i18n::tr("快捷键与命令…"),
-                MenuOpenPalette,
-            )],
+            items: vec![
+                MenuItem::action(crate::i18n::tr("快捷键与命令…"), MenuOpenPalette),
+                MenuItem::action(crate::i18n::tr("检查更新…"), MenuCheckRelease),
+            ],
         },
     ]
 }
@@ -290,6 +292,12 @@ struct ContextMenuState {
     target: ContextMenuTarget,
     origin: (f32, f32),
     path: Option<PathBuf>,
+}
+
+/// Explicit, user-initiated release status lookup (UXH-03); no background timer.
+enum ReleaseNotice {
+    Pending,
+    Ready(peekaboo_url::ReleaseStatus),
 }
 
 /// Upper bound for one local OCR run (Vision's first model load can take a few seconds).
@@ -756,6 +764,8 @@ struct ShellView {
     palette_open: bool,
     palette_query: String,
     palette_selected: usize,
+    /// Explicit release status notice (UXH-03); only populated on user action.
+    release_notice: Option<ReleaseNotice>,
     /// Selection rectangle in source-image pixels while dragging or awaiting Enter.
     edit_selection: Option<EditRect>,
     /// Framebuffer-space drag anchor while selecting with an edit tool.
@@ -954,6 +964,7 @@ impl ShellView {
             palette_open: false,
             palette_query: String::new(),
             palette_selected: 0,
+            release_notice: None,
             edit_selection: None,
             edit_drag_start: None,
             edit_message: None,
@@ -4861,6 +4872,11 @@ impl ShellView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // UXH-03: the release notice is modal; Esc flows through Command::Dismiss.
+        if self.release_notice.is_some() && event.keystroke.key != "escape" {
+            cx.stop_propagation();
+            return;
+        }
         let mods = event.keystroke.modifiers;
         let bare_mods = !mods.platform && !mods.control && !mods.alt;
         // The local retouch prompt box captures bare typing while focused (PLUG-03).
@@ -6316,6 +6332,149 @@ impl ShellView {
             self.palette_selected = 0;
             cx.notify();
         }
+    }
+
+    /// UXH-03: explicit, user-initiated release lookup. One bounded request is made
+    /// only when the person invokes "Check for Updates…" (Help menu / command palette /
+    /// ⌥⌘U); no background timer, daemon or automatic network request is scheduled.
+    fn explicit_release_lookup(&mut self, cx: &mut Context<Self>) {
+        let source = peekaboo_url::release::RELEASE_MANIFEST_URL.to_string();
+        self.release_notice = Some(ReleaseNotice::Pending);
+        self.palette_open = false;
+        self.context_menu = None;
+        self.titlebar_overflow_open = false;
+        cx.notify();
+        let lookup = cx.background_executor().spawn(async move {
+            let body = peekaboo_url::fetch_text(&source, &peekaboo_url::manifest_policy())
+                .map_err(|e| e.to_string());
+            match body {
+                Ok(text) => peekaboo_url::parse_manifest(&text, env!("CARGO_PKG_VERSION"), &source)
+                    .unwrap_or_else(|e| {
+                        peekaboo_url::offline_status(
+                            env!("CARGO_PKG_VERSION"),
+                            &source,
+                            &e.to_string(),
+                        )
+                    }),
+                Err(reason) => {
+                    peekaboo_url::offline_status(env!("CARGO_PKG_VERSION"), &source, &reason)
+                }
+            }
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let status = lookup.await;
+            let _ = this.update(cx, |this, cx| {
+                this.release_notice = Some(ReleaseNotice::Ready(status));
+                cx.notify();
+            });
+        });
+        task.detach();
+    }
+
+    fn close_release_notice(&mut self, cx: &mut Context<Self>) {
+        if self.release_notice.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn release_notice_overlay(&self, win_w: f32, win_h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let (panel_w, panel_h) = (460.0_f32, 186.0_f32);
+        let backdrop = div()
+            .id("release-notice-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, _, cx| {
+                    this.close_release_notice(cx);
+                }),
+            );
+        let (headline, detail, url_line) = match &self.release_notice {
+            Some(ReleaseNotice::Pending) => (
+                crate::i18n::tr("检查更新").to_string(),
+                crate::i18n::tr("正在检查发布信息…").to_string(),
+                String::new(),
+            ),
+            Some(ReleaseNotice::Ready(status)) if status.status == "up-to-date" => (
+                crate::i18n::tr("检查更新").to_string(),
+                crate::fmt!(
+                    "已是最新版本（{version}）",
+                    version = status.current_version
+                ),
+                status.release_url.clone(),
+            ),
+            Some(ReleaseNotice::Ready(status)) if status.status == "update-available" => (
+                crate::i18n::tr("检查更新").to_string(),
+                crate::fmt!(
+                    "发现新版本 {latest}（当前 {current}）",
+                    latest = status.latest_version.as_deref().unwrap_or("-"),
+                    current = status.current_version
+                ),
+                status.release_url.clone(),
+            ),
+            Some(ReleaseNotice::Ready(status)) => (
+                crate::i18n::tr("检查更新").to_string(),
+                crate::fmt!(
+                    "无法获取更新信息（离线）：{reason}",
+                    reason = status.message
+                ),
+                status.release_url.clone(),
+            ),
+            None => (String::new(), String::new(), String::new()),
+        };
+        let panel = div()
+            .id("release-notice-panel")
+            .absolute()
+            .left(px(((win_w - panel_w) / 2.0).max(theme::SPACE_2)))
+            .top(px(((win_h - panel_h) / 2.0).max(theme::SPACE_2)))
+            .w(px(panel_w))
+            .h(px(panel_h))
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(px(theme::SPACE_2))
+            .p(px(theme::SPACE_3))
+            .rounded_md()
+            .bg(rgb(self.palette.bg_panel))
+            .border_1()
+            .border_color(rgb(self.palette.border_strong))
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(self.palette.text_primary))
+                    .child(headline),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(self.palette.text_secondary))
+                    .child(detail),
+            )
+            .child(
+                div()
+                    .text_size(px(theme::TYPE_CAPTION))
+                    .text_color(rgb(self.palette.text_tertiary))
+                    .child(url_line),
+            )
+            .child(
+                div().ml_auto().child(
+                    div()
+                        .px(px(theme::SPACE_3))
+                        .py(px(theme::SPACE_1))
+                        .rounded_sm()
+                        .bg(rgb(self.palette.bg_control))
+                        .child(crate::i18n::tr("关闭"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                this.close_release_notice(cx);
+                            }),
+                        ),
+                ),
+            );
+        div().child(backdrop).child(panel).into_any_element()
     }
 
     fn palette_rows(&self) -> Vec<crate::command_palette::PaletteEntry> {
@@ -9479,6 +9638,10 @@ impl ShellView {
     /// hint, active edit tool / pending crop, immersive fullscreen), otherwise return
     /// keyboard focus from a focused button to the canvas without quitting.
     fn dismiss_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.release_notice.is_some() {
+            self.close_release_notice(cx);
+            return;
+        }
         if self.palette_open {
             self.close_palette(cx);
             return;
@@ -12673,6 +12836,9 @@ impl Render for ShellView {
             .on_action::<MenuOpenPalette>(cx.listener(|this, _, _, cx| {
                 this.toggle_palette(cx);
             }))
+            .on_action::<MenuCheckRelease>(cx.listener(|this, _, _, cx| {
+                this.explicit_release_lookup(cx);
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_drag_move::<ExternalPaths>(cx.listener(|this, _event, _window, cx| {
                 if !this.drop_active {
@@ -12711,7 +12877,9 @@ impl Render for ShellView {
         if strip_visible && !strip_position.is_vertical() {
             root = root.child(self.thumbnail_strip(cx, win_w, win_h));
         }
-        if self.palette_open {
+        if self.release_notice.is_some() {
+            root = root.child(self.release_notice_overlay(win_w, win_h, cx));
+        } else if self.palette_open {
             self.context_menu = None;
             self.titlebar_overflow_open = false;
             root = root.child(self.palette_overlay(win_w, win_h, cx));
@@ -13518,5 +13686,27 @@ mod tests {
         );
         assert_eq!(truncate_label("abcdef", 3), "abc");
         assert_eq!(truncate_label("abcdef", 0), "");
+    }
+
+    #[test]
+    fn explicit_release_lookup_is_a_discoverable_user_action_only() {
+        let help = super::app_menus()
+            .into_iter()
+            .find(|menu| menu.name == crate::i18n::tr("帮助"))
+            .expect("Help menu");
+        assert!(help.items.iter().any(|item| matches!(
+            item,
+            gpui::MenuItem::Action { action, .. } if action.name().ends_with("MenuCheckRelease")
+        )));
+        assert!(
+            super::menu_key_bindings()
+                .iter()
+                .any(|binding| binding.action().name().ends_with("MenuCheckRelease"))
+        );
+        assert!(
+            crate::command_palette::entries()
+                .iter()
+                .any(|entry| entry.label == crate::i18n::tr("检查更新…"))
+        );
     }
 }

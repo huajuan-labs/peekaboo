@@ -8,3 +8,5 @@ description = "Explicit opt-in HTTP(S) URL input for Peekaboo host adapters"
 
 [dependencies]
 ureq = "2.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

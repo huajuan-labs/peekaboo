@@ -3935,7 +3935,12 @@ acceptance = [
   "No background process, timer or automatic network request is introduced; the action is user-initiated per run",
   "The result shows current vs latest version with the release URL; failure degrades to a structured offline message",
 ]
-verify = ["python3 dev-loop/dev_loop.py lint"]
+verify = [
+  "cargo test --offline -p peekaboo-url",
+  "cargo test --offline -p peekaboo-cli explicit_release_lookup",
+  "cargo test --offline -p peekaboo-app explicit_release_lookup_is_a_discoverable_user_action_only",
+  "python3 dev-loop/dev_loop.py lint",
+]
 
 [[requirement]]
 id = "UXH-04"

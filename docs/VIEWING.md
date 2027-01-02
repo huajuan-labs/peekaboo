@@ -58,6 +58,7 @@ Two rules cut across all five:
 | Full-screen slideshow and animated frames (BRW-04 / FMT-04) | yes (`Y`; interval / loop / random; animated GIF/WebP/APNG frame stepping under a bounded frame cache) | — (view state / UI) | — (view state / UI) |
 | Optional sidecar packs and streaming watch (AGENT-18 / AGENT-19) | pack status surfaced in settings | `pack`, `watch` | `pack_list` / `pack_status` / `pack_install` / `pack_run` / `pack_reset`, streaming `watch` |
 | Print | yes (⌘P / File menu / context menu / command palette; layout, PDF, preview and sidecar; see `PRINT-02`) | **no** (tracked as `UXH-12`) | **no** (tracked as `UXH-12`) |
+| Explicit release status lookup (UXH-03) | yes (Help → 检查更新… / `⌥⌘U` / command palette; current vs latest version and release URL, offline fallback) | `check-updates [--source PATH\|URL]` | — (no background network by design) |
 
 **2027-01-02 status:** the previously empty "Open an arbitrary image file" cell is closed (M1-18), as are the inspection (VIEW-02/03/05/06) and interaction (UXH-04/05/08/09/10) gaps. The remaining hard-rule 6 parity gap is printing: it is a GUI-only surface, explicitly tracked as `UXH-12` rather than silently waived. UXH-11 acceptance is now an offline automated walkthrough over the fixed task set ([`docs/ux/task-set.md`](ux/task-set.md), [`docs/ux/walkthrough-report.md`](ux/walkthrough-report.md)); no human participant data was fabricated, and an optional human session is retained as `POOL-08`.
 

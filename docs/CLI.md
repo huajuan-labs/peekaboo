@@ -687,6 +687,12 @@ Result: `{"gui": "<gui path>", "path": "<requested path>", "exit_code": 0, "sche
 
 Exit codes: `0` the GUI exited cleanly; `1` runtime error — `io_error` if `<PATH>` or the GUI binary does not exist, `invalid_argument` for an unknown `--profile` or `--rendering-intent`, `error` if the GUI exited non-zero (its stderr text is included in the error message); `2` usage/argument error from clap. The GUI runs on macOS, Windows and Linux (X11/Wayland with Xvfb support, M1-17); on Linux the native trackpad pinch bridge is unavailable and zoom falls back to Ctrl+wheel.
 
+### `peekaboo check-updates [--source PATH|URL]`
+
+Explicit, user-initiated release status lookup (UXH-03): reads `packaging/releases.json` from the canonical raw GitHub URL, or from `--source` (a local JSON file or an https URL), compares the newest version key with this binary's version, and emits one JSON object. No timer, background process, telemetry or automatic network request is introduced — nothing leaves the machine unless this command (or the GUI's **Help → Check for Updates…**, `⌥⌘U`) is invoked. `--source` with a local path makes the check fully offline (useful for tests and mirrors).
+
+Result keys: `schema_version`, `current_version`, `latest_version` (`null` when offline), `up_to_date` (`null` when offline), `status` (`up-to-date` | `update-available` | `offline`), `release_url`, `message`, `source`. A failed or unauthorised fetch degrades to `status: "offline"` with the structured reason in `message` and exits `0` — the viewer remains usable offline.
+
 ## Viewer shell (`peekaboo-gui`)
 
 ```text

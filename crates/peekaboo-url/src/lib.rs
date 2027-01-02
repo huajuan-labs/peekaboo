@@ -6,6 +6,10 @@
 //! fetched into a bounded temporary file with a timeout and passed to the existing local path
 //! pipeline.
 
+pub mod release;
+
+pub use release::{ReleaseStatus, fetch_text, manifest_policy, offline_status, parse_manifest};
+
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};

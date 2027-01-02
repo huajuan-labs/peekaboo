@@ -3833,6 +3833,7 @@ dependencies = [
  "image",
  "peekaboo-codecs",
  "peekaboo-core",
+ "peekaboo-url",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -3912,6 +3913,8 @@ dependencies = [
 name = "peekaboo-url"
 version = "0.3.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "ureq",
 ]
 

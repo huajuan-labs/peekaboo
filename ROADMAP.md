@@ -192,7 +192,7 @@ The viewing surface is already product-grade (UX/BRW/VIEW/PRINT green); the gaps
 - [x] P1: `UXH-09` clipboard support (copy image as PNG, file path, sampled `#rrggbb` colour) and file-manager reveal, available from menus and shortcuts
 - [x] P1: `UXH-10` persistent searchable shortcut/command palette (`?`, Help menu, grouped by viewing / editing / browsing / file, generated from the single registry)
 - [x] P1: `UXH-11` automated usability walkthrough and visual polish review against the fixed task set (`docs/ux/task-set.md`, `docs/ux/walkthrough-report.md`; no human sessions)
-- [ ] P1: `UXH-03` opt-in check-for-updates (no background network)
+- [x] P1: `UXH-03` explicit check-for-updates (user-initiated only, no background network)
 - [ ] P2: `UXH-06` deferred human-browsing features (similarity/duplicates, EXIF timeline & location, OCR text layer), `UXH-07` in-app feedback entry without telemetry, `UXH-12` CLI/MCP print parity
 
 ## Product positioning (2027-01-01, ADR 0005)

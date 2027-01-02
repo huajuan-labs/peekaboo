@@ -8,9 +8,9 @@
 
 use crate::i18n::tr;
 use crate::shell::{
-    MenuAnimationNext, MenuAnimationPrev, MenuAnimationToggle, MenuCloseWindow, MenuHide,
-    MenuMinimize, MenuOpen, MenuOpenFolder, MenuOpenPalette, MenuPrint, MenuPrintActualSize,
-    MenuPrintLayout, MenuQuit,
+    MenuAnimationNext, MenuAnimationPrev, MenuAnimationToggle, MenuCheckRelease, MenuCloseWindow,
+    MenuHide, MenuMinimize, MenuOpen, MenuOpenFolder, MenuOpenPalette, MenuPrint,
+    MenuPrintActualSize, MenuPrintLayout, MenuQuit,
 };
 use crate::state::{Command, platform_key_label, shortcuts};
 
@@ -238,6 +238,14 @@ pub const MENU_SPECS: &[MenuSpec] = &[
         "?",
         PaletteGroup::File,
         || Box::new(MenuOpenPalette),
+    ),
+    (
+        || tr("检查更新…"),
+        "MenuCheckRelease",
+        "secondary-alt-u",
+        "⌥⌘U",
+        PaletteGroup::File,
+        || Box::new(MenuCheckRelease),
     ),
 ];
 

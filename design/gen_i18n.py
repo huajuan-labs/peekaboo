@@ -214,8 +214,12 @@ pub const CATALOG: &[(&str, &str)] = &[
 mod tests {{
     use super::*;
 
+    // Serialise tests that observe or mutate the process-wide language cache.
+    static LOCALE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn catalog_has_both_locales_and_matching_placeholders() {{
+        let _guard = LOCALE_TEST_LOCK.lock().unwrap();
         assert_eq!(CATALOG.len(), {len(keys)});
         for (zh, en) in CATALOG {{
             assert!(!en.is_empty(), "empty translation for {{zh}}");
@@ -247,6 +251,7 @@ mod tests {{
 
     #[test]
     fn set_language_switches_tr_and_fmt() {{
+        let _guard = LOCALE_TEST_LOCK.lock().unwrap();
         let prev = language();
         set_language(Language::Zh);
         assert_eq!(tr("裁剪"), "裁剪");

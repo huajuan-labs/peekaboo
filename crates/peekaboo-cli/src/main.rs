@@ -574,6 +574,13 @@ enum Command {
         #[arg(long)]
         timeout_ms: Option<u64>,
     },
+    /// Explicitly check packaging/releases.json for a newer release (UXH-03).
+    /// Only runs when invoked by the user; no background timer or automatic network request.
+    CheckUpdates {
+        /// Optional local releases.json path or https URL (default: canonical release manifest)
+        #[arg(long)]
+        source: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -789,6 +796,32 @@ enum CollectionsCommand {
         #[arg(long)]
         pretty: bool,
     },
+}
+
+/// UXH-03: explicit user-initiated release lookup. Never schedules a timer or background
+/// process; a failed lookup degrades to a structured offline status instead of an error.
+fn explicit_release_lookup(source: Option<String>) -> peekaboo_url::ReleaseStatus {
+    let current = env!("CARGO_PKG_VERSION");
+    let raw_source = source
+        .clone()
+        .unwrap_or_else(|| peekaboo_url::release::RELEASE_MANIFEST_URL.to_string());
+    let body = match source {
+        Some(path) if !peekaboo_url::is_http_url(&path) => {
+            std::fs::read_to_string(&path).map_err(|e| format!("cannot read '{path}': {e}"))
+        }
+        Some(url) => peekaboo_url::fetch_text(&url, &peekaboo_url::manifest_policy())
+            .map_err(|e| e.to_string()),
+        None => peekaboo_url::fetch_text(
+            peekaboo_url::release::RELEASE_MANIFEST_URL,
+            &peekaboo_url::manifest_policy(),
+        )
+        .map_err(|e| e.to_string()),
+    };
+    match body {
+        Ok(text) => peekaboo_url::parse_manifest(&text, current, &raw_source)
+            .unwrap_or_else(|e| peekaboo_url::offline_status(current, &raw_source, &e.to_string())),
+        Err(reason) => peekaboo_url::offline_status(current, &raw_source, &reason),
+    }
 }
 
 fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
@@ -1028,6 +1061,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
                 )
             })?;
             emit(&peekaboo_core::Budget::for_profile(profile), !compact);
+        }
+        Command::CheckUpdates { source } => {
+            emit(&explicit_release_lookup(source), !compact);
         }
         Command::Pack { action } => {
             pack::run_pack(action, compact)?;
@@ -1673,5 +1709,32 @@ mod tests {
             resolve_url_args(&local).unwrap(),
             vec![os("peekaboo"), os("info"), os("/tmp/a.png")]
         );
+    }
+
+    #[test]
+    fn explicit_release_lookup_handles_up_to_date_newer_and_offline() {
+        let dir =
+            std::env::temp_dir().join(format!("peekaboo-release-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("releases.json");
+        std::fs::write(
+            &manifest,
+            r#"{"v0.3.0":{"linux-x86_64":{"file":"a.tar.gz","sha256":"x"}},"v0.2.0":{}}"#,
+        )
+        .unwrap();
+        let source = Some(manifest.display().to_string());
+
+        let current = explicit_release_lookup(source.clone());
+        assert_eq!(current.status, "up-to-date");
+        assert_eq!(current.current_version, "v0.3.0");
+        assert_eq!(current.latest_version.as_deref(), Some("v0.3.0"));
+
+        let missing = explicit_release_lookup(Some(dir.join("missing.json").display().to_string()));
+        assert_eq!(missing.status, "offline");
+        assert_eq!(missing.up_to_date, None);
+        assert_eq!(missing.latest_version, None);
+        assert!(missing.release_url.starts_with("https://github.com/"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

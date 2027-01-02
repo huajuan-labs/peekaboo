@@ -588,6 +588,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "关于秒看",
             Locale::En => "About Peekaboo",
         },
+        "关闭" => match locale() {
+            Locale::Zh => "关闭",
+            Locale::En => "Close",
+        },
         "关闭 Esc" => match locale() {
             Locale::Zh => "关闭 Esc",
             Locale::En => "Close Esc",
@@ -695,6 +699,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "双指捏合" => match locale() {
             Locale::Zh => "双指捏合",
             Locale::En => "Two-finger pinch",
+        },
+        "发现新版本 {latest}（当前 {current}）" => match locale() {
+            Locale::Zh => "发现新版本 {latest}（当前 {current}）",
+            Locale::En => "Version {latest} is available (current: {current})",
         },
         "取消" => match locale() {
             Locale::Zh => "取消",
@@ -1070,6 +1078,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "已导出 {}（{}×{}），原图未改",
             Locale::En => "Exported {} ({}×{}), original unchanged",
         },
+        "已是最新版本（{version}）" => match locale() {
+            Locale::Zh => "已是最新版本（{version}）",
+            Locale::En => "Up to date ({version})",
+        },
         "已清理 {}：{} 项，释放 {:.1} MiB" => match locale() {
             Locale::Zh => "已清理 {}：{} 项，释放 {:.1} MiB",
             Locale::En => "Cleaned {}: {} items, freed {:.1} MiB",
@@ -1368,6 +1380,10 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::En => {
                 "Open another folder, or switch to \"Recursive subfolders\" in the toolbar"
             }
+        },
+        "打开发布页面" => match locale() {
+            Locale::Zh => "打开发布页面",
+            Locale::En => "Open releases page",
         },
         "打开图片" => match locale() {
             Locale::Zh => "打开图片",
@@ -1772,6 +1788,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "无法获取打印设置" => match locale() {
             Locale::Zh => "无法获取打印设置",
             Locale::En => "Could not get print settings",
+        },
+        "无法获取更新信息（离线）：{reason}" => match locale() {
+            Locale::Zh => "无法获取更新信息（离线）：{reason}",
+            Locale::En => "Update information unavailable (offline): {reason}",
         },
         "无法解码" => match locale() {
             Locale::Zh => "无法解码",
@@ -2201,6 +2221,14 @@ pub fn tr(key: &'static str) -> &'static str {
             Locale::Zh => "检查文件权限，或换一个可访问的文件夹",
             Locale::En => "Check file permissions, or choose an accessible folder",
         },
+        "检查更新" => match locale() {
+            Locale::Zh => "检查更新",
+            Locale::En => "Check for Updates",
+        },
+        "检查更新…" => match locale() {
+            Locale::Zh => "检查更新…",
+            Locale::En => "Check for Updates…",
+        },
         "正在导出编辑副本…" => match locale() {
             Locale::Zh => "正在导出编辑副本…",
             Locale::En => "Exporting edited copy…",
@@ -2208,6 +2236,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "正在扫描…{}" => match locale() {
             Locale::Zh => "正在扫描…{}",
             Locale::En => "Scanning…{}",
+        },
+        "正在检查发布信息…" => match locale() {
+            Locale::Zh => "正在检查发布信息…",
+            Locale::En => "Checking release information…",
         },
         "正在生成打印布局…" => match locale() {
             Locale::Zh => "正在生成打印布局…",
@@ -3889,6 +3921,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("About Peekaboo" $(, $($arg)*)?),
         }
     };
+    ("关闭" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("关闭" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Close" $(, $($arg)*)?),
+        }
+    };
     ("关闭 Esc" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("关闭 Esc" $(, $($arg)*)?),
@@ -4037,6 +4075,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("双指捏合" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Two-finger pinch" $(, $($arg)*)?),
+        }
+    };
+    ("发现新版本 {latest}（当前 {current}）" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("发现新版本 {latest}（当前 {current}）" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Version {latest} is available (current: {current})" $(, $($arg)*)?),
         }
     };
     ("取消" $(, $($arg:tt)*)?) => {
@@ -4537,6 +4581,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Exported {} ({}×{}), original unchanged" $(, $($arg)*)?),
         }
     };
+    ("已是最新版本（{version}）" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("已是最新版本（{version}）" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Up to date ({version})" $(, $($arg)*)?),
+        }
+    };
     ("已清理 {}：{} 项，释放 {:.1} MiB" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("已清理 {}：{} 项，释放 {:.1} MiB" $(, $($arg)*)?),
@@ -4955,6 +5005,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("打开其他文件夹，或在工具栏切换到「递归子目录」" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Open another folder, or switch to \"Recursive subfolders\" in the toolbar" $(, $($arg)*)?),
+        }
+    };
+    ("打开发布页面" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("打开发布页面" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Open releases page" $(, $($arg)*)?),
         }
     };
     ("打开图片" $(, $($arg:tt)*)?) => {
@@ -5521,6 +5577,12 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Could not get print settings" $(, $($arg)*)?),
         }
     };
+    ("无法获取更新信息（离线）：{reason}" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("无法获取更新信息（离线）：{reason}" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Update information unavailable (offline): {reason}" $(, $($arg)*)?),
+        }
+    };
     ("无法解码" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("无法解码" $(, $($arg)*)?),
@@ -5983,6 +6045,18 @@ macro_rules! fmt {
             $crate::i18n::Locale::En => ::std::format!("Check file permissions, or choose an accessible folder" $(, $($arg)*)?),
         }
     };
+    ("检查更新" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("检查更新" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Check for Updates" $(, $($arg)*)?),
+        }
+    };
+    ("检查更新…" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("检查更新…" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Check for Updates…" $(, $($arg)*)?),
+        }
+    };
     ("正在导出编辑副本…" $(, $($arg:tt)*)?) => {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("正在导出编辑副本…" $(, $($arg)*)?),
@@ -5993,6 +6067,12 @@ macro_rules! fmt {
         match $crate::i18n::locale() {
             $crate::i18n::Locale::Zh => ::std::format!("正在扫描…{}" $(, $($arg)*)?),
             $crate::i18n::Locale::En => ::std::format!("Scanning…{}" $(, $($arg)*)?),
+        }
+    };
+    ("正在检查发布信息…" $(, $($arg:tt)*)?) => {
+        match $crate::i18n::locale() {
+            $crate::i18n::Locale::Zh => ::std::format!("正在检查发布信息…" $(, $($arg)*)?),
+            $crate::i18n::Locale::En => ::std::format!("Checking release information…" $(, $($arg)*)?),
         }
     };
     ("正在生成打印布局…" $(, $($arg:tt)*)?) => {
@@ -7494,6 +7574,7 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("关", "Off"),
     ("关于", "About"),
     ("关于秒看", "About Peekaboo"),
+    ("关闭", "Close"),
     ("关闭 Esc", "Close Esc"),
     (
         "关闭后只保留画布，按 S 可随时切换",
@@ -7546,6 +7627,10 @@ pub const CATALOG: &[(&str, &str)] = &[
     ("去除背景", "Remove Background"),
     ("双击画布", "Double-click canvas"),
     ("双指捏合", "Two-finger pinch"),
+    (
+        "发现新版本 {latest}（当前 {current}）",
+        "Version {latest} is available (current: {current})",
+    ),
     ("取消", "Cancel"),
     ("取消 Esc", "Cancel Esc"),
     ("另有 {} 个子文件夹未扫描", "{} more subfolders not scanned"),
@@ -7704,6 +7789,7 @@ pub const CATALOG: &[(&str, &str)] = &[
         "已导出 {}（{}×{}），原图未改",
         "Exported {} ({}×{}), original unchanged",
     ),
+    ("已是最新版本（{version}）", "Up to date ({version})"),
     (
         "已清理 {}：{} 项，释放 {:.1} MiB",
         "Cleaned {}: {} items, freed {:.1} MiB",
@@ -7867,6 +7953,7 @@ pub const CATALOG: &[(&str, &str)] = &[
         "打开其他文件夹，或在工具栏切换到「递归子目录」",
         "Open another folder, or switch to \"Recursive subfolders\" in the toolbar",
     ),
+    ("打开发布页面", "Open releases page"),
     ("打开图片", "Open Image"),
     ("打开图片…", "Open Image…"),
     ("打开图片或文件夹", "Open image or folder"),
@@ -8075,6 +8162,10 @@ pub const CATALOG: &[(&str, &str)] = &[
         "Could not encode the print image: {err}",
     ),
     ("无法获取打印设置", "Could not get print settings"),
+    (
+        "无法获取更新信息（离线）：{reason}",
+        "Update information unavailable (offline): {reason}",
+    ),
     ("无法解码", "Cannot decode"),
     (
         "无法解码打印图像：{err}",
@@ -8308,8 +8399,11 @@ pub const CATALOG: &[(&str, &str)] = &[
         "检查文件权限，或换一个可访问的文件夹",
         "Check file permissions, or choose an accessible folder",
     ),
+    ("检查更新", "Check for Updates"),
+    ("检查更新…", "Check for Updates…"),
     ("正在导出编辑副本…", "Exporting edited copy…"),
     ("正在扫描…{}", "Scanning…{}"),
+    ("正在检查发布信息…", "Checking release information…"),
     ("正在生成打印布局…", "Generating print layout…"),
     ("正在识别当前图片…", "Recognizing the current image…"),
     (
@@ -8746,9 +8840,13 @@ pub const CATALOG: &[(&str, &str)] = &[
 mod tests {
     use super::*;
 
+    // Serialise tests that observe or mutate the process-wide language cache.
+    static LOCALE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn catalog_has_both_locales_and_matching_placeholders() {
-        assert_eq!(CATALOG.len(), 676);
+        let _guard = LOCALE_TEST_LOCK.lock().unwrap();
+        assert_eq!(CATALOG.len(), 684);
         for (zh, en) in CATALOG {
             assert!(!en.is_empty(), "empty translation for {zh}");
             assert!(
@@ -8782,6 +8880,7 @@ mod tests {
 
     #[test]
     fn set_language_switches_tr_and_fmt() {
+        let _guard = LOCALE_TEST_LOCK.lock().unwrap();
         let prev = language();
         set_language(Language::Zh);
         assert_eq!(tr("裁剪"), "裁剪");
