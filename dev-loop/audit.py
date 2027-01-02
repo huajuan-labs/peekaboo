@@ -452,6 +452,11 @@ def check_uxh_04() -> None:
     print("ok  UXH-04: EN/ZH catalog in sync, no unextracted widget literals")
 
 
+def check_geo_03() -> None:
+    """README fact cards and canonical naming must stay in sync."""
+    subprocess.run([sys.executable, str(ROOT / "dev-loop" / "geo_check.py")], cwd=ROOT, check=True)
+
+
 def main() -> None:
     if "--self-test" in sys.argv:
         self_test()
@@ -469,6 +474,7 @@ def main() -> None:
     check_m3_05()
     check_readme_sync()
     check_uxh_04()
+    check_geo_03()
     print("audit OK")
 
 

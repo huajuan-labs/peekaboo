@@ -1,11 +1,13 @@
 ---
 name: peekaboo
 description: Inspect, enumerate and downscale images cheaply through Peekaboo's JSON CLI or MCP stdio server, without pixel decoding unless asked. Use when an agent needs image dimensions, format, colour type, file size, a directory inventory, a thumbnail, or an opt-in format conversion/rename. Read-only by default; write operations require --allow-writes.
+license: Apache-2.0
+repository: https://github.com/huajuan-labs/peekaboo
 ---
 
-# Peekaboo — agent-native image interface
+# Peekaboo (秒看) — agent-native image interface
 
-Peekaboo exposes the same capabilities through two machine-readable surfaces: a JSON CLI
+Peekaboo (秒看, v0.3.0, Apache-2.0) exposes the same capabilities through two machine-readable surfaces: a JSON CLI
 (`peekaboo`) and an MCP stdio server (`peekaboo-mcp`). Both are thin adapters over
 `peekaboo-core`: no network, no telemetry, no background daemon, no hidden pixel decode.
 

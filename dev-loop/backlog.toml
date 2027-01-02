@@ -3831,7 +3831,7 @@ acceptance = [
   "A single fact-card block (name, one-line definition, version, licence, stack, key measured numbers) appears once per language and is updated on every release",
   "docs, skills/peekaboo/SKILL.md and packaging manifests use the same naming without variant spellings",
 ]
-verify = ["python3 dev-loop/dev_loop.py lint"]
+verify = ["python3 dev-loop/geo_check.py", "python3 dev-loop/dev_loop.py lint"]
 
 [[requirement]]
 id = "GEO-04"
