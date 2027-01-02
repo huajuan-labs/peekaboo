@@ -31,6 +31,7 @@ These predate this ADR and are preserved because they are the project's stated p
 ## Consequences
 
 - `UXH-05` is corrected to reflect what already exists (crop/mosaic/redact/export) and to focus on the missing interactive editing workbench and rotate/flip export ops.
-- `UXH-08` … `UXH-11` register the highest-impact interaction gaps (right-click context menu, clipboard, shortcut discoverability, usability walkthrough and visual polish review).
-- `POOL-01` … `POOL-07` hold consumer-grade candidate capabilities for explicit prioritisation rather than silent exclusion.
+- `UXH-08` … `UXH-11` register the highest-impact interaction gaps (right-click context menu, clipboard, shortcut discoverability, usability walkthrough and visual polish review). On 2027-01-02 the product owner directed that UXH-11 be completed by a reproducible offline harness over the fixed task set (`docs/ux/task-set.md`) instead of human sessions; no participant data is fabricated, and optional human testing is retained as `POOL-08`.
+- `UXH-12` records the hard-rule 6 parity gap surfaced by that walkthrough (GUI-only printing).
+- `POOL-01` … `POOL-08` hold consumer-grade candidate capabilities and optional human evaluation for explicit prioritisation rather than silent exclusion.
 - ADR 0004 remains the authority for open-source AI sidecar selection and model-licence review.

@@ -1,6 +1,6 @@
 # Viewing excellence
 
-> Status: **draft, 2026-12-24 (revision 2).** This document states what "being excellent at viewing images" means for Peekaboo, for both consumers of the same asset: a human at the window and an agent through JSON. It does not change any hard rule; it adds a spec, a parity matrix, a draft contract and six backlog requirements (`VIEW-01` … `VIEW-06` in [`dev-loop/backlog.toml`](../dev-loop/backlog.toml)). Revision 2 adds §9 — the product surface around the canvas: layered offline scanning, index and cache budgets, logical archiving, global browsing, file associations, smooth zoom, and on-demand formats — with nine further requirements (`IDX-01` … `IDX-04`, `BRW-01`, `ASSOC-01`, `ZOOM-01`, `FMT-01`, `FMT-02`).
+> Status: **maintained, 2027-01-02 (revision 3).** This document states what "being excellent at viewing images" means for Peekaboo, for both consumers of the same asset: a human at the window and an agent through JSON. It does not change any hard rule; it adds a spec, a parity matrix, a draft contract and six backlog requirements (`VIEW-01` … `VIEW-06` in [`dev-loop/backlog.toml`](../dev-loop/backlog.toml)). Revision 2 adds §9 — the product surface around the canvas: layered offline scanning, index and cache budgets, logical archiving, global browsing, file associations, smooth zoom, and on-demand formats — with nine further requirements (`IDX-01` … `IDX-04`, `BRW-01`, `ASSOC-01`, `ZOOM-01`, `FMT-01`, `FMT-02`). Revision 3 refreshes §2–§3 to match the implemented GUI surfaces (arbitrary-file open, A/B comparison, inspection toolkit, non-destructive edit workbench, context menus, clipboard, searchable command palette, EN/ZH language layer, printing) and records the automated UXH-11 acceptance basis in [`docs/ux/task-set.md`](ux/task-set.md).
 
 中文摘要：Peekaboo 要把"看图"这件事做到极致——**看得快、看得清、看得准、看得全、看得省**。人和 AI 是同一份资产、同一套能力的两种消费者：GUI 有什么，CLI/MCP 就必须有等价的 JSON；人在图上框选、滚动的"视图状态"，agent 也能读写。专业能力渐进式披露，core 保持小、离线、无守护进程。
 
@@ -15,9 +15,9 @@ Meanwhile multimodal models can look at an image and describe it. That is a diff
 | Dimension | For a human (GUI) | For an agent (CLI / MCP) | Today | Main gaps |
 | --- | --- | --- | --- | --- |
 | **Fast** | window visible fast, first frame before metadata, directional prefetch, strip that scrolls without stalls | header-only triage (`info` ≈ 3 MB / 6 ms) before any pixel is decoded | partly: lazy first frame, dirty-rect repaint, virtualised strip, layered neighbour prefetch with a dedicated quota bucket (M1-34) | window-before-load (M1-23) |
-| **Clear** | true 1:1, magnifier with pixel grid, correct HiDPI mapping, ICC / HDR | ROI handed over at native resolution, no silent downscaling | no: PNG/JPEG only, no colour management | M3-04 (ICC/HDR), M3-05 (HEIC/AVIF/JXL/RAW), `VIEW-02` |
-| **Exact** | colour picker, ruler, channel view, histogram, A/B and slider comparison | the same numbers as assertable JSON with `schema_version` | partly: `pick-color`, `histogram`, `compare`, `exif` exist on the CLI; GUI has histogram and EXIF rows only | `VIEW-02`, `VIEW-03`, `VIEW-06` |
-| **Complete** | every common format, huge / panoramic / tall images, folder-level browsing | directory listing, region reads, batch operations | partly: folder strip exists; region reads landed (VIEW-04); extra formats via packs only | M3-05 |
+| **Clear** | true 1:1, magnifier with pixel grid, correct HiDPI mapping, display colour pass with rendering intent, ICC / HDR | ROI handed over at native resolution, no silent downscaling | partly: PNG/JPEG in core plus opt-in OS codec packs, display colour pass (M3-11); no full ICC CMM / HDR | M3-04 (ICC/HDR), M3-05 (HEIC/AVIF/JXL/RAW), `POOL-06` |
+| **Exact** | colour picker, magnifier readout, channel view, histogram, A/B and slider comparison, non-destructive edit stack | the same numbers and edit semantics as assertable JSON with `schema_version` | yes for inspection (VIEW-02/03/04/06) and editing (`core::edit` shared by GUI, CLI `batch` and MCP `batch`); GUI ruler / palette panels remain absent | `UXH-12` (print parity), ruler / palette panels |
+| **Complete** | every common format, huge / panoramic / tall images, folder-level browsing, source tree, print | directory listing, region reads, batch operations | partly: arbitrary-file open, folder strip, source tree, cached scan scopes, slideshow and GUI printing exist; region reads landed (VIEW-04); extra formats via packs only | M3-05, `UXH-12` (CLI/MCP print parity) |
 | **Frugal** | hard memory quota, small binary, low CPU, no background process | fewer tokens (ROI / stride / size budgets), nothing leaves the machine | partly: quota profiles, streaming band decode (M1-19), lazy sampled GUI histogram (M1-21) and ROI parameters on CLI/MCP reads (VIEW-04) exist | M1-22, M1-33 |
 
 Two rules cut across all five:
@@ -25,13 +25,13 @@ Two rules cut across all five:
 - **Parity (hard rule 6).** Every capability the GUI gains must have a CLI/JSON equivalent. A viewing feature that only exists in the window is a bug in the contract.
 - **Progressive disclosure.** The default window stays a clean viewer with a handful of controls. Professional tools (measurement, channels, ICC, batch, AI packs) are revealed on demand, never pushed in front of the first frame.
 
-## 3. Capability matrix (2026-12-24)
+## 3. Capability matrix (2027-01-02, revision 3)
 
 | Capability | GUI | CLI | MCP |
 | --- | --- | --- | --- |
 | Header metadata | sidebar rows | `info`, `formats` | `image_info`, `formats` |
 | Folder listing | thumbnail strip | `list` | `list_images` |
-| Open an arbitrary image file | **no** (prepared tiles only, `--cache-dir`) | `view` launches the GUI | — |
+| Open an arbitrary image file | yes (Welcome 打开图片… / 打开文件夹…, drag-and-drop, native menu, `peekaboo view`) | `view` launches the GUI | — |
 | Zoom / pan / rotate / fit / 1:1 | yes | — (view state, see §4) | — |
 | EXIF | up to 12 rows | `exif` | `exif` |
 | Histogram | lazy sampled sidebar histogram (4 × 32 buckets, `approximate` caption), exact via CLI/MCP | `histogram` (exact default) | `histogram` (exact default) |
@@ -48,10 +48,18 @@ Two rules cut across all five:
 | Batch convert / rename / resize | no | `batch` (dry-run default) | opt-in `convert`, `rename`, `batch` (`--allow-writes`) |
 | Magnifier, pixel grid, minimap, channels | yes, all off by default: magnifier (`L`) with pixel grid and coordinate / RGBA readout, minimap (`O`) with viewport rectangle and click-to-jump, channel cycle (`V`) RGB → R → G → B → alpha → luma over tiles only | `inspect --at X,Y [--size N] [--channel rgb\|r\|g\|b\|a\|luma] [--region X,Y,W,H]` | `inspect` |
 | A/B or slider comparison | yes (`A` enters split/side-by-side, `⇧A` picks the next B, `D` diff highlight, `⇧D` toggles layout, `⇧←` / `⇧→` or drag moves the split) | `compare` (`changed_bbox` + numbers) and `view --compare PATH [--compare-mode split\|side-by-side] [--split 0..1] [--diff]` | `compare_images` (`changed_bbox` + numbers) |
-| Ruler, palette, region statistics, diff export | no | `measure ruler` / `measure palette` / `measure stats` / `measure diff [--out … --allow-writes]` | `measure_ruler` / `measure_palette` / `measure_stats` / `measure_diff` (read-only) |
-| Colour management (ICC / HDR) | no | no | no |
+| Ruler, palette, region statistics, diff export | no (magnifier provides point coordinate / `#rrggbb` / RGBA readout; no ruler or palette panel) | `measure ruler` / `measure palette` / `measure stats` / `measure diff [--out … --allow-writes]` | `measure_ruler` / `measure_palette` / `measure_stats` / `measure_diff` (read-only) |
+| Colour management (ICC / HDR) | display colour pass with configurable rendering intent (M3-11); no full ICC CMM / HDR | `pick-color` / `histogram` `--rendering-intent` | `rendering_intent` on `pick_color` / `histogram`; `get_view_settings` / `set_view_settings` |
+| Non-destructive editing workbench (UXH-05) | yes (`⇧E` edit mode; crop / mosaic / redact / adjust / rotate 90° / flip; reorderable, hideable, undoable op stack; non-destructive export copy) | `batch` (`crop`, `rotate`, `flip`, `annotate` rect/arrow/text/mosaic, convert / resize / rename / copy / watermark) | `batch` (same ops, requires `--allow-writes` on the MCP server) |
+| Context menus (UXH-08) | canvas, thumbnail strip and folder tree right-click menus with edge-aware placement and keyboard equivalents | — (local UI only) | — (local UI only) |
+| Clipboard and file-manager reveal (UXH-09) | copy rendered PNG (`⌘⇧C`), absolute path, sampled `#rrggbb`, open containing folder | — (local UI only) | — (local UI only) |
+| Shortcut sheet / command palette (UXH-10) | yes (`?` or Help → 快捷键与命令…; searchable single registry shared with native menus and shortcuts) | — (local UI only) | — (local UI only) |
+| EN/ZH interface language layer (UXH-04) | yes (Settings → 界面 / 语言; 676 extracted catalog entries, no unextracted widget literals) | — (local UI only) | — (local UI only) |
+| Full-screen slideshow and animated frames (BRW-04 / FMT-04) | yes (`Y`; interval / loop / random; animated GIF/WebP/APNG frame stepping under a bounded frame cache) | — (view state / UI) | — (view state / UI) |
+| Optional sidecar packs and streaming watch (AGENT-18 / AGENT-19) | pack status surfaced in settings | `pack`, `watch` | `pack_list` / `pack_status` / `pack_install` / `pack_run` / `pack_reset`, streaming `watch` |
+| Print | yes (⌘P / File menu / context menu / command palette; layout, PDF, preview and sidecar; see `PRINT-02`) | **no** (tracked as `UXH-12`) | **no** (tracked as `UXH-12`) |
 
-The single most important cell is the empty one: **"Open an arbitrary image file"**. Until M1-18 lands, everything below is design work waiting for a canvas that can show a real photo.
+**2027-01-02 status:** the previously empty "Open an arbitrary image file" cell is closed (M1-18), as are the inspection (VIEW-02/03/05/06) and interaction (UXH-04/05/08/09/10) gaps. The remaining hard-rule 6 parity gap is printing: it is a GUI-only surface, explicitly tracked as `UXH-12` rather than silently waived. UXH-11 acceptance is now an offline automated walkthrough over the fixed task set ([`docs/ux/task-set.md`](ux/task-set.md), [`docs/ux/walkthrough-report.md`](ux/walkthrough-report.md)); no human participant data was fabricated, and an optional human session is retained as `POOL-08`.
 
 ## 4. Human–agent co-viewing: a shared view-state contract (draft)
 

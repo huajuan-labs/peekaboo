@@ -4051,16 +4051,34 @@ verify = ["cargo test -p peekaboo-app", "python3 dev-loop/dev_loop.py lint"]
 
 [[requirement]]
 id = "UXH-11"
-title = "Usability walkthrough and visual polish review against fixed human task sets"
+title = "Automated usability walkthrough and visual polish review against fixed task sets"
 milestone = "M2"
 area = "app"
 priority = "P1"
 status = "open"
-source = "UX review 2027-01-01; ADR 0005 requires human-facing acceptance, not only cargo test + benchmarks"
+source = "UX review 2027-01-01; ADR 0005 requires human-facing acceptance, not only cargo test + benchmarks; acceptance scope changed to fully automated on 2027-01-02 by product decision (no human sessions, no fabricated participant data)"
 acceptance = [
-  "A fixed task set (open an arbitrary image, find and compare two versions, crop/annotate/redact and export a copy, browse a large folder, print) is documented with target step counts and completion times",
-  "At least 5 real users complete the task set; observed blockers, hesitation points and visual hierarchy/transition issues are recorded in docs/ux/",
+  "A fixed task set (open an arbitrary image, find and compare two versions, crop/annotate/redact and export a copy, browse a large folder, print) is documented with target step counts and completion times in docs/ux/task-set.md",
+  "An offline harness (dev-loop/ux_walkthrough.py) completes all five tasks against the real CLI and GUI test suite, asserting target step counts, bounded wall times, source preservation and structural visual-hierarchy/transition checks; reproducible results are recorded in docs/ux/walkthrough-report.md and docs/ux/walkthrough.json",
   "Findings are triaged into UXH/POOL requirements with priorities; docs/VIEWING.md capability matrix is refreshed to match actual implementation",
+]
+verify = [
+  "python3 dev-loop/ux_walkthrough.py",
+  "python3 dev-loop/ux_walkthrough.py --check-report",
+  "python3 dev-loop/dev_loop.py lint",
+]
+
+[[requirement]]
+id = "UXH-12"
+title = "CLI/MCP parity for printing (hard-rule 6 gap surfaced by UXH-11)"
+milestone = "M2"
+area = "cli"
+priority = "P2"
+status = "open"
+source = "UXH-11 automated walkthrough triage 2027-01-02; printing is GUI-only (PRINT-02) while docs/VIEWING.md hard rule 6 requires CLI/JSON parity"
+acceptance = [
+  "A design decision records whether printable output belongs in CLI/MCP (for example a bounded print-layout PDF or print-job descriptor with --allow-writes and no OS printer side effects by default) or is explicitly exempted as an interactive OS dialog",
+  "If implemented, CLI and MCP expose the same print-layout result as the GUI with matching JSON fields and tests; docs/VIEWING.md capability matrix is updated",
 ]
 verify = ["python3 dev-loop/dev_loop.py lint"]
 
@@ -4159,5 +4177,19 @@ source = "Product positioning 2027-01-01; VIEWING.md §8 deferred ideas (OCR tex
 acceptance = [
   "A feasibility note covers terminal protocol support, memory ceiling and whether terminal viewing belongs in core or an opt-in pack",
   "If promoted, a concrete requirement is registered with its own acceptance criteria before implementation",
+]
+verify = ["python3 dev-loop/dev_loop.py lint"]
+
+[[requirement]]
+id = "POOL-08"
+title = "Candidate: optional human usability session on the fixed task set"
+milestone = "M2"
+area = "app"
+priority = "P2"
+status = "open"
+source = "UXH-11 acceptance scope changed to fully automated on 2027-01-02 by product decision; original review asked for >= 5 real users"
+acceptance = [
+  "If a human session is later requested, at least 5 real users complete docs/ux/task-set.md without assistance and observed blockers, hesitation points and visual hierarchy / transition issues are recorded in docs/ux/",
+  "Findings are triaged into UXH/POOL requirements with priorities; no participant data is fabricated in the meantime",
 ]
 verify = ["python3 dev-loop/dev_loop.py lint"]
